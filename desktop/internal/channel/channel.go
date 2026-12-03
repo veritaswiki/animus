@@ -188,10 +188,16 @@ func EnsureIsolated(c Channel, homeDir, candidateProfileDir string) (Spec, error
 	}
 	forbidden := filepath.Clean(filepath.Join(homeDir, c.Opposite().ProfileDirName()))
 	candidate := filepath.Clean(candidateProfileDir)
+	if absForbidden, err := filepath.Abs(forbidden); err == nil {
+		forbidden = absForbidden
+	}
+	if absCandidate, err := filepath.Abs(candidate); err == nil {
+		candidate = absCandidate
+	}
 	if candidate == forbidden || strings.HasPrefix(candidate, forbidden+string(filepath.Separator)) {
 		return Spec{}, fmt.Errorf("cross-channel violation: channel %q cannot target opposite channel directory %q", c, candidate)
 	}
-	return FromProfileDir(c, candidate)
+	return FromProfileDir(c, filepath.Clean(candidateProfileDir))
 }
 
 // ResolveFromEnv resolves the active Spec honoring ANIMUS_CHANNEL and optional ANIMUS_PROFILE_DIR,

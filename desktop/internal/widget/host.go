@@ -3,8 +3,6 @@
 package widget
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,8 +19,8 @@ import (
 )
 
 const (
-	// StrictCSP locks untrusted Tier 2 widgets offline (zero external network/scripts/fonts).
-	StrictCSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; connect-src 'self'; font-src data:"
+	// StrictCSP locks untrusted Tier 2 widgets offline (zero external network/scripts/fonts/forms/objects).
+	StrictCSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; connect-src 'self'; font-src data:; form-action 'none'; base-uri 'none'; object-src 'none'"
 
 	minHeight float32 = 80
 	maxHeight float32 = 2400
@@ -64,25 +62,71 @@ type CaptureResult struct {
 
 // Entry tracks one sandboxed Tier 2 widget and its optional live *mygo.WebView.
 type Entry struct {
-	ID          string
-	ArtifactID  string
-	Title       string
-	Summary     string
-	TemplateURI string
-	HTML        string
-	Height      float32
-	View        *mygo.WebView
-	OnAction    func(artifactID string, payload []byte)
-	LastCapture *CaptureResult
+	mu                sync.RWMutex
+	ID                string
+	ArtifactID        string
+	Kind              protocol.Tier2WidgetKind
+	Title             string
+	Summary           string
+	TemplateURI       string
+	RawHTML           string
+	StructuredContent json.RawMessage
+	HTML              string
+	Height            float32
+	View              *mygo.WebView
+	page              *mygo.Page
+	OnAction          func(artifactID string, payload []byte)
+	LastCapture       *CaptureResult
+}
+
+// CurrentHeight returns the entry's current layout height safely across goroutines.
+func (e *Entry) CurrentHeight() float32 {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.Height
+}
+
+// SetHeight updates the entry's layout height safely across goroutines.
+func (e *Entry) SetHeight(h float32) {
+	e.mu.Lock()
+	e.Height = h
+	e.mu.Unlock()
+}
+
+// OriginalWidget reconstructs the validated Tier2Widget descriptor used to spawn this entry
+// (preserving UiTemplate vs HtmlWidget kind when upgrading pre-window widgets in AttachWindow).
+func (e *Entry) OriginalWidget() protocol.Tier2Widget {
+	h := uint32(e.CurrentHeight())
+	kind := e.Kind
+	if kind == "" {
+		if e.TemplateURI != "" {
+			kind = protocol.Tier2KindUiTemplate
+		} else {
+			kind = protocol.Tier2KindHtmlWidget
+		}
+	}
+	rawHTML := e.RawHTML
+	if rawHTML == "" && kind == protocol.Tier2KindHtmlWidget {
+		rawHTML = e.HTML
+	}
+	return protocol.Tier2Widget{
+		Kind:              kind,
+		TemplateURI:       e.TemplateURI,
+		Title:             e.Title,
+		StructuredContent: e.StructuredContent,
+		HTML:              rawHTML,
+		MaxHeightPx:       protocol.Ptr(h),
+		Summary:           e.Summary,
+	}
 }
 
 // Host owns the widget:// protocol handler and page->Entry authorization table.
 type Host struct {
-	mu       sync.RWMutex
-	byPage   map[*mygo.Page]*Entry
-	byID     map[string]*Entry
-	win      *mygo.Window
-	onResize func(entry *Entry, height float32)
+	mu          sync.RWMutex
+	byPage      map[*mygo.Page]*Entry
+	byID        map[string]*Entry
+	win         *mygo.Window
+	destroyView func(*mygo.WebView)
 }
 
 // NewHost initializes a new Tier 2 untrusted widget host.
@@ -132,7 +176,7 @@ func SanitizeID(raw string) string {
 // BuildWidgetHTML validates a Tier2Widget and converts either HtmlWidget or UiTemplate
 // into a self-contained offline HTML document ready for widget://<id>/.
 func BuildWidgetHTML(w protocol.Tier2Widget) (string, error) {
-	if err := w.Validate(450); err != nil {
+	if err := w.Validate(protocol.DefaultMaxInlineHeightPx); err != nil {
 		return "", err
 	}
 	switch w.Kind {
@@ -143,6 +187,7 @@ func BuildWidgetHTML(w protocol.Tier2Widget) (string, error) {
 		if strings.TrimSpace(payload) == "" {
 			payload = "{}"
 		}
+		safeTemplateJS := marshalScriptSafeString(w.TemplateURI)
 		doc := fmt.Sprintf(`<!doctype html>
 <html>
 <head>
@@ -168,7 +213,7 @@ pre { margin: 0; padding: 10px; border-radius: 8px; font-size: 12px; overflow: a
       fetch('/_animus/action', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cmd: 'template_ack', template: %q })
+        body: JSON.stringify({ actionId: 'template_ack', template: %s })
       }).catch(() => {});
     });
     if (window.mygo && window.mygo.on) {
@@ -179,11 +224,23 @@ pre { margin: 0; padding: 10px; border-radius: 8px; font-size: 12px; overflow: a
     }
   </script>
 </body>
-</html>`, html.EscapeString(w.Title), html.EscapeString(w.TemplateURI), html.EscapeString(payload), w.TemplateURI)
+</html>`, html.EscapeString(w.Title), html.EscapeString(w.TemplateURI), html.EscapeString(payload), safeTemplateJS)
 		return doc, nil
 	default:
 		return "", fmt.Errorf("unsupported Tier2Widget kind %q", w.Kind)
 	}
+}
+
+// marshalScriptSafeString encodes a JSON string literal safe for inline <script> blocks
+// (escaping "</" and "<!--" so untrusted strings can never break out of <script>).
+func marshalScriptSafeString(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return `""`
+	}
+	out := strings.ReplaceAll(string(b), "</", `<\/`)
+	out = strings.ReplaceAll(out, "<!--", `<\!--`)
+	return out
 }
 
 func wrapDocumentIfFragment(title, raw string) string {
@@ -216,18 +273,13 @@ func (h *Host) RegisterProtocol() error {
 		h.mu.RLock()
 		entry := h.byPage[p]
 		win := h.win
-		customResize := h.onResize
 		h.mu.RUnlock()
 
 		h.ServeHTTPForEntry(w, r, entry, p, func(target *Entry, clamped float32) {
-			if customResize != nil {
-				customResize(target, clamped)
-				return
-			}
 			if win != nil {
-				win.Update(func() { target.Height = clamped })
+				win.Update(func() { target.SetHeight(clamped) })
 			} else {
-				target.Height = clamped
+				target.SetHeight(clamped)
 			}
 		})
 	})
@@ -298,7 +350,9 @@ func (h *Host) ServeHTTPForEntry(
 }
 
 // Spawn creates a validated Tier 2 widget entry and—when a live *mygo.Window is attached—
-// spawns an isolated ui.WebView(PageOptions{Untrusted: true}). Must NOT be called inside view().
+// spawns an isolated ui.WebView(PageOptions{Untrusted: true}). Replacing an existing widget
+// ID cleanly destroys the superseded *mygo.WebView and removes its stale page mapping.
+// Must NOT be called inside view().
 func (h *Host) Spawn(artifactID string, w protocol.Tier2Widget, onAction func(string, []byte)) (*Entry, error) {
 	doc, err := BuildWidgetHTML(w)
 	if err != nil {
@@ -312,14 +366,17 @@ func (h *Host) Spawn(artifactID string, w protocol.Tier2Widget, onAction func(st
 	}
 
 	entry := &Entry{
-		ID:          id,
-		ArtifactID:  artifactID,
-		Title:       w.Title,
-		Summary:     w.Summary,
-		TemplateURI: w.TemplateURI,
-		HTML:        doc,
-		Height:      initialH,
-		OnAction:    onAction,
+		ID:                id,
+		ArtifactID:        artifactID,
+		Kind:              w.Kind,
+		Title:             w.Title,
+		Summary:           w.Summary,
+		TemplateURI:       w.TemplateURI,
+		RawHTML:           w.HTML,
+		StructuredContent: append(json.RawMessage(nil), w.StructuredContent...),
+		HTML:              doc,
+		Height:            initialH,
+		OnAction:          onAction,
 	}
 
 	h.mu.RLock()
@@ -340,17 +397,45 @@ func (h *Host) Spawn(artifactID string, w protocol.Tier2Widget, onAction func(st
 			return nil, fmt.Errorf("spawn untrusted webview %q: %w", entry.ID, wErr)
 		}
 		entry.View = wv
-		h.mu.Lock()
-		h.byPage[wv.Page()] = entry
-		h.byID[entry.ID] = entry
-		h.mu.Unlock()
+		entry.page = wv.Page()
+	}
+
+	var supersededView *mygo.WebView
+	h.mu.Lock()
+	if old, exists := h.byID[entry.ID]; exists && old != nil {
+		if old.page != nil {
+			delete(h.byPage, old.page)
+		}
+		if old.View != nil && old.View != entry.View {
+			supersededView = old.View
+		}
+	}
+	if entry.page != nil {
+		h.byPage[entry.page] = entry
+	}
+	h.byID[entry.ID] = entry
+	h.mu.Unlock()
+
+	if supersededView != nil {
+		h.disposeWebView(supersededView)
+	}
+	if win != nil {
 		win.Invalidate()
-	} else {
-		h.mu.Lock()
-		h.byID[entry.ID] = entry
-		h.mu.Unlock()
 	}
 	return entry, nil
+}
+
+func (h *Host) disposeWebView(wv *mygo.WebView) {
+	if wv == nil {
+		return
+	}
+	if h.destroyView != nil {
+		h.destroyView(wv)
+		return
+	}
+	if !wv.IsDestroyed() {
+		wv.Destroy()
+	}
 }
 
 // Push sends a page-scoped event strictly to one Untrusted widget via EmitPage.
@@ -361,18 +446,18 @@ func (h *Host) Push(entry *Entry, ev PushEvent) error {
 	return WidgetPushEvent.EmitPage(entry.View.Page(), ev)
 }
 
-// CaptureSelfCheck invokes entry.View.CapturePage() for visual self-verification.
+// CaptureSelfCheck invokes entry.View.CapturePage() for visual self-verification
+// and returns the canonical full 64-char lowercase hexadecimal SHA-256 digest.
 func (h *Host) CaptureSelfCheck(entry *Entry) (*CaptureResult, error) {
 	if entry == nil {
 		return nil, errors.New("nil widget entry")
 	}
 	if entry.View == nil {
 		// Headless/offline deterministic fallback checksum over validated HTML source.
-		sum := sha256.Sum256([]byte(entry.HTML))
 		res := &CaptureResult{
 			WidgetID:   entry.ID,
 			Bytes:      len(entry.HTML),
-			SHA256:     hex.EncodeToString(sum[:8]),
+			SHA256:     protocol.SHA256Hex([]byte(entry.HTML)),
 			CapturedAt: time.Now().UTC(),
 		}
 		entry.LastCapture = res
@@ -382,11 +467,10 @@ func (h *Host) CaptureSelfCheck(entry *Entry) (*CaptureResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(pngBytes)
 	res := &CaptureResult{
 		WidgetID:   entry.ID,
 		Bytes:      len(pngBytes),
-		SHA256:     hex.EncodeToString(sum[:8]),
+		SHA256:     protocol.SHA256Hex(pngBytes),
 		CapturedAt: time.Now().UTC(),
 		PNG:        pngBytes,
 	}
@@ -406,8 +490,8 @@ func (h *Host) DestroyAll() {
 	h.mu.Unlock()
 
 	for _, e := range entries {
-		if e.View != nil && !e.View.IsDestroyed() {
-			e.View.Destroy()
+		if e.View != nil {
+			h.disposeWebView(e.View)
 		}
 	}
 }

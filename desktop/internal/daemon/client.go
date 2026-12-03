@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -41,39 +41,17 @@ type Target struct {
 	Description string          `json:"description"`
 }
 
-// HealthResponse mirrors GET /api/v1/health from animus-daemon (camelCase wire contract).
-type HealthResponse struct {
-	Status           string          `json:"status"`
-	Channel          channel.Channel `json:"channel"`
-	Version          string          `json:"version,omitempty"`
-	HarnessID        string          `json:"harnessId,omitempty"`
-	BindAddr         string          `json:"bindAddr,omitempty"`
-	UDSSocketPath    string          `json:"udsSocketPath,omitempty"`
-	AcpPoolReady     int             `json:"acpPoolReady,omitempty"`
-	ActiveSessions   int             `json:"activeSessions,omitempty"`
-	ActiveTasks      uint32          `json:"activeTasks,omitempty"`
-	PendingApprovals int             `json:"pendingApprovals,omitempty"`
-	RelayConnected   bool            `json:"relayConnected,omitempty"`
-	RelayEpoch       uint64          `json:"relayEpoch,omitempty"`
-	UptimeSecs       int64           `json:"uptimeSecs,omitempty"`
-}
-
-// OpsStatusResponse mirrors GET /api/v1/ops/status from animus-daemon (camelCase wire contract).
-type OpsStatusResponse struct {
-	Channel          channel.Channel `json:"channel"`
-	DaemonVersion    string          `json:"daemonVersion,omitempty"`
-	HarnessID        string          `json:"harnessId,omitempty"`
-	BindAddr         string          `json:"bindAddr,omitempty"`
-	UDSSocketPath    string          `json:"udsSocketPath,omitempty"`
-	AcpPoolReady     int             `json:"acpPoolReady,omitempty"`
-	ActiveSessions   int             `json:"activeSessions,omitempty"`
-	ActiveTasks      int             `json:"activeTasks,omitempty"`
-	PendingApprovals int             `json:"pendingApprovals,omitempty"`
-	RelayConnected   bool            `json:"relayConnected,omitempty"`
-	RelayEpoch       uint64          `json:"relayEpoch,omitempty"`
-	RollbackBackups  []string        `json:"rollbackBackups,omitempty"`
-	UptimeSecs       int64           `json:"uptimeSecs,omitempty"`
-}
+// Canonical wire DTO aliases rooted in internal/protocol (matching crates/animus-protocol/src/daemon_api.rs).
+type (
+	HealthResponse       = protocol.HealthResponse
+	OpsStatusResponse    = protocol.OpsStatusResponse
+	RolloverRequest      = protocol.RolloverRequest
+	RolloverResponse     = protocol.RolloverResponse
+	WidgetActionRequest  = protocol.WidgetActionRequest
+	WidgetActionResponse = protocol.WidgetActionResponse
+	ApprovalRequest      = protocol.ApprovalDecideRequest
+	ApprovalResponse     = protocol.ApprovalRecord
+)
 
 // SessionInfo represents a session descriptor returned by /api/v1/sessions.
 type SessionInfo struct {
@@ -81,31 +59,6 @@ type SessionInfo struct {
 	Title     string             `json:"title,omitempty"`
 	GenUiMode protocol.GenUiMode `json:"genui_mode"`
 	Turn      uint32             `json:"turn,omitempty"`
-}
-
-// ApprovalRequest mirrors POST /api/v1/approvals/{id}/decide from animus-daemon.
-type ApprovalRequest struct {
-	ApprovalID string `json:"-"`
-	Decision   string `json:"decision"` // "approve" | "reject"
-	DiffSHA256 string `json:"diffSha256"`
-	Nonce      string `json:"nonce,omitempty"`
-	Approver   string `json:"approver,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-}
-
-// ApprovalResponse mirrors the daemon response from POST /api/v1/approvals/{id}/decide.
-type ApprovalResponse struct {
-	Challenge *protocol.ApprovalChallenge `json:"challenge,omitempty"`
-	Status    string                      `json:"status"`
-	DecidedBy *string                     `json:"decided_by,omitempty"`
-	Reason    *string                     `json:"reason,omitempty"`
-}
-
-// RolloverResponse mirrors POST /api/v1/sessions/{id}/rollover (camelCase wire contract).
-type RolloverResponse struct {
-	OldSessionID   string `json:"oldSessionId"`
-	NewSessionID   string `json:"newSessionId"`
-	HandoffSummary string `json:"handoffSummary"`
 }
 
 // Client communicates with a channel-isolated local animus-daemon (0600 UDS or localhost HTTP+SSE)
@@ -159,21 +112,16 @@ func (c *Client) Endpoint() string {
 	}
 }
 
-// UseUDS configures the client to dial the channel-isolated Unix Domain Socket.
-// On Unix systems it refuses group/other-accessible sockets (requiring 0600 or stricter).
-func (c *Client) UseUDS(socketPath string) error {
-	if socketPath == "" {
-		socketPath = c.spec.UDSSocketPath
-	}
+func buildUDSClients(socketPath string) (*http.Client, *http.Client, error) {
 	info, err := os.Stat(socketPath)
 	if err != nil {
-		return fmt.Errorf("stat uds socket %q: %w", socketPath, err)
+		return nil, nil, fmt.Errorf("stat uds socket %q: %w", socketPath, err)
 	}
 	if info.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("path %q is not a unix socket", socketPath)
+		return nil, nil, fmt.Errorf("path %q is not a unix socket", socketPath)
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("refusing insecure UDS socket %q with mode %04o (require 0600)", socketPath, info.Mode().Perm())
+		return nil, nil, fmt.Errorf("refusing insecure UDS socket %q with mode %04o (require 0600)", socketPath, info.Mode().Perm())
 	}
 
 	dialer := &net.Dialer{Timeout: 3 * time.Second}
@@ -184,14 +132,42 @@ func (c *Client) UseUDS(socketPath string) error {
 			},
 		}
 	}
+	return &http.Client{Transport: mkTransport(), Timeout: 8 * time.Second},
+		&http.Client{Transport: mkTransport()},
+		nil
+}
 
+func (c *Client) commitTransport(mode TransportMode, baseURL, bearerToken string, hc, sc *http.Client) {
 	c.mu.Lock()
-	c.mode = ModeUDS
-	c.baseURL = "http://animus-daemon.local"
-	c.bearerToken = ""
-	c.httpClient = &http.Client{Transport: mkTransport(), Timeout: 8 * time.Second}
-	c.sseClient = &http.Client{Transport: mkTransport()}
+	oldHTTP, oldSSE := c.httpClient, c.sseClient
+	c.mode = mode
+	c.baseURL = baseURL
+	c.bearerToken = bearerToken
+	c.httpClient = hc
+	c.sseClient = sc
 	c.mu.Unlock()
+	closeIdle(oldHTTP, oldSSE)
+}
+
+func closeIdle(clients ...*http.Client) {
+	for _, cl := range clients {
+		if cl != nil {
+			cl.CloseIdleConnections()
+		}
+	}
+}
+
+// UseUDS configures the client to dial the channel-isolated Unix Domain Socket.
+// On Unix systems it refuses group/other-accessible sockets (requiring 0600 or stricter).
+func (c *Client) UseUDS(socketPath string) error {
+	if socketPath == "" {
+		socketPath = c.Spec().UDSSocketPath
+	}
+	hc, sc, err := buildUDSClients(socketPath)
+	if err != nil {
+		return err
+	}
+	c.commitTransport(ModeUDS, "http://animus-daemon.local", "", hc, sc)
 	return nil
 }
 
@@ -199,19 +175,18 @@ func (c *Client) UseUDS(socketPath string) error {
 func (c *Client) UseHTTP(baseURL string, mode TransportMode, bearerToken string) {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmed == "" {
-		trimmed = "http://" + c.spec.HTTPBindAddr
+		trimmed = "http://" + c.Spec().HTTPBindAddr
 	}
 	if mode != ModeRelay {
 		mode = ModeHTTP
 	}
-
-	c.mu.Lock()
-	c.mode = mode
-	c.baseURL = trimmed
-	c.bearerToken = strings.TrimSpace(bearerToken)
-	c.httpClient = &http.Client{Timeout: 10 * time.Second}
-	c.sseClient = &http.Client{}
-	c.mu.Unlock()
+	c.commitTransport(
+		mode,
+		trimmed,
+		strings.TrimSpace(bearerToken),
+		&http.Client{Timeout: 10 * time.Second},
+		&http.Client{},
+	)
 }
 
 // SetOffline resets the client to offline fallback state.
@@ -222,33 +197,63 @@ func (c *Client) SetOffline() {
 }
 
 // AutoDiscover probes local channel-isolated UDS first, then localhost HTTP bind port.
-// Returns the discovered TransportMode and HealthResponse (or ModeOffline when daemon is not running).
+// Candidate transports are verified atomically before updating Client.mode so concurrent
+// callers never observe unverified intermediate states.
 func (c *Client) AutoDiscover(ctx context.Context) (TransportMode, *HealthResponse, error) {
+	spec := c.Spec()
+
 	// 1. Try local 0600 UDS for this channel only.
-	if err := c.UseUDS(c.spec.UDSSocketPath); err == nil {
-		health, hErr := c.Health(ctx)
+	if hc, sc, err := buildUDSClients(spec.UDSSocketPath); err == nil {
+		health, hErr := c.probeCandidate(ctx, "UDS", ModeUDS, "http://animus-daemon.local", hc, sc)
 		if hErr == nil {
-			if health.Channel != "" && health.Channel != c.spec.Channel {
-				c.SetOffline()
-				return ModeOffline, nil, fmt.Errorf("channel mismatch on UDS: expected %q, daemon reported %q", c.spec.Channel, health.Channel)
-			}
 			return ModeUDS, health, nil
+		}
+		if errors.Is(hErr, errChannelMismatch) {
+			c.SetOffline()
+			return ModeOffline, nil, hErr
 		}
 	}
 
 	// 2. Fallback to channel-isolated localhost HTTP port (17421 dev / 17420 stable).
-	c.UseHTTP("http://"+c.spec.HTTPBindAddr, ModeHTTP, "")
-	health, err := c.Health(ctx)
+	httpBase := "http://" + spec.HTTPBindAddr
+	hc := &http.Client{Timeout: 10 * time.Second}
+	sc := &http.Client{}
+	health, err := c.probeCandidate(ctx, "HTTP", ModeHTTP, httpBase, hc, sc)
 	if err == nil {
-		if health.Channel != "" && health.Channel != c.spec.Channel {
-			c.SetOffline()
-			return ModeOffline, nil, fmt.Errorf("channel mismatch on HTTP: expected %q, daemon reported %q", c.spec.Channel, health.Channel)
-		}
 		return ModeHTTP, health, nil
 	}
 
 	c.SetOffline()
 	return ModeOffline, nil, err
+}
+
+var errChannelMismatch = errors.New("daemon channel mismatch")
+
+func (c *Client) probeCandidate(
+	ctx context.Context,
+	label string,
+	mode TransportMode,
+	baseURL string,
+	hc, sc *http.Client,
+) (*HealthResponse, error) {
+	var health HealthResponse
+	if err := executeJSONRequest(ctx, hc, http.MethodGet, baseURL+"/api/v1/health", "", nil, nil, 4<<20, "daemon GET /api/v1/health", &health); err != nil {
+		closeIdle(hc, sc)
+		return nil, err
+	}
+	if err := verifyChannelHealth(c.Spec().Channel, label, &health); err != nil {
+		closeIdle(hc, sc)
+		return nil, err
+	}
+	c.commitTransport(mode, baseURL, "", hc, sc)
+	return &health, nil
+}
+
+func verifyChannelHealth(expected channel.Channel, transportLabel string, health *HealthResponse) error {
+	if health != nil && health.Channel != "" && health.Channel != expected {
+		return fmt.Errorf("%w on %s: expected %q, daemon reported %q", errChannelMismatch, transportLabel, expected, health.Channel)
+	}
+	return nil
 }
 
 func (c *Client) snapshotHTTP() (*http.Client, *http.Client, string, string, TransportMode) {
@@ -257,12 +262,47 @@ func (c *Client) snapshotHTTP() (*http.Client, *http.Client, string, string, Tra
 	return c.httpClient, c.sseClient, c.baseURL, c.bearerToken, c.mode
 }
 
-func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, respOut any) error {
-	hc, _, baseURL, token, mode := c.snapshotHTTP()
-	if mode == ModeOffline {
-		return errors.New("daemon client is offline")
-	}
+type jsonRequestOpts struct {
+	method    string
+	fullURL   string // if non-empty, dials fullURL directly (allowing offline check bypass only when explicit)
+	path      string // appended to client baseURL when fullURL == ""
+	headers   map[string]string
+	body      any
+	maxBytes  int64
+	errPrefix string
+}
 
+// doJSON is the single canonical JSON HTTP/Auth/Error/Decode helper used by all daemon and A2A calls.
+func (c *Client) doJSON(ctx context.Context, opts jsonRequestOpts, respOut any) error {
+	hc, _, baseURL, token, mode := c.snapshotHTTP()
+	targetURL := strings.TrimSpace(opts.fullURL)
+	if targetURL == "" {
+		if mode == ModeOffline {
+			return errors.New("daemon client is offline")
+		}
+		targetURL = baseURL + opts.path
+	}
+	maxBytes := opts.maxBytes
+	if maxBytes <= 0 {
+		maxBytes = 4 << 20
+	}
+	prefix := opts.errPrefix
+	if prefix == "" {
+		prefix = fmt.Sprintf("daemon %s %s", opts.method, opts.path)
+	}
+	return executeJSONRequest(ctx, hc, opts.method, targetURL, token, opts.headers, opts.body, maxBytes, prefix, respOut)
+}
+
+func executeJSONRequest(
+	ctx context.Context,
+	hc *http.Client,
+	method, targetURL, bearerToken string,
+	extraHeaders map[string]string,
+	reqBody any,
+	maxBytes int64,
+	errPrefix string,
+	respOut any,
+) error {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
@@ -272,7 +312,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, r
 		bodyReader = bytes.NewReader(raw)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
 	if err != nil {
 		return err
 	}
@@ -280,8 +320,11 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, r
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
 	}
 
 	resp, err := hc.Do(req)
@@ -290,7 +333,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, r
 	}
 	defer resp.Body.Close()
 
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
 		return err
 	}
@@ -299,11 +342,11 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, r
 		if len(msg) > 240 {
 			msg = msg[:240]
 		}
-		return fmt.Errorf("daemon %s %s returned HTTP %d: %s", method, path, resp.StatusCode, msg)
+		return fmt.Errorf("%s returned HTTP %d: %s", errPrefix, resp.StatusCode, msg)
 	}
 	if respOut != nil && len(bytes.TrimSpace(rawResp)) > 0 {
 		if err := json.Unmarshal(rawResp, respOut); err != nil {
-			return fmt.Errorf("decode %s %s response: %w", method, path, err)
+			return fmt.Errorf("decode %s response: %w", errPrefix, err)
 		}
 	}
 	return nil
@@ -312,7 +355,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, r
 // Health calls GET /api/v1/health.
 func (c *Client) Health(ctx context.Context) (*HealthResponse, error) {
 	var out HealthResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/health", nil, &out); err != nil {
+	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodGet, path: "/api/v1/health"}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -321,7 +364,7 @@ func (c *Client) Health(ctx context.Context) (*HealthResponse, error) {
 // OpsStatus calls GET /api/v1/ops/status.
 func (c *Client) OpsStatus(ctx context.Context) (*OpsStatusResponse, error) {
 	var out OpsStatusResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/ops/status", nil, &out); err != nil {
+	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodGet, path: "/api/v1/ops/status"}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -331,7 +374,7 @@ func (c *Client) OpsStatus(ctx context.Context) (*OpsStatusResponse, error) {
 func (c *Client) CreateSession(ctx context.Context, mode protocol.GenUiMode) (*SessionInfo, error) {
 	var out SessionInfo
 	req := map[string]any{"genui_mode": mode}
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions", req, &out); err != nil {
+	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/sessions", body: req}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -343,22 +386,33 @@ func (c *Client) SendPrompt(ctx context.Context, sessionID, text string, mode pr
 		"prompt":     text,
 		"genui_mode": mode,
 	}
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+sessionID+"/prompt", req, nil)
+	return c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/sessions/" + sessionID + "/prompt", body: req}, nil)
 }
 
 // SetGenUiMode updates the active session's Always-On Generative UI mode.
 func (c *Client) SetGenUiMode(ctx context.Context, sessionID string, mode protocol.GenUiMode) error {
 	req := map[string]any{"genui_mode": mode}
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+sessionID+"/genui-mode", req, nil)
+	return c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/sessions/" + sessionID + "/genui-mode", body: req}, nil)
 }
 
 // TriggerRollover requests FreeHand-style Context Rollover on POST /api/v1/sessions/{sessionID}/rollover.
 func (c *Client) TriggerRollover(ctx context.Context, sessionID string) (*RolloverResponse, error) {
 	var out RolloverResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+sessionID+"/rollover", map[string]any{}, &out); err != nil {
+	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/sessions/" + sessionID + "/rollover", body: RolloverRequest{}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ListApprovals calls GET /api/v1/approvals to retrieve active ApprovalChallenges (real approvalId, diffSha256, nonce).
+func (c *Client) ListApprovals(ctx context.Context) ([]ApprovalResponse, error) {
+	var out struct {
+		Approvals []ApprovalResponse `json:"approvals"`
+	}
+	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodGet, path: "/api/v1/approvals"}, &out); err != nil {
+		return nil, err
+	}
+	return out.Approvals, nil
 }
 
 // SubmitApproval sends an approve/reject verdict to POST /api/v1/approvals/{id}/decide.
@@ -369,53 +423,61 @@ func (c *Client) SubmitApproval(ctx context.Context, req ApprovalRequest) (*Appr
 	}
 	var out ApprovalResponse
 	path := "/api/v1/approvals/" + approvalID + "/decide"
-	if err := c.doJSON(ctx, http.MethodPost, path, req, &out); err != nil {
+	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: path, body: req}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// SubmitWidgetAction forwards a Tier 2 untrusted widget interaction back to the daemon.
-func (c *Client) SubmitWidgetAction(ctx context.Context, artifactID string, payload json.RawMessage) error {
-	req := map[string]any{
-		"artifact_id": artifactID,
-		"payload":     payload,
+// SubmitWidgetAction forwards a Tier 2 untrusted widget interaction back to the daemon
+// using the canonical camelCase `actionId` wire field matching contracts/golden/daemon-api.json.
+func (c *Client) SubmitWidgetAction(ctx context.Context, artifactID, actionID string, payload json.RawMessage) (*WidgetActionResponse, error) {
+	if strings.TrimSpace(actionID) == "" {
+		actionID = extractWidgetActionID(payload)
 	}
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/action", req, nil)
+	req := WidgetActionRequest{
+		ActionID: actionID,
+		Payload:  payload,
+	}
+	var out WidgetActionResponse
+	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/artifacts/" + artifactID + "/action", body: req}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func extractWidgetActionID(payload json.RawMessage) string {
+	var probe struct {
+		ActionID      string `json:"actionId"`
+		ActionIDSnake string `json:"action_id"`
+		Cmd           string `json:"cmd"`
+	}
+	if err := json.Unmarshal(payload, &probe); err == nil {
+		for _, cand := range []string{probe.ActionID, probe.ActionIDSnake, probe.Cmd} {
+			if v := strings.TrimSpace(cand); v != "" {
+				return v
+			}
+		}
+	}
+	return "widget_action"
 }
 
 // FetchAgentCard retrieves /.well-known/agent-card.json from baseURL (or the active daemon if empty).
 func (c *Client) FetchAgentCard(ctx context.Context, baseURL string) (*protocol.AgentCard, error) {
-	hc, _, currentBase, token, mode := c.snapshotHTTP()
 	target := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if target == "" {
-		if mode == ModeOffline {
-			return nil, errors.New("daemon client is offline")
-		}
-		target = currentBase
+	opts := jsonRequestOpts{
+		method:    http.MethodGet,
+		path:      protocol.AgentCardWellKnownPath,
+		headers:   map[string]string{protocol.A2AHeaderVersion: protocol.A2AWireVersion},
+		maxBytes:  2 << 20,
+		errPrefix: "agent-card fetch",
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target+protocol.AgentCardWellKnownPath, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set(protocol.A2AHeaderVersion, protocol.A2AWireVersion)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("agent-card fetch returned HTTP %d", resp.StatusCode)
+	if target != "" {
+		opts.fullURL = target + protocol.AgentCardWellKnownPath
 	}
 	var card protocol.AgentCard
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&card); err != nil {
-		return nil, fmt.Errorf("decode AgentCard: %w", err)
+	if err := c.doJSON(ctx, opts, &card); err != nil {
+		return nil, err
 	}
 	return &card, nil
 }
@@ -424,18 +486,15 @@ func (c *Client) FetchAgentCard(ctx context.Context, baseURL string) (*protocol.
 // (PascalCase method, A2A-Version: 1.0, flat Part without kind) to a local daemon or relay harness.
 // Local UDS/HTTP targets always POST to `{baseURL}/a2a`; only ModeRelay appends `/{targetHarnessID}`.
 func (c *Client) SendA2AMessage(ctx context.Context, endpoint, targetHarnessID, promptText string, extensions []string) (*protocol.Task, error) {
-	hc, _, currentBase, token, mode := c.snapshotHTTP()
-	url := strings.TrimRight(strings.TrimSpace(endpoint), "/")
-	if url == "" {
-		url = currentBase
-	}
-	if !strings.Contains(url, "/a2a") {
-		if mode == ModeRelay && strings.TrimSpace(targetHarnessID) != "" {
-			url = url + "/a2a/" + strings.TrimSpace(targetHarnessID)
-		} else {
-			url = url + "/a2a"
+	_, _, currentBase, _, mode := c.snapshotHTTP()
+	rawURL := strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	if rawURL == "" {
+		if mode == ModeOffline {
+			return nil, errors.New("daemon client is offline")
 		}
+		rawURL = currentBase
 	}
+	targetURL := resolveA2AEndpoint(rawURL, mode, targetHarnessID)
 
 	msgID := fmt.Sprintf("msg-%d", time.Now().UnixNano())
 	params := protocol.SendMessageRequest{
@@ -456,48 +515,30 @@ func (c *Client) SendA2AMessage(ctx context.Context, endpoint, targetHarnessID, 
 		Method:  protocol.MethodSendMessage,
 		Params:  params,
 	}
-	rawBody, err := json.Marshal(rpcReq)
-	if err != nil {
-		return nil, err
-	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(rawBody))
-	if err != nil {
-		return nil, err
+	headers := map[string]string{
+		protocol.A2AHeaderVersion: protocol.A2AWireVersion,
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set(protocol.A2AHeaderVersion, protocol.A2AWireVersion)
 	if len(extensions) > 0 {
-		req.Header.Set(protocol.A2AHeaderExtensions, strings.Join(extensions, ", "))
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("A2A SendMessage HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		headers[protocol.A2AHeaderExtensions] = strings.Join(extensions, ", ")
 	}
 
 	var rpcResp protocol.JSONRPCResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rpcResp); err != nil {
-		return nil, fmt.Errorf("decode A2A JSON-RPC response: %w", err)
+	if err := c.doJSON(ctx, jsonRequestOpts{
+		method:    http.MethodPost,
+		fullURL:   targetURL,
+		headers:   headers,
+		body:      rpcReq,
+		errPrefix: "A2A SendMessage",
+	}, &rpcResp); err != nil {
+		return nil, err
 	}
 	if rpcResp.Error != nil {
 		return nil, fmt.Errorf("A2A JSON-RPC error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
 	}
 
 	// SendMessageResponse in A2A v1.0.1 is oneof {"task": ...} or {"message": ...}.
-	var envelope struct {
-		Task    *protocol.Task    `json:"task"`
-		Message *protocol.Message `json:"message"`
-	}
+	var envelope protocol.SendMessageResponse
 	if err := json.Unmarshal(rpcResp.Result, &envelope); err == nil && envelope.Task != nil {
 		return envelope.Task, nil
 	}
@@ -514,83 +555,32 @@ func (c *Client) SendA2AMessage(ctx context.Context, endpoint, targetHarnessID, 
 	}, nil
 }
 
-// SubscribeEvents streams Server-Sent Events from GET /api/v1/events (over UDS or HTTP/HTTPS)
-// and invokes onEvent for each decoded protocol.DaemonStreamEvent.
-// Callers must marshal UI mutations onto the main thread using win.Update(func()).
-func (c *Client) SubscribeEvents(ctx context.Context, onEvent func(protocol.DaemonStreamEvent)) error {
-	_, sseClient, baseURL, token, mode := c.snapshotHTTP()
-	if mode == ModeOffline {
-		return errors.New("daemon client is offline")
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/events", nil)
+func resolveA2AEndpoint(base string, mode TransportMode, targetHarnessID string) string {
+	target := strings.TrimSpace(targetHarnessID)
+	parsed, err := url.Parse(base)
 	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("Cache-Control", "no-cache")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	resp, err := sseClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("SSE /api/v1/events returned HTTP %d", resp.StatusCode)
-	}
-	return ParseSSEStream(resp.Body, onEvent)
-}
-
-// ParseSSEStream reads a standard text/event-stream body and emits decoded DaemonStreamEvents.
-func ParseSSEStream(r io.Reader, onEvent func(protocol.DaemonStreamEvent)) error {
-	scanner := bufio.NewScanner(r)
-	// Allow large GenUI cards / diffs up to 2 MiB per SSE line.
-	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
-
-	var (
-		eventName string
-		dataLines []string
-	)
-
-	flush := func() {
-		if len(dataLines) == 0 {
-			eventName = ""
-			return
-		}
-		payload := strings.Join(dataLines, "\n")
-		dataLines = dataLines[:0]
-
-		var ev protocol.DaemonStreamEvent
-		if err := json.Unmarshal([]byte(payload), &ev); err == nil {
-			if ev.Event == "" && eventName != "" {
-				ev.Event = protocol.DaemonStreamEventType(eventName)
+		if !strings.Contains(base, "/a2a") {
+			if mode == ModeRelay && target != "" {
+				return base + "/a2a/" + target
 			}
-			if ev.Event != "" && onEvent != nil {
-				onEvent(ev)
-			}
+			return base + "/a2a"
 		}
-		eventName = ""
+		return base
 	}
-
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			flush()
-			continue
+	path := strings.TrimRight(parsed.Path, "/")
+	switch {
+	case path == "/a2a":
+		if mode == ModeRelay && target != "" {
+			parsed.Path = "/a2a/" + target
 		}
-		if strings.HasPrefix(line, ":") {
-			continue // SSE heartbeat comment
-		}
-		if after, ok := strings.CutPrefix(line, "event:"); ok {
-			eventName = strings.TrimSpace(after)
-		} else if after, ok := strings.CutPrefix(line, "data:"); ok {
-			dataLines = append(dataLines, strings.TrimSpace(after))
+	case strings.HasPrefix(path, "/a2a/"):
+		// Caller provided an explicit tenant path.
+	default:
+		if mode == ModeRelay && target != "" {
+			parsed.Path = path + "/a2a/" + target
+		} else {
+			parsed.Path = path + "/a2a"
 		}
 	}
-	flush()
-	return scanner.Err()
+	return parsed.String()
 }
