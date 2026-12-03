@@ -1,0 +1,694 @@
+//! Out-of-repo personal profile loader, initializer, permission auditor, and config rollback.
+//!
+//! Enforces strict dual-channel isolation (`ANIMUS_CHANNEL=dev|stable`, `ANIMUS_PROFILE_DIR`):
+//! - `dev`: `~/.animus-dev/` (`127.0.0.1:17421`)
+//! - `stable`: `~/.animus/` (`127.0.0.1:17420`)
+//! - Always invokes [`ChannelSpec::ensure_isolated`] to block cross-channel access.
+//! - Refuses to initialize or load personal profile directories inside a git repository.
+//! - Applies `0700` permissions on private profile directories and `0600` on sensitive files.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use animus_protocol::{
+    Channel, ChannelSpec, ProfileConfig, ProtocolError, ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR,
+};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use crate::error::CoreError;
+
+/// Strict POSIX permission mode for private profile directories (`rwx------`).
+pub const DIR_MODE_PRIVATE: u32 = 0o700;
+
+/// Strict POSIX permission mode for sensitive profile files and sockets (`rw-------`).
+pub const FILE_MODE_PRIVATE: u32 = 0o600;
+
+/// Options controlling profile path resolution without reading global process state unexpectedly.
+#[derive(Debug, Clone, Default)]
+pub struct ProfileResolveOptions {
+    /// Explicit CLI or API channel override (takes precedence over `ANIMUS_CHANNEL`).
+    pub channel_override: Option<Channel>,
+    /// Explicit profile directory override (takes precedence over `ANIMUS_PROFILE_DIR`).
+    pub profile_dir_override: Option<PathBuf>,
+    /// Optional explicit repository root that profile directories must never reside inside.
+    pub repo_root_guard: Option<PathBuf>,
+}
+
+/// Summary returned after initializing an isolated out-of-repo profile directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileInitReport {
+    pub channel: Channel,
+    pub profile_dir: PathBuf,
+    pub config_file: PathBuf,
+    pub vault_file: PathBuf,
+    pub created_config: bool,
+    pub backup_config_path: Option<PathBuf>,
+    pub directories_initialized: Vec<PathBuf>,
+}
+
+/// Loaded and validated out-of-repo profile runtime bundle.
+#[derive(Debug, Clone)]
+pub struct LoadedProfile {
+    pub spec: ChannelSpec,
+    pub config: ProfileConfig,
+    pub config_loaded_from_disk: bool,
+}
+
+/// Permission audit entry for a single profile filesystem path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionAuditEntry {
+    pub path: PathBuf,
+    pub exists: bool,
+    pub expected_mode: u32,
+    pub actual_mode: Option<u32>,
+    pub ok: bool,
+}
+
+/// Resolves the active [`ChannelSpec`] strictly from explicit overrides, environment variables
+/// (`ANIMUS_CHANNEL`, `ANIMUS_PROFILE_DIR`), and `home_dir`.
+///
+/// Enforces:
+/// 1. Strict channel parsing (no silent fallback on invalid `ANIMUS_CHANNEL`).
+/// 2. [`ChannelSpec::ensure_isolated`] preventing `dev` from touching `~/.animus` and vice versa.
+/// 3. Out-of-repo boundary check refusing profile directories inside a git repository.
+pub fn resolve_channel_spec(
+    home_dir: impl AsRef<Path>,
+    opts: &ProfileResolveOptions,
+) -> Result<ChannelSpec, CoreError> {
+    let channel = match opts.channel_override {
+        Some(ch) => ch,
+        None => Channel::from_env()?,
+    };
+    let env_profile = std::env::var_os(ENV_ANIMUS_PROFILE_DIR)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    resolve_channel_spec_with_env(
+        home_dir.as_ref(),
+        Some(channel),
+        opts.profile_dir_override.as_deref(),
+        None,
+        env_profile.as_deref(),
+        opts.repo_root_guard.as_deref(),
+    )
+}
+
+/// Pure, deterministic variant of [`resolve_channel_spec`] suitable for unit tests and isolated
+/// callers that supply environment values explicitly.
+pub fn resolve_channel_spec_with_env(
+    home_dir: &Path,
+    channel_override: Option<Channel>,
+    profile_dir_override: Option<&Path>,
+    env_channel: Option<&str>,
+    env_profile_dir: Option<&Path>,
+    repo_root_guard: Option<&Path>,
+) -> Result<ChannelSpec, CoreError> {
+    let channel = match channel_override {
+        Some(ch) => ch,
+        None => match env_channel {
+            Some(raw) if !raw.trim().is_empty() => Channel::parse(raw)?,
+            _ => Channel::Stable,
+        },
+    };
+
+    let raw_candidate = profile_dir_override
+        .or(env_profile_dir)
+        .map(|p| expand_tilde(p, home_dir))
+        .unwrap_or_else(|| home_dir.join(channel.profile_dir_name()));
+
+    let candidate = normalize_lexical_path(&raw_candidate);
+    let normalized_home = normalize_lexical_path(home_dir);
+
+    ensure_outside_repo(&candidate, repo_root_guard)?;
+    let spec = ChannelSpec::ensure_isolated(channel, &normalized_home, &candidate)?;
+    Ok(spec)
+}
+
+/// Verifies that `candidate` does not reside inside `repo_root_guard` or any ancestor git
+/// repository containing a `Cargo.toml` / `config.example.toml` workspace.
+pub fn ensure_outside_repo(
+    candidate: &Path,
+    repo_root_guard: Option<&Path>,
+) -> Result<(), CoreError> {
+    let norm_candidate = normalize_lexical_path(candidate);
+    if let Some(repo_root) = repo_root_guard {
+        let norm_repo = canonical_or_lexical(repo_root);
+        let check_candidate = canonical_or_lexical(&norm_candidate);
+        if check_candidate == norm_repo || check_candidate.starts_with(&norm_repo) {
+            return Err(CoreError::ProfileInRepo {
+                path: candidate.display().to_string(),
+            });
+        }
+    }
+
+    // Walk up from candidate (or its existing ancestor) looking for a `.git` marker.
+    // A user's home directory is normally not a git repo, whereas any project/worktree is.
+    let mut cursor = Some(norm_candidate.as_path());
+    while let Some(dir) = cursor {
+        let dot_git = dir.join(".git");
+        if dot_git.exists() {
+            return Err(CoreError::ProfileInRepo {
+                path: candidate.display().to_string(),
+            });
+        }
+        cursor = dir.parent();
+    }
+
+    Ok(())
+}
+
+/// Initializes an out-of-repo profile directory tree with strict `0700`/`0600` permissions.
+///
+/// Generates a channel-specific `config.toml` (with `dev` on `127.0.0.1:17421` or `stable` on
+/// `127.0.0.1:17420`) and an empty out-of-repo `secrets/vault.toml`. Never reads personal config
+/// from a git repository.
+pub fn init_profile(spec: &ChannelSpec, overwrite: bool) -> Result<ProfileInitReport, CoreError> {
+    ensure_outside_repo(&spec.profile_dir, None)?;
+
+    let secrets_dir = secrets_dir_for(spec);
+    let evolution_dir = evolution_dir_for(spec);
+    let artifacts_dir = artifacts_dir_for(spec);
+    let cas_objects = spec.cas_dir.join("objects");
+    let cas_manifests = spec.cas_dir.join("manifests");
+    let cas_refs = spec.cas_dir.join("refs");
+
+    let dirs = vec![
+        spec.profile_dir.clone(),
+        spec.run_dir.clone(),
+        spec.gemini_dir.clone(),
+        spec.cas_dir.clone(),
+        cas_objects,
+        cas_manifests,
+        cas_refs,
+        spec.traces_dir.clone(),
+        spec.backups_dir.clone(),
+        spec.plugins_dir.clone(),
+        secrets_dir.clone(),
+        evolution_dir,
+        artifacts_dir,
+    ];
+
+    for dir in &dirs {
+        fs::create_dir_all(dir)?;
+        set_permissions_mode(dir, DIR_MODE_PRIVATE)?;
+    }
+
+    let mut backup_config_path = None;
+    let created_config = if spec.config_file.exists() {
+        if overwrite {
+            let backup = backup_config(spec, "reinit")?;
+            backup_config_path = Some(backup);
+            let default_cfg = default_config_for_channel(spec.channel);
+            write_private_file(&spec.config_file, &render_profile_toml(&default_cfg)?)?;
+            true
+        } else {
+            set_permissions_mode(&spec.config_file, FILE_MODE_PRIVATE)?;
+            false
+        }
+    } else {
+        let default_cfg = default_config_for_channel(spec.channel);
+        write_private_file(&spec.config_file, &render_profile_toml(&default_cfg)?)?;
+        true
+    };
+
+    let vault_file = vault_file_for(spec);
+    if !vault_file.exists() {
+        let vault_template = concat!(
+            "# Animus out-of-repo Varlock secret vault (0600).\n",
+            "# Populate key = \"value\" pairs referenced via @secret:<name> in config.toml.\n",
+            "# NEVER copy this file into any git repository.\n",
+        );
+        write_private_file(&vault_file, vault_template)?;
+    } else {
+        set_permissions_mode(&vault_file, FILE_MODE_PRIVATE)?;
+    }
+
+    Ok(ProfileInitReport {
+        channel: spec.channel,
+        profile_dir: spec.profile_dir.clone(),
+        config_file: spec.config_file.clone(),
+        vault_file,
+        created_config,
+        backup_config_path,
+        directories_initialized: dirs,
+    })
+}
+
+/// Loads and validates `<profile_dir>/config.toml`, enforcing out-of-repo isolation and strict
+/// channel matching between `spec.channel` and `config.channel.mode`.
+pub fn load_profile(spec: &ChannelSpec) -> Result<LoadedProfile, CoreError> {
+    ensure_outside_repo(&spec.profile_dir, None)?;
+    if !spec.config_file.exists() {
+        return Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "profile config not found at '{}'; run `animus init-profile --channel {}`",
+                spec.config_file.display(),
+                spec.channel
+            ),
+        )));
+    }
+    let raw = fs::read_to_string(&spec.config_file)?;
+    let config = ProfileConfig::parse_toml(&raw)?;
+    if config.channel.mode != spec.channel {
+        return Err(CoreError::Protocol(ProtocolError::CrossChannelViolation {
+            channel: spec.channel.to_string(),
+            path: format!(
+                "{} declares channel.mode = '{}'",
+                spec.config_file.display(),
+                config.channel.mode
+            ),
+        }));
+    }
+    Ok(LoadedProfile {
+        spec: spec.clone(),
+        config,
+        config_loaded_from_disk: true,
+    })
+}
+
+/// Loads `<profile_dir>/config.toml` if present, or synthesizes a validated channel-isolated
+/// default [`ProfileConfig`] without touching any repository files.
+pub fn load_profile_or_default(spec: &ChannelSpec) -> Result<LoadedProfile, CoreError> {
+    ensure_outside_repo(&spec.profile_dir, None)?;
+    if spec.config_file.exists() {
+        load_profile(spec)
+    } else {
+        let config = default_config_for_channel(spec.channel);
+        config.validate()?;
+        Ok(LoadedProfile {
+            spec: spec.clone(),
+            config,
+            config_loaded_from_disk: false,
+        })
+    }
+}
+
+/// Returns a validated default [`ProfileConfig`] tailored to the requested [`Channel`].
+pub fn default_config_for_channel(channel: Channel) -> ProfileConfig {
+    let mut cfg = ProfileConfig::default();
+    cfg.channel.mode = channel;
+    cfg.daemon.bind_addr = channel.http_bind_addr().to_string();
+    cfg
+}
+
+/// Audits `0700` directory and `0600` file permissions across the channel profile layout.
+pub fn verify_profile_permissions(spec: &ChannelSpec) -> Vec<PermissionAuditEntry> {
+    let checks: Vec<(PathBuf, u32)> = vec![
+        (spec.profile_dir.clone(), DIR_MODE_PRIVATE),
+        (spec.run_dir.clone(), DIR_MODE_PRIVATE),
+        (spec.gemini_dir.clone(), DIR_MODE_PRIVATE),
+        (secrets_dir_for(spec), DIR_MODE_PRIVATE),
+        (spec.config_file.clone(), FILE_MODE_PRIVATE),
+        (vault_file_for(spec), FILE_MODE_PRIVATE),
+    ];
+
+    let mut results: Vec<PermissionAuditEntry> = checks
+        .into_iter()
+        .map(|(path, expected)| audit_single_path(path, expected))
+        .collect();
+
+    for sock in [&spec.uds_socket_path, &spec.mcp_uds_socket_path] {
+        if sock.exists() {
+            results.push(audit_single_path(sock.clone(), FILE_MODE_PRIVATE));
+        }
+    }
+
+    results
+}
+
+/// Creates an atomic timestamped backup of `<profile_dir>/config.toml` inside `spec.backups_dir`.
+pub fn backup_config(spec: &ChannelSpec, label: &str) -> Result<PathBuf, CoreError> {
+    if !spec.config_file.exists() {
+        return Err(CoreError::RollbackUnavailable(format!(
+            "cannot back up missing config '{}'",
+            spec.config_file.display()
+        )));
+    }
+    fs::create_dir_all(&spec.backups_dir)?;
+    set_permissions_mode(&spec.backups_dir, DIR_MODE_PRIVATE)?;
+    let safe_label: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ts = Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
+    let backup_path = spec
+        .backups_dir
+        .join(format!("config-{ts}-{safe_label}.toml"));
+    let contents = fs::read_to_string(&spec.config_file)?;
+    write_private_file(&backup_path, &contents)?;
+    Ok(backup_path)
+}
+
+/// Atomically restores `<profile_dir>/config.toml` from the newest valid backup in `backups_dir`.
+pub fn rollback_latest_config(spec: &ChannelSpec) -> Result<PathBuf, CoreError> {
+    if !spec.backups_dir.exists() {
+        return Err(CoreError::RollbackUnavailable(format!(
+            "no config backups directory at '{}'",
+            spec.backups_dir.display()
+        )));
+    }
+    let mut backups: Vec<PathBuf> = fs::read_dir(&spec.backups_dir)?
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.starts_with("config-") && n.ends_with(".toml"))
+                .unwrap_or(false)
+        })
+        .collect();
+    backups.sort();
+    let latest = backups.pop().ok_or_else(|| {
+        CoreError::RollbackUnavailable(format!(
+            "no config-*.toml snapshots found in '{}'",
+            spec.backups_dir.display()
+        ))
+    })?;
+
+    let raw = fs::read_to_string(&latest)?;
+    let parsed = ProfileConfig::parse_toml(&raw)?;
+    if parsed.channel.mode != spec.channel {
+        return Err(CoreError::Protocol(ProtocolError::CrossChannelViolation {
+            channel: spec.channel.to_string(),
+            path: latest.display().to_string(),
+        }));
+    }
+
+    write_private_file(&spec.config_file, &raw)?;
+    Ok(latest)
+}
+
+/// Returns `<profile_dir>/secrets`.
+pub fn secrets_dir_for(spec: &ChannelSpec) -> PathBuf {
+    spec.profile_dir.join("secrets")
+}
+
+/// Returns `<profile_dir>/secrets/vault.toml`.
+pub fn vault_file_for(spec: &ChannelSpec) -> PathBuf {
+    secrets_dir_for(spec).join("vault.toml")
+}
+
+/// Returns `<profile_dir>/evolution`.
+pub fn evolution_dir_for(spec: &ChannelSpec) -> PathBuf {
+    spec.profile_dir.join("evolution")
+}
+
+/// Returns `<profile_dir>/artifacts`.
+pub fn artifacts_dir_for(spec: &ChannelSpec) -> PathBuf {
+    spec.profile_dir.join("artifacts")
+}
+
+/// Returns `<profile_dir>/trusted_dirs.json`.
+pub fn trusted_dirs_file_for(spec: &ChannelSpec) -> PathBuf {
+    spec.profile_dir.join("trusted_dirs.json")
+}
+
+/// Returns `<profile_dir>/mcp_servers.toml`.
+pub fn mcp_servers_file_for(spec: &ChannelSpec) -> PathBuf {
+    spec.profile_dir.join("mcp_servers.toml")
+}
+
+/// Helper for inspecting the active environment variable names cleanly.
+pub fn channel_env_snapshot() -> (Option<String>, Option<String>) {
+    (
+        std::env::var(ENV_ANIMUS_CHANNEL).ok(),
+        std::env::var(ENV_ANIMUS_PROFILE_DIR).ok(),
+    )
+}
+
+/// Writes `content` atomically to `path` with strict `0600` permissions.
+pub fn write_private_file(path: &Path, content: &str) -> Result<(), CoreError> {
+    write_private_bytes(path, content.as_bytes())
+}
+
+/// Writes `bytes` atomically to `path` with strict `0600` permissions.
+pub fn write_private_bytes(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    let parent = path.parent().ok_or_else(|| {
+        CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("path '{}' has no parent directory", path.display()),
+        ))
+    })?;
+    fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("animus-file");
+    let tmp_name = format!(
+        ".{file_name}.tmp.{}.{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
+    let tmp_path = parent.join(tmp_name);
+
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(FILE_MODE_PRIVATE)
+            .open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+
+    #[cfg(not(unix))]
+    {
+        fs::write(&tmp_path, bytes)?;
+    }
+
+    set_permissions_mode(&tmp_path, FILE_MODE_PRIVATE)?;
+    fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+/// Sets POSIX permission bits on Unix targets (no-op on non-Unix).
+pub fn set_permissions_mode(path: &Path, mode: u32) -> Result<(), CoreError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+    Ok(())
+}
+
+/// Reads POSIX permission bits (`mode & 0o777`) on Unix targets.
+pub fn read_permissions_mode(path: &Path) -> Result<Option<u32>, CoreError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = fs::metadata(path)?;
+        Ok(Some(meta.permissions().mode() & 0o777))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(None)
+    }
+}
+
+fn audit_single_path(path: PathBuf, expected_mode: u32) -> PermissionAuditEntry {
+    if !path.exists() {
+        return PermissionAuditEntry {
+            path,
+            exists: false,
+            expected_mode,
+            actual_mode: None,
+            ok: false,
+        };
+    }
+    match read_permissions_mode(&path) {
+        Ok(Some(actual)) => PermissionAuditEntry {
+            path,
+            exists: true,
+            expected_mode,
+            actual_mode: Some(actual),
+            ok: actual == expected_mode,
+        },
+        Ok(None) => PermissionAuditEntry {
+            path,
+            exists: true,
+            expected_mode,
+            actual_mode: None,
+            ok: true,
+        },
+        Err(_) => PermissionAuditEntry {
+            path,
+            exists: true,
+            expected_mode,
+            actual_mode: None,
+            ok: false,
+        },
+    }
+}
+
+fn render_profile_toml(cfg: &ProfileConfig) -> Result<String, CoreError> {
+    let body = toml::to_string_pretty(cfg)?;
+    Ok(format!(
+        "# Animus out-of-repo profile configuration (channel: {})\n# Managed outside git repositories with 0600 permissions.\n\n{body}",
+        cfg.channel.mode
+    ))
+}
+
+fn expand_tilde(path: &Path, home_dir: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if raw == "~" {
+        return home_dir.to_path_buf();
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return home_dir.join(rest);
+    }
+    path.to_path_buf()
+}
+
+fn canonical_or_lexical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| normalize_lexical_path(path))
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn resolves_dev_and_stable_with_strict_isolation() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path();
+
+        let stable =
+            resolve_channel_spec_with_env(home, None, None, None, None, None).expect("stable");
+        assert_eq!(stable.channel, Channel::Stable);
+        assert_eq!(stable.profile_dir, home.join(".animus"));
+        assert_eq!(stable.http_port, 17420);
+
+        let dev =
+            resolve_channel_spec_with_env(home, None, None, Some("dev"), None, None).expect("dev");
+        assert_eq!(dev.channel, Channel::Dev);
+        assert_eq!(dev.profile_dir, home.join(".animus-dev"));
+        assert_eq!(dev.http_port, 17421);
+
+        // Cross-channel violation must be rejected.
+        let err = resolve_channel_spec_with_env(
+            home,
+            Some(Channel::Dev),
+            None,
+            None,
+            Some(&home.join(".animus")),
+            None,
+        )
+        .expect_err("dev targeting .animus must fail");
+        assert!(matches!(
+            err,
+            CoreError::Protocol(ProtocolError::CrossChannelViolation { .. })
+        ));
+    }
+
+    #[test]
+    fn refuses_profile_inside_git_repository() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path();
+        let fake_repo = home.join("project-repo");
+        fs::create_dir_all(fake_repo.join(".git")).unwrap();
+
+        let err = resolve_channel_spec_with_env(
+            home,
+            Some(Channel::Dev),
+            Some(&fake_repo.join("profile")),
+            None,
+            None,
+            Some(&fake_repo),
+        )
+        .expect_err("profile inside git repo must be rejected");
+        assert!(matches!(err, CoreError::ProfileInRepo { .. }));
+    }
+
+    #[test]
+    fn init_load_permissions_and_config_rollback() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path();
+        let spec = resolve_channel_spec_with_env(home, Some(Channel::Dev), None, None, None, None)
+            .expect("dev spec");
+
+        let report = init_profile(&spec, false).expect("init profile");
+        assert!(report.created_config);
+        assert!(spec.config_file.exists());
+        assert!(report.vault_file.exists());
+
+        let audit = verify_profile_permissions(&spec);
+        assert!(!audit.is_empty());
+        assert!(
+            audit.iter().all(|a| a.ok),
+            "all initialized permissions must match 0700/0600: {audit:?}"
+        );
+
+        let loaded = load_profile(&spec).expect("load dev profile");
+        assert_eq!(loaded.config.channel.mode, Channel::Dev);
+        assert_eq!(loaded.config.daemon.bind_addr, "127.0.0.1:17421");
+
+        // Mutate config after creating backup, then roll back cleanly.
+        let backup = backup_config(&spec, "before-edit").expect("backup");
+        assert!(backup.exists());
+
+        let mut modified = loaded.config.clone();
+        modified.daemon.log_level = "debug".to_string();
+        write_private_file(&spec.config_file, &render_profile_toml(&modified).unwrap()).unwrap();
+        assert_eq!(
+            load_profile(&spec).unwrap().config.daemon.log_level,
+            "debug"
+        );
+
+        let restored = rollback_latest_config(&spec).expect("rollback");
+        assert_eq!(restored, backup);
+        assert_eq!(load_profile(&spec).unwrap().config.daemon.log_level, "info");
+    }
+
+    #[test]
+    fn rejects_mismatched_channel_inside_config_toml() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path();
+        let dev_spec = Channel::Dev.spec(home);
+        init_profile(&dev_spec, false).unwrap();
+
+        // Tamper config.toml to declare stable mode inside .animus-dev.
+        let stable_cfg = default_config_for_channel(Channel::Stable);
+        write_private_file(
+            &dev_spec.config_file,
+            &render_profile_toml(&stable_cfg).unwrap(),
+        )
+        .unwrap();
+
+        let err = load_profile(&dev_spec).expect_err("channel mismatch must fail");
+        assert!(matches!(
+            err,
+            CoreError::Protocol(ProtocolError::CrossChannelViolation { .. })
+        ));
+    }
+}
