@@ -169,7 +169,7 @@ echo "[install-stable] Verifying SHA256SUMS..."
 (
   cd "${WORKDIR}"
   grep -E "(${APP_ARCHIVE}|${RUST_ARCHIVE})$" "${SUMS_FILE}" > SHA256SUMS.filtered
-  if [[ ! -s SHA256SUMS.filtered ]]; then
+  if [[ "$(wc -l < SHA256SUMS.filtered | tr -d ' ')" -ne 2 ]]; then
     echo "[install-stable] ERROR: expected release archives missing from SHA256SUMS." >&2
     exit 1
   fi
