@@ -1097,19 +1097,8 @@ export class HarnessSessionDO {
     const prevEpoch = Number(this.getMeta("active_epoch") ?? "0");
     const nextEpoch = prevEpoch + 1;
 
-    // Epoch Fencing: evict any older authenticated harness connections
-    for (const existingWs of this.ctx.getWebSockets("role:harness")) {
-      if (existingWs === ws) continue;
-      const att = getWsAttachment(existingWs);
-      if (att && att.role === "harness") {
-        try {
-          existingWs.close(4001, "superseded_by_new_connection");
-        } catch {
-          // Ignore
-        }
-      }
-    }
-
+    // Persist the new active_epoch and promote the new socket BEFORE closing superseded
+    // sockets so synchronous/queued webSocketClose callbacks always see `att.epoch < activeEpoch`.
     const liveAttachment: HarnessWsAttachment = {
       role: "harness",
       harnessId,
@@ -1125,6 +1114,19 @@ export class HarnessSessionDO {
     this.setMeta("channel", channel);
     this.setMeta("ed25519_pubkey_b64", harness.ed25519PubkeyB64);
     this.setMeta("key_id", keyId);
+
+    // Epoch Fencing: evict any older authenticated harness connections
+    for (const existingWs of this.ctx.getWebSockets("role:harness")) {
+      if (existingWs === ws) continue;
+      const att = getWsAttachment(existingWs);
+      if (att && att.role === "harness") {
+        try {
+          existingWs.close(4001, "superseded_by_new_connection");
+        } catch {
+          // Ignore
+        }
+      }
+    }
 
     const cardJson = JSON.stringify(agentCard);
     const cardEtag = `"${(await sha256Hex(cardJson)).slice(0, 16)}"`;
