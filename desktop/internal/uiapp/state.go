@@ -54,6 +54,10 @@ type StateSnapshot struct {
 	SelectedMeshProvider protocol.AcpProviderKind
 	MeshAction           protocol.MeshControlAction
 	MeshConnected        bool
+	NoemaEpoch           uint64
+	NoemaActiveLoci      int
+	NoemaPrimeID         string
+	NoemaLive            bool
 	ActiveSessionID      string
 	StatusMessage        string
 	NoticeLevel          Tone
@@ -83,8 +87,14 @@ func (s *Studio) Snapshot() StateSnapshot {
 		SelectedMeshProvider: s.selectedMeshProvider,
 		MeshAction:           s.selectedMeshAction,
 		MeshConnected:        s.meshConnected,
+		NoemaActiveLoci:      s.noemaActiveLocusCount(),
+		NoemaLive:            s.noemaLive,
 		Streaming:            s.streaming,
 		Closed:               closed,
+	}
+	if s.noemaTopology != nil {
+		snap.NoemaEpoch = s.noemaTopology.CurrentFencingEpoch
+		snap.NoemaPrimeID = s.noemaTopology.PrimeLocusID
 	}
 	if len(s.sessions) > 0 && s.activeSessIdx >= 0 && s.activeSessIdx < len(s.sessions) {
 		snap.ActiveSessionID = s.sessions[s.activeSessIdx].ID
@@ -499,4 +509,87 @@ func (s *Studio) selectedSelfPrRun() *protocol.SelfPrRun {
 		s.selectedSelfPrIdx = 0
 	}
 	return &s.selfImproveRuns[s.selectedSelfPrIdx]
+}
+
+// --- v0.3.0 Project NOEMA Field & Living Mitosis State Helpers ---
+
+func (s *Studio) noemaActiveLocusCount() int {
+	if s.noemaTopology == nil {
+		return 0
+	}
+	active := 0
+	for _, loc := range s.noemaTopology.Loci {
+		if loc.Role.IsActive() {
+			active++
+		}
+	}
+	if active == 0 && s.noemaTopology.TotalParallelLoci > 0 {
+		return s.noemaTopology.TotalParallelLoci
+	}
+	return active
+}
+
+func (s *Studio) noemaStatusSummary() string {
+	epoch := uint64(0)
+	if s.noemaTopology != nil {
+		epoch = s.noemaTopology.CurrentFencingEpoch
+	}
+	return fmt.Sprintf("NOEMA · Epoch #%d · %d Loci · NSRP E2EE", epoch, s.noemaActiveLocusCount())
+}
+
+func (s *Studio) noemaLatestMitosisRun() *protocol.MitosisUpgradeRun {
+	if s.noemaTopology == nil || len(s.noemaTopology.MitosisRuns) == 0 {
+		return nil
+	}
+	return &s.noemaTopology.MitosisRuns[0]
+}
+
+func (s *Studio) applyNoemaTopology(resp *protocol.NoemaTopologyResponse) {
+	if resp == nil {
+		return
+	}
+	cp := *resp
+	cp.Loci = append([]protocol.NoemaLocusDescriptor(nil), resp.Loci...)
+	cp.MitosisRuns = append([]protocol.MitosisUpgradeRun(nil), resp.MitosisRuns...)
+	if resp.ActiveLease != nil {
+		leaseCopy := *resp.ActiveLease
+		cp.ActiveLease = &leaseCopy
+	}
+	s.noemaTopology = &cp
+}
+
+func (s *Studio) orderedNoemaLoci() []protocol.NoemaLocusDescriptor {
+	if s.noemaTopology == nil || len(s.noemaTopology.Loci) == 0 {
+		return nil
+	}
+	loci := append([]protocol.NoemaLocusDescriptor(nil), s.noemaTopology.Loci...)
+	roleRank := func(r protocol.LocusRole) int {
+		switch r {
+		case protocol.LocusRolePrime:
+			return 0
+		case protocol.LocusRoleActingPrime:
+			return 1
+		case protocol.LocusRoleShadow:
+			return 2
+		case protocol.LocusRoleStandby:
+			return 3
+		case protocol.LocusRoleFork:
+			return 4
+		case protocol.LocusRoleDraining:
+			return 5
+		default:
+			return 6
+		}
+	}
+	sort.SliceStable(loci, func(i, j int) bool {
+		ri, rj := roleRank(loci[i].Role), roleRank(loci[j].Role)
+		if ri != rj {
+			return ri < rj
+		}
+		if loci[i].LineageDepth != loci[j].LineageDepth {
+			return loci[i].LineageDepth < loci[j].LineageDepth
+		}
+		return loci[i].LocusID < loci[j].LocusID
+	})
+	return loci
 }

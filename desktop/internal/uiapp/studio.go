@@ -25,10 +25,11 @@ import (
 // Inspector tab indices (single source of truth across rail, canvas, actions, and inspector).
 const (
 	InspectorTabContext   = 0
-	InspectorTabMemory    = 1
-	InspectorTabEvolution = 2
-	InspectorTabFleet     = 3
-	InspectorTabTerminal  = 4
+	InspectorTabNoema     = 1
+	InspectorTabMemory    = 2
+	InspectorTabEvolution = 3
+	InspectorTabFleet     = 4
+	InspectorTabTerminal  = 5
 )
 
 // Studio owns application lifecycle and coordinates UI state for Animus Desktop.
@@ -99,6 +100,12 @@ type Studio struct {
 	lastHotReload     *protocol.HotReloadReport
 	selfPrVerdicts    map[string]string
 
+	// Project NOEMA polycentric field & Living Mitosis state (v0.3.0)
+	noemaTopology *protocol.NoemaTopologyResponse
+	noemaLive     bool
+	noemaBusy     bool
+	noemaSeq      int
+
 	// Inspector evolution & updater state
 	proposals          []protocol.EvolutionProposal
 	approvalChallenges map[string]protocol.ApprovalChallenge
@@ -140,7 +147,7 @@ func NewStudio(spec channel.Spec, version, commit string, client *daemon.Client,
 		widgetHost:         host,
 		themeMode:            ThemeModeSystem,
 		leftWidth:            268,
-		centerWidth:          602,
+		centerWidth:          584,
 		showInspector:        true,
 		inspectorTab:         InspectorTabContext,
 		connBanner:           fmt.Sprintf("Local %s daemon offline — running interactive studio showcase.", spec.Channel),

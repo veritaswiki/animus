@@ -261,6 +261,7 @@ func (s *Studio) seedShowcaseSession() {
 	}
 
 	s.seedV02ShowcaseFixtures(now)
+	s.seedV03NoemaShowcaseFixtures(now)
 }
 
 func buildOfflineEchoItem(spec channel.Spec, mode protocol.GenUiMode, text, nowLabel string) *TimelineItem {
