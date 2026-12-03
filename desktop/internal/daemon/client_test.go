@@ -49,12 +49,22 @@ func TestAutoDiscoverLocal0600UDS(t *testing.T) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(HealthResponse{
-			Status:        "ok",
-			Channel:       channel.Dev,
-			DaemonVersion: "0.1.0-dev",
-			AcpPoolReady:  true,
-		})
+		// Exact camelCase wire payload emitted by crates/animus-daemon.
+		_, _ = w.Write([]byte(`{
+			"status": "ok",
+			"channel": "dev",
+			"version": "0.1.0-dev",
+			"harnessId": "dev-ctyun",
+			"bindAddr": "127.0.0.1:17421",
+			"udsSocketPath": "/tmp/animus-daemon.sock",
+			"acpPoolReady": 2,
+			"activeSessions": 1,
+			"activeTasks": 3,
+			"pendingApprovals": 1,
+			"relayConnected": true,
+			"relayEpoch": 42,
+			"uptimeSecs": 120
+		}`))
 	})
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
@@ -68,8 +78,11 @@ func TestAutoDiscoverLocal0600UDS(t *testing.T) {
 	if mode != ModeUDS {
 		t.Fatalf("expected ModeUDS, got %q", mode)
 	}
-	if health == nil || health.Channel != channel.Dev || !health.AcpPoolReady {
-		t.Fatalf("unexpected health response: %+v", health)
+	if health == nil || health.Channel != channel.Dev || health.Version != "0.1.0-dev" ||
+		health.HarnessID != "dev-ctyun" || health.AcpPoolReady != 2 || health.ActiveSessions != 1 ||
+		health.ActiveTasks != 3 || health.PendingApprovals != 1 || !health.RelayConnected ||
+		health.RelayEpoch != 42 || health.UptimeSecs != 120 {
+		t.Fatalf("unexpected camelCase health response: %+v", health)
 	}
 
 	// Verify insecure 0644 UDS is rejected.
@@ -81,8 +94,10 @@ func TestAutoDiscoverLocal0600UDS(t *testing.T) {
 	}
 }
 
-func TestHTTPClientSSEApprovalsAndA2A(t *testing.T) {
-	var approvalReceived ApprovalRequest
+func TestHTTPClientSSEOpsRolloverApprovalsAndA2A(t *testing.T) {
+	var approvalPath string
+	var approvalBody map[string]any
+	var a2aPaths []string
 	var a2aVersionHeader string
 	var a2aMethod string
 
@@ -102,12 +117,48 @@ func TestHTTPClientSSEApprovalsAndA2A(t *testing.T) {
 				flusher.Flush()
 			}
 
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/approvals":
-			_ = json.NewDecoder(r.Body).Decode(&approvalReceived)
-			_ = json.NewEncoder(w).Encode(ApprovalResponse{
-				ProposalID: approvalReceived.ProposalID,
-				Status:     "approved",
-			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/ops/status":
+			_, _ = w.Write([]byte(`{
+				"channel": "dev",
+				"daemonVersion": "0.1.0",
+				"harnessId": "dev-ctyun",
+				"bindAddr": "127.0.0.1:17421",
+				"udsSocketPath": "/tmp/dev.sock",
+				"acpPoolReady": 1,
+				"activeSessions": 2,
+				"activeTasks": 1,
+				"pendingApprovals": 1,
+				"relayConnected": true,
+				"relayEpoch": 9,
+				"rollbackBackups": ["config-v0.1.0"],
+				"uptimeSecs": 900
+			}`))
+
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions/s-1/rollover":
+			_, _ = w.Write([]byte(`{
+				"oldSessionId": "s-1",
+				"newSessionId": "s-2",
+				"handoffSummary": "Compacted working context"
+			}`))
+
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/approvals/") && strings.HasSuffix(r.URL.Path, "/decide"):
+			approvalPath = r.URL.Path
+			_ = json.NewDecoder(r.Body).Decode(&approvalBody)
+			_, _ = w.Write([]byte(`{
+				"challenge": {
+					"approvalId": "prop-001",
+					"taskId": "task-1",
+					"lane": "guarded",
+					"channel": "dev",
+					"action": "apply_patch",
+					"summary": "Enforce stop hook",
+					"diffSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+					"expiresAt": "2026-12-04T00:00:00Z",
+					"nonce": "nonce-42"
+				},
+				"status": "approved",
+				"decided_by": "desktop-operator"
+			}`))
 
 		case r.Method == http.MethodGet && r.URL.Path == protocol.AgentCardWellKnownPath:
 			_ = json.NewEncoder(w).Encode(protocol.AgentCard{
@@ -120,6 +171,7 @@ func TestHTTPClientSSEApprovalsAndA2A(t *testing.T) {
 			})
 
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/a2a"):
+			a2aPaths = append(a2aPaths, r.URL.Path)
 			a2aVersionHeader = r.Header.Get(protocol.A2AHeaderVersion)
 			var req protocol.JSONRPCRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -147,10 +199,11 @@ func TestHTTPClientSSEApprovalsAndA2A(t *testing.T) {
 	client := NewClient(spec)
 	client.UseHTTP(srv.URL, ModeHTTP, "TEST_TOKEN_EXAMPLE")
 
-	// 1. Test SSE streaming decode.
-	var events []protocol.DaemonStreamEvent
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+
+	// 1. Test SSE streaming decode.
+	var events []protocol.DaemonStreamEvent
 	if err := client.SubscribeEvents(ctx, func(ev protocol.DaemonStreamEvent) {
 		events = append(events, ev)
 	}); err != nil {
@@ -163,21 +216,49 @@ func TestHTTPClientSSEApprovalsAndA2A(t *testing.T) {
 		t.Fatalf("unexpected decoded SSE events: %+v", events)
 	}
 
-	// 2. Test Approval submission.
+	// 2. Test OpsStatus camelCase alignment.
+	ops, err := client.OpsStatus(ctx)
+	if err != nil {
+		t.Fatalf("OpsStatus error: %v", err)
+	}
+	if ops.DaemonVersion != "0.1.0" || ops.AcpPoolReady != 1 || len(ops.RollbackBackups) != 1 || ops.UptimeSecs != 900 {
+		t.Fatalf("unexpected OpsStatus: %+v", ops)
+	}
+
+	// 3. Test Rollover camelCase alignment.
+	roll, err := client.TriggerRollover(ctx, "s-1")
+	if err != nil {
+		t.Fatalf("TriggerRollover error: %v", err)
+	}
+	if roll.OldSessionID != "s-1" || roll.NewSessionID != "s-2" || roll.HandoffSummary != "Compacted working context" {
+		t.Fatalf("unexpected RolloverResponse: %+v", roll)
+	}
+
+	// 4. Test Approval submission via POST /api/v1/approvals/{id}/decide with camelCase body.
+	fullHexSHA := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	resp, err := client.SubmitApproval(ctx, ApprovalRequest{
-		ProposalID: "prop-001",
-		ActionID:   "approve:prop-001",
+		ApprovalID: "prop-001",
 		Decision:   "approve",
-		DiffSHA256: "sha256:abc",
+		DiffSHA256: fullHexSHA,
+		Nonce:      "nonce-42",
+		Approver:   "desktop-operator",
 	})
 	if err != nil {
 		t.Fatalf("SubmitApproval error: %v", err)
 	}
-	if resp.Status != "approved" || approvalReceived.ProposalID != "prop-001" {
-		t.Fatalf("unexpected approval roundtrip: resp=%+v received=%+v", resp, approvalReceived)
+	if approvalPath != "/api/v1/approvals/prop-001/decide" {
+		t.Fatalf("approval path = %q, want /api/v1/approvals/prop-001/decide", approvalPath)
+	}
+	if approvalBody["diffSha256"] != fullHexSHA || approvalBody["decision"] != "approve" || approvalBody["nonce"] != "nonce-42" {
+		t.Fatalf("unexpected camelCase approval payload: %+v", approvalBody)
+	}
+	if resp.Status != "approved" || resp.Challenge == nil || resp.Challenge.ApprovalID != "prop-001" || resp.DecidedBy == nil || *resp.DecidedBy != "desktop-operator" {
+		t.Fatalf("unexpected ApprovalResponse: %+v", resp)
 	}
 
-	// 3. Test A2A AgentCard + SendMessage JSON-RPC 2.0.
+	// 5. Test A2A AgentCard + SendMessage routing:
+	//    - ModeHTTP (local daemon) MUST POST to /a2a (NOT /a2a/{target})
+	//    - ModeRelay MUST POST to /a2a/{target}
 	card, err := client.FetchAgentCard(ctx, srv.URL)
 	if err != nil {
 		t.Fatalf("FetchAgentCard error: %v", err)
@@ -188,12 +269,21 @@ func TestHTTPClientSSEApprovalsAndA2A(t *testing.T) {
 
 	task, err := client.SendA2AMessage(ctx, srv.URL, "dev-remote", "Run self-check", []string{protocol.ExtGenUIV1})
 	if err != nil {
-		t.Fatalf("SendA2AMessage error: %v", err)
+		t.Fatalf("SendA2AMessage (local HTTP) error: %v", err)
 	}
 	if a2aVersionHeader != "1.0" || a2aMethod != protocol.MethodSendMessage {
 		t.Fatalf("A2A v1.0.1 wire check failed: header=%q method=%q", a2aVersionHeader, a2aMethod)
 	}
 	if task.ID != "task-99" || task.Status.State != protocol.TaskStateWorking {
 		t.Fatalf("unexpected A2A task: %+v", task)
+	}
+
+	client.UseHTTP(srv.URL, ModeRelay, "TEST_TOKEN_EXAMPLE")
+	if _, err := client.SendA2AMessage(ctx, srv.URL, "dev-remote", "Relay check", []string{protocol.ExtGenUIV1}); err != nil {
+		t.Fatalf("SendA2AMessage (relay) error: %v", err)
+	}
+
+	if len(a2aPaths) != 2 || a2aPaths[0] != "/a2a" || a2aPaths[1] != "/a2a/dev-remote" {
+		t.Fatalf("A2A routing paths = %v, want [/a2a /a2a/dev-remote]", a2aPaths)
 	}
 }

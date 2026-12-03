@@ -137,7 +137,7 @@ func TestTier1AllSevenCardBlocksRenderNatively(t *testing.T) {
 		},
 	}
 
-	var approvedID, approvedDecision string
+	var approvedID, approvedDecision, approvedSHA string
 	var clickedAction string
 
 	view := func(c *ui.Context) {
@@ -147,6 +147,7 @@ func TestTier1AllSevenCardBlocksRenderNatively(t *testing.T) {
 				func(proposalID, actionID, decision, diffSHA string) {
 					approvedID = proposalID
 					approvedDecision = decision
+					approvedSHA = diffSHA
 				},
 				func(btn protocol.ActionButton) {
 					clickedAction = btn.ID
@@ -178,6 +179,9 @@ func TestTier1AllSevenCardBlocksRenderNatively(t *testing.T) {
 	}
 	if approvedID != "prop-test-7" || approvedDecision != "approve" {
 		t.Fatalf("unexpected approval callback: id=%q decision=%q", approvedID, approvedDecision)
+	}
+	if len(approvedSHA) != 64 || strings.HasPrefix(approvedSHA, "sha256:") {
+		t.Fatalf("expected full 64-char raw lowercase hex SHA-256 matching daemon sha256_hex, got %q", approvedSHA)
 	}
 	if err := tt.Click("ActionBar Block OK"); err != nil {
 		t.Fatalf("click ActionBar button: %v", err)

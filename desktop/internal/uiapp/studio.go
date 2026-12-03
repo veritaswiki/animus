@@ -484,10 +484,7 @@ func (s *Studio) StartBackgroundConnect() {
 			s.connMode = mode
 			ver := ""
 			if health != nil {
-				ver = health.DaemonVersion
-				if ver == "" {
-					ver = health.Version
-				}
+				ver = health.Version
 			}
 			s.connBanner = fmt.Sprintf("Connected via %s (%s %s)", strings.ToUpper(string(mode)), s.spec.Channel, ver)
 		})
@@ -1256,16 +1253,20 @@ func (s *Studio) submitApproval(proposalID, actionID, decision, diffSHA string) 
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		resp, err := s.client.SubmitApproval(ctx, daemon.ApprovalRequest{
-			ProposalID: proposalID,
-			ActionID:   actionID,
+			ApprovalID: proposalID,
 			Decision:   decision,
 			DiffSHA256: diffSHA,
+			Approver:   "desktop-operator",
 		})
 		s.RunOnUI(func() {
 			if err != nil {
 				s.statusNote = "Approval error: " + err.Error()
 			} else if resp != nil {
-				s.statusNote = fmt.Sprintf("Daemon recorded %s -> %s", resp.ProposalID, resp.Status)
+				id := proposalID
+				if resp.Challenge != nil && resp.Challenge.ApprovalID != "" {
+					id = resp.Challenge.ApprovalID
+				}
+				s.statusNote = fmt.Sprintf("Daemon recorded %s -> %s", id, resp.Status)
 			}
 		})
 	}()
@@ -1402,14 +1403,21 @@ func (s *Studio) dispatchA2ATask() {
 		return
 	}
 
-	endpoint := s.relayURL
-	if s.connMode != daemon.ModeRelay {
+	endpoint := ""
+	targetParam := ""
+	switch s.connMode {
+	case daemon.ModeRelay:
+		endpoint = s.relayURL
+		targetParam = target
+	case daemon.ModeHTTP:
 		endpoint = "http://" + s.spec.HTTPBindAddr
+	case daemon.ModeUDS:
+		// Keep endpoint empty so SendA2AMessage dials the UDS base URL + "/a2a".
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		tk, err := s.client.SendA2AMessage(ctx, endpoint, target, prompt, []string{protocol.ExtGenUIV1, protocol.ExtGuardedApproval})
+		tk, err := s.client.SendA2AMessage(ctx, endpoint, targetParam, prompt, []string{protocol.ExtGenUIV1, protocol.ExtGuardedApproval})
 		s.RunOnUI(func() {
 			if err != nil {
 				s.statusNote = "A2A dispatch failed: " + err.Error()

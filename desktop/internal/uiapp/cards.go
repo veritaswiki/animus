@@ -324,7 +324,8 @@ func renderDiffApprovalBlock(
 		combinedPreview = fmt.Sprintf("- // Pending patch for %s\n+ // Proposal %s (%s): +%d -%d", primaryFile, blk.ProposalID, blk.Title, totalAdd, totalDel)
 	}
 	diffSum := sha256.Sum256([]byte(combinedPreview))
-	diffSHA := "sha256:" + hex.EncodeToString(diffSum[:12])
+	diffSHA := hex.EncodeToString(diffSum[:])
+	shortSHA := diffSHA[:12]
 	ds := state.diffState(key+"-"+blk.ProposalID, primaryFile, combinedPreview)
 
 	ui.Column(c.Key(key)).
@@ -370,7 +371,7 @@ func renderDiffApprovalBlock(
 
 			// Action bar: Approve / Reject wired back to Daemon /api/v1/approvals
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-				ui.Textf(c, "Proposal %s · %s", blk.ProposalID, diffSHA).Font("monospace").FontSize(11).TextColor(t.TextMuted)
+				ui.Textf(c, "Proposal %s · sha256:%s", blk.ProposalID, shortSHA).Font("monospace").FontSize(11).TextColor(t.TextMuted)
 				ui.Row(c).Gap(8).Children(func() {
 					disabled := verdict == "approved" || verdict == "rejected" || blk.Lane == protocol.ApprovalLaneClosed
 					proposalID := blk.ProposalID

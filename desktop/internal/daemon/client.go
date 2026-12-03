@@ -41,25 +41,38 @@ type Target struct {
 	Description string          `json:"description"`
 }
 
-// HealthResponse mirrors GET /api/v1/health from animus-daemon.
+// HealthResponse mirrors GET /api/v1/health from animus-daemon (camelCase wire contract).
 type HealthResponse struct {
-	Status        string          `json:"status"`
-	Channel       channel.Channel `json:"channel"`
-	Version       string          `json:"version,omitempty"`
-	DaemonVersion string          `json:"daemon_version,omitempty"`
-	UDSPath       string          `json:"uds_path,omitempty"`
-	AcpPoolReady  bool            `json:"acp_pool_ready,omitempty"`
-	ActiveTasks   uint32          `json:"active_tasks,omitempty"`
+	Status           string          `json:"status"`
+	Channel          channel.Channel `json:"channel"`
+	Version          string          `json:"version,omitempty"`
+	HarnessID        string          `json:"harnessId,omitempty"`
+	BindAddr         string          `json:"bindAddr,omitempty"`
+	UDSSocketPath    string          `json:"udsSocketPath,omitempty"`
+	AcpPoolReady     int             `json:"acpPoolReady,omitempty"`
+	ActiveSessions   int             `json:"activeSessions,omitempty"`
+	ActiveTasks      uint32          `json:"activeTasks,omitempty"`
+	PendingApprovals int             `json:"pendingApprovals,omitempty"`
+	RelayConnected   bool            `json:"relayConnected,omitempty"`
+	RelayEpoch       uint64          `json:"relayEpoch,omitempty"`
+	UptimeSecs       int64           `json:"uptimeSecs,omitempty"`
 }
 
-// OpsStatusResponse mirrors GET /api/v1/ops/status from animus-daemon.
+// OpsStatusResponse mirrors GET /api/v1/ops/status from animus-daemon (camelCase wire contract).
 type OpsStatusResponse struct {
-	Channel        channel.Channel `json:"channel"`
-	Version        string          `json:"version,omitempty"`
-	Healthy        bool            `json:"healthy"`
-	RelayConnected bool            `json:"relay_connected,omitempty"`
-	ActiveSessions int             `json:"active_sessions,omitempty"`
-	RevertRate     float64         `json:"revert_rate,omitempty"`
+	Channel          channel.Channel `json:"channel"`
+	DaemonVersion    string          `json:"daemonVersion,omitempty"`
+	HarnessID        string          `json:"harnessId,omitempty"`
+	BindAddr         string          `json:"bindAddr,omitempty"`
+	UDSSocketPath    string          `json:"udsSocketPath,omitempty"`
+	AcpPoolReady     int             `json:"acpPoolReady,omitempty"`
+	ActiveSessions   int             `json:"activeSessions,omitempty"`
+	ActiveTasks      int             `json:"activeTasks,omitempty"`
+	PendingApprovals int             `json:"pendingApprovals,omitempty"`
+	RelayConnected   bool            `json:"relayConnected,omitempty"`
+	RelayEpoch       uint64          `json:"relayEpoch,omitempty"`
+	RollbackBackups  []string        `json:"rollbackBackups,omitempty"`
+	UptimeSecs       int64           `json:"uptimeSecs,omitempty"`
 }
 
 // SessionInfo represents a session descriptor returned by /api/v1/sessions.
@@ -70,27 +83,29 @@ type SessionInfo struct {
 	Turn      uint32             `json:"turn,omitempty"`
 }
 
-// ApprovalRequest mirrors POST /api/v1/approvals.
+// ApprovalRequest mirrors POST /api/v1/approvals/{id}/decide from animus-daemon.
 type ApprovalRequest struct {
-	ProposalID string `json:"proposal_id"`
-	ActionID   string `json:"action_id,omitempty"`
+	ApprovalID string `json:"-"`
 	Decision   string `json:"decision"` // "approve" | "reject"
-	DiffSHA256 string `json:"diff_sha256,omitempty"`
+	DiffSHA256 string `json:"diffSha256"`
+	Nonce      string `json:"nonce,omitempty"`
+	Approver   string `json:"approver,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 }
 
-// ApprovalResponse mirrors the daemon response from POST /api/v1/approvals.
+// ApprovalResponse mirrors the daemon response from POST /api/v1/approvals/{id}/decide.
 type ApprovalResponse struct {
-	ProposalID string `json:"proposal_id"`
-	Status     string `json:"status"`
-	Message    string `json:"message,omitempty"`
+	Challenge *protocol.ApprovalChallenge `json:"challenge,omitempty"`
+	Status    string                      `json:"status"`
+	DecidedBy *string                     `json:"decided_by,omitempty"`
+	Reason    *string                     `json:"reason,omitempty"`
 }
 
-// RolloverResponse mirrors POST /api/v1/sessions/{id}/rollover.
+// RolloverResponse mirrors POST /api/v1/sessions/{id}/rollover (camelCase wire contract).
 type RolloverResponse struct {
-	OldSessionID   string `json:"old_session_id"`
-	NewSessionID   string `json:"new_session_id"`
-	HandoffSummary string `json:"handoff_summary"`
+	OldSessionID   string `json:"oldSessionId"`
+	NewSessionID   string `json:"newSessionId"`
+	HandoffSummary string `json:"handoffSummary"`
 }
 
 // Client communicates with a channel-isolated local animus-daemon (0600 UDS or localhost HTTP+SSE)
@@ -346,10 +361,15 @@ func (c *Client) TriggerRollover(ctx context.Context, sessionID string) (*Rollov
 	return &out, nil
 }
 
-// SubmitApproval sends an approve/reject verdict to POST /api/v1/approvals.
+// SubmitApproval sends an approve/reject verdict to POST /api/v1/approvals/{id}/decide.
 func (c *Client) SubmitApproval(ctx context.Context, req ApprovalRequest) (*ApprovalResponse, error) {
+	approvalID := strings.TrimSpace(req.ApprovalID)
+	if approvalID == "" {
+		return nil, errors.New("approval ID is required")
+	}
 	var out ApprovalResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/approvals", req, &out); err != nil {
+	path := "/api/v1/approvals/" + approvalID + "/decide"
+	if err := c.doJSON(ctx, http.MethodPost, path, req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -402,16 +422,19 @@ func (c *Client) FetchAgentCard(ctx context.Context, baseURL string) (*protocol.
 
 // SendA2AMessage dispatches a strict Google A2A v1.0.1 JSON-RPC 2.0 `SendMessage` request
 // (PascalCase method, A2A-Version: 1.0, flat Part without kind) to a local daemon or relay harness.
+// Local UDS/HTTP targets always POST to `{baseURL}/a2a`; only ModeRelay appends `/{targetHarnessID}`.
 func (c *Client) SendA2AMessage(ctx context.Context, endpoint, targetHarnessID, promptText string, extensions []string) (*protocol.Task, error) {
-	hc, _, currentBase, token, _ := c.snapshotHTTP()
+	hc, _, currentBase, token, mode := c.snapshotHTTP()
 	url := strings.TrimRight(strings.TrimSpace(endpoint), "/")
 	if url == "" {
 		url = currentBase
 	}
-	if targetHarnessID != "" && !strings.Contains(url, "/a2a") {
-		url = url + "/a2a/" + targetHarnessID
-	} else if !strings.Contains(url, "/a2a") {
-		url = url + "/a2a"
+	if !strings.Contains(url, "/a2a") {
+		if mode == ModeRelay && strings.TrimSpace(targetHarnessID) != "" {
+			url = url + "/a2a/" + strings.TrimSpace(targetHarnessID)
+		} else {
+			url = url + "/a2a"
+		}
 	}
 
 	msgID := fmt.Sprintf("msg-%d", time.Now().UnixNano())

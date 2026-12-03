@@ -271,7 +271,7 @@ func (s *Studio) renderEvolutionTab(c *ui.Context) {
 	verdict := s.cardState.ApprovalVerdict(prop.ProposalID)
 	pruneWarn := prop.RequiresPrune(time.Now().UTC(), 0.15)
 	diffSum := sha256.Sum256([]byte(prop.UnifiedDiff))
-	diffSHA := "sha256:" + hex.EncodeToString(diffSum[:12])
+	diffSHA := hex.EncodeToString(diffSum[:])
 	ds := s.cardState.diffState("evo-"+prop.ProposalID, prop.TargetPath, prop.UnifiedDiff)
 
 	ui.Column(c.Key("evo-detail-"+prop.ProposalID)).
