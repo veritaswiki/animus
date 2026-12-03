@@ -1,0 +1,829 @@
+{
+  "acpProviders": [
+    {
+      "defaultCapabilities": {
+        "forbidCustomAgentFlag": true,
+        "forkSession": true,
+        "interactiveSteer": true,
+        "jsonSchemaOutput": true,
+        "mcpHttp": true,
+        "streaming": true
+      },
+      "forbidCustomAgentFlag": true,
+      "provider": "antigravity",
+      "wireName": "antigravity"
+    },
+    {
+      "defaultCapabilities": {
+        "forbidCustomAgentFlag": false,
+        "forkSession": true,
+        "interactiveSteer": true,
+        "jsonSchemaOutput": true,
+        "mcpHttp": true,
+        "streaming": true
+      },
+      "forbidCustomAgentFlag": false,
+      "provider": "claude-code",
+      "wireName": "claude-code"
+    },
+    {
+      "defaultCapabilities": {
+        "forbidCustomAgentFlag": false,
+        "forkSession": false,
+        "interactiveSteer": true,
+        "jsonSchemaOutput": true,
+        "mcpHttp": true,
+        "streaming": true
+      },
+      "forbidCustomAgentFlag": false,
+      "provider": "codex",
+      "wireName": "codex"
+    },
+    {
+      "defaultCapabilities": {
+        "forbidCustomAgentFlag": false,
+        "forkSession": true,
+        "interactiveSteer": true,
+        "jsonSchemaOutput": true,
+        "mcpHttp": false,
+        "streaming": true
+      },
+      "forbidCustomAgentFlag": false,
+      "provider": "pi",
+      "wireName": "pi"
+    },
+    {
+      "defaultCapabilities": {
+        "forbidCustomAgentFlag": false,
+        "forkSession": true,
+        "interactiveSteer": true,
+        "jsonSchemaOutput": true,
+        "mcpHttp": true,
+        "streaming": true
+      },
+      "forbidCustomAgentFlag": false,
+      "provider": "opencode",
+      "wireName": "opencode"
+    },
+    {
+      "defaultCapabilities": {
+        "forbidCustomAgentFlag": false,
+        "forkSession": false,
+        "interactiveSteer": false,
+        "jsonSchemaOutput": false,
+        "mcpHttp": false,
+        "streaming": true
+      },
+      "forbidCustomAgentFlag": false,
+      "provider": "custom",
+      "wireName": "custom"
+    }
+  ],
+  "aiMemoryFrame": {
+    "compiledAt": "2026-06-01T12:00:00Z",
+    "evictedCount": 2,
+    "frameId": "frame-golden-001",
+    "maxBytes": 3072,
+    "prefixHash": "b2b113dd1888f633229dc4ee91f033b282671fad7d6ce762b428364ca0816a59",
+    "slots": [
+      {
+        "byteLen": 45,
+        "content": "Keep dev/stable channels physically isolated.",
+        "kind": "identity_invariant",
+        "priority": 100,
+        "slotId": "slot-id-001",
+        "sourceRef": "gene://c1/identity",
+        "stablePrefix": true,
+        "utilityScore": 1.0
+      },
+      {
+        "byteLen": 51,
+        "content": "Always verify Ed25519 attestation before nonce use.",
+        "kind": "causal_rule",
+        "priority": 90,
+        "slotId": "slot-rule-001",
+        "sourceRef": "memory://edge/edge-golden-001",
+        "stablePrefix": true,
+        "utilityScore": 0.94
+      },
+      {
+        "byteLen": 46,
+        "content": "Freeze v0.2.0 wire contracts across 4 clients.",
+        "kind": "active_goal",
+        "priority": 75,
+        "slotId": "slot-goal-001",
+        "sourceRef": "session://sess-mesh-001",
+        "stablePrefix": false,
+        "utilityScore": 0.88
+      }
+    ],
+    "usedBytes": 142
+  },
+  "aiMemoryFrameInvalidCases": [
+    {
+      "compiledAt": "2026-06-01T12:00:00Z",
+      "evictedCount": 2,
+      "frameId": "frame-invalid-budget",
+      "maxBytes": 3072,
+      "prefixHash": "b2b113dd1888f633229dc4ee91f033b282671fad7d6ce762b428364ca0816a59",
+      "slots": [
+        {
+          "byteLen": 45,
+          "content": "Keep dev/stable channels physically isolated.",
+          "kind": "identity_invariant",
+          "priority": 100,
+          "slotId": "slot-id-001",
+          "sourceRef": "gene://c1/identity",
+          "stablePrefix": true,
+          "utilityScore": 1.0
+        },
+        {
+          "byteLen": 51,
+          "content": "Always verify Ed25519 attestation before nonce use.",
+          "kind": "causal_rule",
+          "priority": 90,
+          "slotId": "slot-rule-001",
+          "sourceRef": "memory://edge/edge-golden-001",
+          "stablePrefix": true,
+          "utilityScore": 0.94
+        },
+        {
+          "byteLen": 46,
+          "content": "Freeze v0.2.0 wire contracts across 4 clients.",
+          "kind": "active_goal",
+          "priority": 75,
+          "slotId": "slot-goal-001",
+          "sourceRef": "session://sess-mesh-001",
+          "stablePrefix": false,
+          "utilityScore": 0.88
+        }
+      ],
+      "usedBytes": 3073
+    },
+    {
+      "compiledAt": "2026-06-01T12:00:00Z",
+      "evictedCount": 2,
+      "frameId": "frame-invalid-prefix-order",
+      "maxBytes": 3072,
+      "prefixHash": "b2b113dd1888f633229dc4ee91f033b282671fad7d6ce762b428364ca0816a59",
+      "slots": [
+        {
+          "byteLen": 46,
+          "content": "Freeze v0.2.0 wire contracts across 4 clients.",
+          "kind": "active_goal",
+          "priority": 75,
+          "slotId": "slot-goal-001",
+          "sourceRef": "session://sess-mesh-001",
+          "stablePrefix": false,
+          "utilityScore": 0.88
+        },
+        {
+          "byteLen": 45,
+          "content": "Keep dev/stable channels physically isolated.",
+          "kind": "identity_invariant",
+          "priority": 100,
+          "slotId": "slot-id-001",
+          "sourceRef": "gene://c1/identity",
+          "stablePrefix": true,
+          "utilityScore": 1.0
+        },
+        {
+          "byteLen": 51,
+          "content": "Always verify Ed25519 attestation before nonce use.",
+          "kind": "causal_rule",
+          "priority": 90,
+          "slotId": "slot-rule-001",
+          "sourceRef": "memory://edge/edge-golden-001",
+          "stablePrefix": true,
+          "utilityScore": 0.94
+        }
+      ],
+      "usedBytes": 142
+    }
+  ],
+  "causalMemoryEdge": {
+    "attributionVerdict": "attributed",
+    "blastRadius": "crates/animus-daemon/src/approvals.rs",
+    "createdAt": "2026-05-20T08:00:00Z",
+    "edgeId": "edge-golden-001",
+    "hitCount": 11,
+    "invariant": "Verify Ed25519 signature before consuming single-use nonce",
+    "lastUsedAt": "2026-06-01T11:30:00Z",
+    "preventedFailures": 4,
+    "promotedToFederated": true,
+    "rootCause": "Nonce was consumed prior to Ed25519 signature verification",
+    "surpriseWeight": 0.82,
+    "symptom": "Replay approval failed after partial write",
+    "utilityScore": 0.94,
+    "verification": "cargo test -p animus-daemon approval_verify_before_consume"
+  },
+  "hotReloadReport": {
+    "activeGeneCount": 8,
+    "activeRuleCount": 12,
+    "agentCardRebuilt": true,
+    "generation": 7,
+    "reloadId": "reload-golden-001",
+    "reloadedAt": "2026-06-01T12:05:00Z",
+    "reloadedComponents": [
+      "config",
+      "harness",
+      "memory"
+    ],
+    "warnings": []
+  },
+  "hotReloadRequest": {
+    "reason": "Apply approved c8 Stop hook update",
+    "reloadConfig": true,
+    "reloadHarness": true,
+    "reloadMemory": true
+  },
+  "memoryDecayReport": {
+    "avgUtilityAfter": 0.71,
+    "avgUtilityBefore": 0.62,
+    "decayedEdges": 18,
+    "dryRun": true,
+    "evaluatedEdges": 24,
+    "preservedInvariants": 6,
+    "prunedEdges": 3
+  },
+  "memoryDecayRequest": {
+    "dryRun": true,
+    "halfLifeDays": 14.0,
+    "pruneThreshold": 0.15
+  },
+  "memoryGraphResponse": {
+    "avgUtility": 0.94,
+    "edges": [
+      {
+        "attributionVerdict": "attributed",
+        "blastRadius": "crates/animus-daemon/src/approvals.rs",
+        "createdAt": "2026-05-20T08:00:00Z",
+        "edgeId": "edge-golden-001",
+        "hitCount": 11,
+        "invariant": "Verify Ed25519 signature before consuming single-use nonce",
+        "lastUsedAt": "2026-06-01T11:30:00Z",
+        "preventedFailures": 4,
+        "promotedToFederated": true,
+        "rootCause": "Nonce was consumed prior to Ed25519 signature verification",
+        "surpriseWeight": 0.82,
+        "symptom": "Replay approval failed after partial write",
+        "utilityScore": 0.94,
+        "verification": "cargo test -p animus-daemon approval_verify_before_consume"
+      }
+    ],
+    "federatedEdges": 1,
+    "skills": [
+      {
+        "l0Summary": "Regenerate and verify cross-language Golden Contract fixtures",
+        "l1Outline": "1. Edit animus-protocol 2. Update golden JSON 3. Run gates",
+        "l2Uri": "https://example.com/skills/golden-contract-sync.md",
+        "name": "golden-contract-sync",
+        "skillId": "skill-golden-001",
+        "tierLoaded": 1,
+        "triggers": [
+          "golden",
+          "openapi"
+        ],
+        "usageCount": 6
+      }
+    ],
+    "totalEdges": 1
+  },
+  "meshAgentsResponse": {
+    "agents": [
+      {
+        "activeSessions": 1,
+        "agentId": "host-01:antigravity",
+        "available": true,
+        "capabilities": {
+          "forbidCustomAgentFlag": true,
+          "forkSession": true,
+          "interactiveSteer": true,
+          "jsonSchemaOutput": true,
+          "mcpHttp": true,
+          "streaming": true
+        },
+        "displayName": "Antigravity ACP",
+        "hostId": "host-01",
+        "provider": "antigravity",
+        "status": "ready",
+        "tags": [
+          "primary",
+          "genui"
+        ],
+        "version": "0.1.1"
+      },
+      {
+        "activeSessions": 1,
+        "agentId": "host-01:claude-code",
+        "available": true,
+        "capabilities": {
+          "forbidCustomAgentFlag": false,
+          "forkSession": true,
+          "interactiveSteer": true,
+          "jsonSchemaOutput": true,
+          "mcpHttp": true,
+          "streaming": true
+        },
+        "displayName": "Claude Code ACP",
+        "hostId": "host-01",
+        "provider": "claude-code",
+        "status": "busy",
+        "tags": [
+          "code-review"
+        ],
+        "version": "1.0.0"
+      }
+    ],
+    "hostId": "host-01"
+  },
+  "meshControlActions": [
+    "prompt",
+    "steer",
+    "interrupt",
+    "fork",
+    "attach",
+    "cancel"
+  ],
+  "meshDispatchRequest": {
+    "action": "prompt",
+    "cwd": "/workspace/animus",
+    "metadata": {
+      "traceOrigin": "mesh.example.com"
+    },
+    "prompt": "Audit cross-host protocol invariants",
+    "sessionId": "sess-mesh-001",
+    "targetAgentId": "host-01:antigravity",
+    "targetHostId": "host-01",
+    "targetProvider": "antigravity"
+  },
+  "meshDispatchResponse": {
+    "agentId": "host-01:antigravity",
+    "dispatchId": "disp-golden-001",
+    "genuiCards": [
+      {
+        "blocks": [
+          {
+            "badges": [
+              "mesh",
+              "antigravity"
+            ],
+            "body": "All v0.2.0 mesh, memory, and self-PR contracts passed.",
+            "headline": "Protocol invariants verified",
+            "severity": "success",
+            "type": "summary"
+          }
+        ],
+        "schema_version": "1.0",
+        "subtitle": "host-01 / antigravity",
+        "title": "Mesh Dispatch Complete"
+      }
+    ],
+    "hostId": "host-01",
+    "latencyMs": 142,
+    "provider": "antigravity",
+    "reply": "Protocol invariants verified across host-01.",
+    "sessionId": "sess-mesh-001",
+    "status": "completed",
+    "taskId": "task-mesh-001"
+  },
+  "meshHostSummary": {
+    "activeSessionCount": 2,
+    "agents": [
+      {
+        "activeSessions": 1,
+        "agentId": "host-01:antigravity",
+        "available": true,
+        "capabilities": {
+          "forbidCustomAgentFlag": true,
+          "forkSession": true,
+          "interactiveSteer": true,
+          "jsonSchemaOutput": true,
+          "mcpHttp": true,
+          "streaming": true
+        },
+        "displayName": "Antigravity ACP",
+        "hostId": "host-01",
+        "provider": "antigravity",
+        "status": "ready",
+        "tags": [
+          "primary",
+          "genui"
+        ],
+        "version": "0.1.1"
+      },
+      {
+        "activeSessions": 1,
+        "agentId": "host-01:claude-code",
+        "available": true,
+        "capabilities": {
+          "forbidCustomAgentFlag": false,
+          "forkSession": true,
+          "interactiveSteer": true,
+          "jsonSchemaOutput": true,
+          "mcpHttp": true,
+          "streaming": true
+        },
+        "displayName": "Claude Code ACP",
+        "hostId": "host-01",
+        "provider": "claude-code",
+        "status": "busy",
+        "tags": [
+          "code-review"
+        ],
+        "version": "1.0.0"
+      }
+    ],
+    "arch": "x86_64",
+    "channel": "dev",
+    "endpointUrl": "https://relay.example.com/a2a/host-01",
+    "hostId": "host-01",
+    "hostname": "worker-01.example.com",
+    "lastSeenAt": "2026-06-01T12:00:00Z",
+    "online": true,
+    "os": "linux",
+    "transport": "relay_ws",
+    "version": "0.1.1"
+  },
+  "meshHostsResponse": {
+    "hosts": [
+      {
+        "activeSessionCount": 2,
+        "agents": [
+          {
+            "activeSessions": 1,
+            "agentId": "host-01:antigravity",
+            "available": true,
+            "capabilities": {
+              "forbidCustomAgentFlag": true,
+              "forkSession": true,
+              "interactiveSteer": true,
+              "jsonSchemaOutput": true,
+              "mcpHttp": true,
+              "streaming": true
+            },
+            "displayName": "Antigravity ACP",
+            "hostId": "host-01",
+            "provider": "antigravity",
+            "status": "ready",
+            "tags": [
+              "primary",
+              "genui"
+            ],
+            "version": "0.1.1"
+          },
+          {
+            "activeSessions": 1,
+            "agentId": "host-01:claude-code",
+            "available": true,
+            "capabilities": {
+              "forbidCustomAgentFlag": false,
+              "forkSession": true,
+              "interactiveSteer": true,
+              "jsonSchemaOutput": true,
+              "mcpHttp": true,
+              "streaming": true
+            },
+            "displayName": "Claude Code ACP",
+            "hostId": "host-01",
+            "provider": "claude-code",
+            "status": "busy",
+            "tags": [
+              "code-review"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "arch": "x86_64",
+        "channel": "dev",
+        "endpointUrl": "https://relay.example.com/a2a/host-01",
+        "hostId": "host-01",
+        "hostname": "worker-01.example.com",
+        "lastSeenAt": "2026-06-01T12:00:00Z",
+        "online": true,
+        "os": "linux",
+        "transport": "relay_ws",
+        "version": "0.1.1"
+      }
+    ],
+    "localHostId": "host-01",
+    "onlineHosts": 1,
+    "totalAgents": 2
+  },
+  "meshSessionControlRequest": {
+    "metadata": {
+      "operator": "operator@example.com"
+    },
+    "prompt": "Focus strictly on schema budget bounds",
+    "targetAgentId": "host-01:antigravity",
+    "targetProvider": "antigravity"
+  },
+  "schemaVersion": "1.0",
+  "selfImproveRequest": {
+    "autoOpenPr": false,
+    "dryRun": true,
+    "maxDefects": 3,
+    "provider": "antigravity"
+  },
+  "selfImproveResponse": {
+    "diagnosedDefects": 1,
+    "dryRun": false,
+    "runs": [
+      {
+        "approvalChallengeId": "apr-selfpr-golden-001",
+        "attributionVerdict": "attributed",
+        "createdAt": "2026-06-01T12:00:00Z",
+        "defect": {
+          "defectId": "defect-golden-001",
+          "definitionOfDone": "AiMemoryFrame::validate_budget() passes on all compiled frames",
+          "description": "Dynamic active goal slot appeared before causal invariant slot",
+          "evidenceHash": "ffa58a6489f54ecb750ed593939e0d63ca2e4778d76e4030ae039f323d50325a",
+          "fileHint": "crates/animus-core/src/ai_memory.rs",
+          "lineHint": 128,
+          "recurrenceCount": 2,
+          "score": 0.92,
+          "severity": "p1",
+          "source": "arch_gate_violation",
+          "title": "Enforce KV-cache stable prefix ordering in frame compiler"
+        },
+        "diffSha256": "9d8b0063a73eb71c04f4883dd7958abbefe0f521a5d8e9fcb385e0a659ad3ae5",
+        "dryRun": false,
+        "killDate": "2026-06-22T12:00:00Z",
+        "prNumber": 42,
+        "prUrl": "https://git.example.com/animus/animus/pull/42",
+        "provider": "antigravity",
+        "revertRateAfter": 0.02,
+        "revertRateBefore": 0.11,
+        "runId": "selfpr-golden-001",
+        "stage": "awaiting_approval",
+        "summary": "All 4 verification layers passed; ready for Guarded HITL approval",
+        "updatedAt": "2026-06-01T12:04:30Z",
+        "verificationLayers": [
+          {
+            "durationMs": 95,
+            "layer": "privacy_scan",
+            "passed": true,
+            "summary": "0 violations across workspace"
+          },
+          {
+            "durationMs": 410,
+            "layer": "arch_check",
+            "passed": true,
+            "summary": "8/8 architecture gates passed"
+          },
+          {
+            "durationMs": 2850,
+            "layer": "unit_and_contract_tests",
+            "passed": true,
+            "summary": "Workspace & golden tests green"
+          },
+          {
+            "durationMs": 1740,
+            "layer": "shadow_replay",
+            "passed": true,
+            "summary": "Attribution verdict: attributed"
+          }
+        ],
+        "worktreeBranch": "self-improve/defect-golden-001"
+      }
+    ]
+  },
+  "selfPrRun": {
+    "approvalChallengeId": "apr-selfpr-golden-001",
+    "attributionVerdict": "attributed",
+    "createdAt": "2026-06-01T12:00:00Z",
+    "defect": {
+      "defectId": "defect-golden-001",
+      "definitionOfDone": "AiMemoryFrame::validate_budget() passes on all compiled frames",
+      "description": "Dynamic active goal slot appeared before causal invariant slot",
+      "evidenceHash": "ffa58a6489f54ecb750ed593939e0d63ca2e4778d76e4030ae039f323d50325a",
+      "fileHint": "crates/animus-core/src/ai_memory.rs",
+      "lineHint": 128,
+      "recurrenceCount": 2,
+      "score": 0.92,
+      "severity": "p1",
+      "source": "arch_gate_violation",
+      "title": "Enforce KV-cache stable prefix ordering in frame compiler"
+    },
+    "diffSha256": "9d8b0063a73eb71c04f4883dd7958abbefe0f521a5d8e9fcb385e0a659ad3ae5",
+    "dryRun": false,
+    "killDate": "2026-06-22T12:00:00Z",
+    "prNumber": 42,
+    "prUrl": "https://git.example.com/animus/animus/pull/42",
+    "provider": "antigravity",
+    "revertRateAfter": 0.02,
+    "revertRateBefore": 0.11,
+    "runId": "selfpr-golden-001",
+    "stage": "awaiting_approval",
+    "summary": "All 4 verification layers passed; ready for Guarded HITL approval",
+    "updatedAt": "2026-06-01T12:04:30Z",
+    "verificationLayers": [
+      {
+        "durationMs": 95,
+        "layer": "privacy_scan",
+        "passed": true,
+        "summary": "0 violations across workspace"
+      },
+      {
+        "durationMs": 410,
+        "layer": "arch_check",
+        "passed": true,
+        "summary": "8/8 architecture gates passed"
+      },
+      {
+        "durationMs": 2850,
+        "layer": "unit_and_contract_tests",
+        "passed": true,
+        "summary": "Workspace & golden tests green"
+      },
+      {
+        "durationMs": 1740,
+        "layer": "shadow_replay",
+        "passed": true,
+        "summary": "Attribution verdict: attributed"
+      }
+    ],
+    "worktreeBranch": "self-improve/defect-golden-001"
+  },
+  "selfPrRunInvalidCases": [
+    {
+      "approvalChallengeId": "apr-selfpr-golden-001",
+      "attributionVerdict": "attributed",
+      "createdAt": "2026-06-01T12:00:00Z",
+      "defect": {
+        "defectId": "defect-golden-001",
+        "definitionOfDone": "AiMemoryFrame::validate_budget() passes on all compiled frames",
+        "description": "Dynamic active goal slot appeared before causal invariant slot",
+        "evidenceHash": "ffa58a6489f54ecb750ed593939e0d63ca2e4778d76e4030ae039f323d50325a",
+        "fileHint": "crates/animus-core/src/ai_memory.rs",
+        "lineHint": 128,
+        "recurrenceCount": 2,
+        "score": 0.92,
+        "severity": "p1",
+        "source": "arch_gate_violation",
+        "title": "Enforce KV-cache stable prefix ordering in frame compiler"
+      },
+      "diffSha256": "9d8b0063a73eb71c04f4883dd7958abbefe0f521a5d8e9fcb385e0a659ad3ae5",
+      "dryRun": false,
+      "killDate": "2026-06-22T12:00:00Z",
+      "prNumber": 42,
+      "prUrl": "https://git.example.com/animus/animus/pull/42",
+      "provider": "antigravity",
+      "revertRateAfter": 0.02,
+      "revertRateBefore": 0.11,
+      "runId": "selfpr-invalid-missing-gate",
+      "stage": "awaiting_approval",
+      "summary": "All 4 verification layers passed; ready for Guarded HITL approval",
+      "updatedAt": "2026-06-01T12:04:30Z",
+      "verificationLayers": [
+        {
+          "durationMs": 95,
+          "layer": "privacy_scan",
+          "passed": true,
+          "summary": "0 violations across workspace"
+        },
+        {
+          "durationMs": 410,
+          "layer": "arch_check",
+          "passed": true,
+          "summary": "8/8 architecture gates passed"
+        },
+        {
+          "durationMs": 2850,
+          "layer": "unit_and_contract_tests",
+          "passed": true,
+          "summary": "Workspace & golden tests green"
+        }
+      ],
+      "worktreeBranch": "self-improve/defect-golden-001"
+    },
+    {
+      "approvalChallengeId": "apr-selfpr-golden-001",
+      "attributionVerdict": "attributed",
+      "createdAt": "2026-06-01T12:00:00Z",
+      "defect": {
+        "defectId": "defect-golden-001",
+        "definitionOfDone": "AiMemoryFrame::validate_budget() passes on all compiled frames",
+        "description": "Dynamic active goal slot appeared before causal invariant slot",
+        "evidenceHash": "ffa58a6489f54ecb750ed593939e0d63ca2e4778d76e4030ae039f323d50325a",
+        "fileHint": "crates/animus-core/src/ai_memory.rs",
+        "lineHint": 128,
+        "recurrenceCount": 2,
+        "score": 0.92,
+        "severity": "p1",
+        "source": "arch_gate_violation",
+        "title": "Enforce KV-cache stable prefix ordering in frame compiler"
+      },
+      "diffSha256": "9d8b0063a73eb71c04f4883dd7958abbefe0f521a5d8e9fcb385e0a659ad3ae5",
+      "dryRun": false,
+      "killDate": "2026-06-22T12:00:00Z",
+      "prNumber": 42,
+      "prUrl": "https://git.example.com/animus/animus/pull/42",
+      "provider": "antigravity",
+      "revertRateAfter": 0.02,
+      "revertRateBefore": 0.11,
+      "runId": "selfpr-invalid-failed-gate",
+      "stage": "awaiting_approval",
+      "summary": "All 4 verification layers passed; ready for Guarded HITL approval",
+      "updatedAt": "2026-06-01T12:04:30Z",
+      "verificationLayers": [
+        {
+          "durationMs": 95,
+          "layer": "privacy_scan",
+          "passed": true,
+          "summary": "0 violations across workspace"
+        },
+        {
+          "durationMs": 410,
+          "layer": "arch_check",
+          "passed": false,
+          "summary": "8/8 architecture gates passed"
+        },
+        {
+          "durationMs": 2850,
+          "layer": "unit_and_contract_tests",
+          "passed": true,
+          "summary": "Workspace & golden tests green"
+        },
+        {
+          "durationMs": 1740,
+          "layer": "shadow_replay",
+          "passed": true,
+          "summary": "Attribution verdict: attributed"
+        }
+      ],
+      "worktreeBranch": "self-improve/defect-golden-001"
+    },
+    {
+      "approvalChallengeId": "apr-selfpr-golden-001",
+      "attributionVerdict": "confounded",
+      "createdAt": "2026-06-01T12:00:00Z",
+      "defect": {
+        "defectId": "defect-golden-001",
+        "definitionOfDone": "AiMemoryFrame::validate_budget() passes on all compiled frames",
+        "description": "Dynamic active goal slot appeared before causal invariant slot",
+        "evidenceHash": "ffa58a6489f54ecb750ed593939e0d63ca2e4778d76e4030ae039f323d50325a",
+        "fileHint": "crates/animus-core/src/ai_memory.rs",
+        "lineHint": 128,
+        "recurrenceCount": 2,
+        "score": 0.92,
+        "severity": "p1",
+        "source": "arch_gate_violation",
+        "title": "Enforce KV-cache stable prefix ordering in frame compiler"
+      },
+      "diffSha256": "9d8b0063a73eb71c04f4883dd7958abbefe0f521a5d8e9fcb385e0a659ad3ae5",
+      "dryRun": false,
+      "killDate": "2026-06-22T12:00:00Z",
+      "prNumber": 42,
+      "prUrl": "https://git.example.com/animus/animus/pull/42",
+      "provider": "antigravity",
+      "revertRateAfter": 0.02,
+      "revertRateBefore": 0.11,
+      "runId": "selfpr-invalid-confounded",
+      "stage": "awaiting_approval",
+      "summary": "All 4 verification layers passed; ready for Guarded HITL approval",
+      "updatedAt": "2026-06-01T12:04:30Z",
+      "verificationLayers": [
+        {
+          "durationMs": 95,
+          "layer": "privacy_scan",
+          "passed": true,
+          "summary": "0 violations across workspace"
+        },
+        {
+          "durationMs": 410,
+          "layer": "arch_check",
+          "passed": true,
+          "summary": "8/8 architecture gates passed"
+        },
+        {
+          "durationMs": 2850,
+          "layer": "unit_and_contract_tests",
+          "passed": true,
+          "summary": "Workspace & golden tests green"
+        },
+        {
+          "durationMs": 1740,
+          "layer": "shadow_replay",
+          "passed": true,
+          "summary": "Attribution verdict: attributed"
+        }
+      ],
+      "worktreeBranch": "self-improve/defect-golden-001"
+    }
+  ],
+  "skillIndexEntry": {
+    "l0Summary": "Regenerate and verify cross-language Golden Contract fixtures",
+    "l1Outline": "1. Edit animus-protocol 2. Update golden JSON 3. Run gates",
+    "l2Uri": "https://example.com/skills/golden-contract-sync.md",
+    "name": "golden-contract-sync",
+    "skillId": "skill-golden-001",
+    "tierLoaded": 1,
+    "triggers": [
+      "golden",
+      "openapi"
+    ],
+    "usageCount": 6
+  },
+  "sourceOfTruth": "crates/animus-protocol/src/{mesh,ai_memory,self_improve,daemon_api}.rs"
+}

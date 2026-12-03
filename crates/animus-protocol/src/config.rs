@@ -6,6 +6,8 @@ use crate::channel::Channel;
 use crate::error::ProtocolError;
 use crate::genui::GenUiMode;
 use crate::harness::{ApprovalLane, MAX_UNIT_REWORK_ROUNDS};
+use crate::mesh::AcpProviderKind;
+use crate::security::contains_forbidden_agent_flag_in_text;
 
 /// Hard cap on Control Plane MCP tools (Dual-Plane MCP architecture).
 pub const MAX_CONTROL_PLANE_TOOLS: usize = 2;
@@ -46,6 +48,17 @@ impl ProfileConfig {
                 "acp.forbid_custom_agent_flag must remain true to prevent custom --agent quota traps"
                     .to_string(),
             ));
+        }
+        for (provider_id, command) in &self.acp.custom_providers {
+            if provider_id.trim().is_empty() || command.trim().is_empty() {
+                return Err(ProtocolError::ConfigValidation(
+                    "acp.custom_providers entries must have non-empty provider IDs and commands"
+                        .to_string(),
+                ));
+            }
+            if let Some(flag) = contains_forbidden_agent_flag_in_text(command) {
+                return Err(ProtocolError::ForbiddenAgentFlag(flag));
+            }
         }
         if self.mcp.control_plane_max_tools > MAX_CONTROL_PLANE_TOOLS {
             return Err(ProtocolError::ConfigValidation(format!(
@@ -109,7 +122,7 @@ impl Default for DaemonConfig {
     }
 }
 
-/// `[acp]` configuration section for isolated Antigravity ACP subprocesses.
+/// `[acp]` configuration section for isolated ACP engine subprocesses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AcpConfig {
@@ -118,6 +131,15 @@ pub struct AcpConfig {
     pub warm_pool_size: usize,
     /// Hard safety guardrail forbidding custom `--agent` CLI flags.
     pub forbid_custom_agent_flag: bool,
+    /// Default ACP engine provider when dispatching sessions (`antigravity` by default).
+    #[serde(default)]
+    pub default_provider: AcpProviderKind,
+    /// Explicitly enabled ACP engine providers exposed on this host.
+    #[serde(default)]
+    pub enabled_providers: Vec<AcpProviderKind>,
+    /// Optional mapping from custom provider IDs to executable binaries/commands.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_providers: BTreeMap<String, String>,
 }
 
 impl Default for AcpConfig {
@@ -127,6 +149,21 @@ impl Default for AcpConfig {
             process_per_session: true,
             warm_pool_size: 1,
             forbid_custom_agent_flag: true,
+            default_provider: AcpProviderKind::Antigravity,
+            enabled_providers: Vec::new(),
+            custom_providers: BTreeMap::new(),
+        }
+    }
+}
+
+impl AcpConfig {
+    /// Returns the effective list of enabled providers, falling back to `[default_provider]`
+    /// when `enabled_providers` is empty (v0.1.1 config backward compatibility).
+    pub fn effective_enabled_providers(&self) -> Vec<AcpProviderKind> {
+        if self.enabled_providers.is_empty() {
+            vec![self.default_provider]
+        } else {
+            self.enabled_providers.clone()
         }
     }
 }
@@ -363,6 +400,13 @@ mod tests {
         assert_eq!(cfg.daemon.bind_addr, "127.0.0.1:17420");
         assert!(cfg.acp.process_per_session);
         assert!(cfg.acp.forbid_custom_agent_flag);
+        assert_eq!(cfg.acp.default_provider, AcpProviderKind::Antigravity);
+        assert!(cfg.acp.enabled_providers.is_empty());
+        assert!(cfg.acp.custom_providers.is_empty());
+        assert_eq!(
+            cfg.acp.effective_enabled_providers(),
+            vec![AcpProviderKind::Antigravity]
+        );
         assert_eq!(cfg.mcp.control_plane_max_tools, 2);
         assert_eq!(cfg.genui.mode, GenUiMode::StrictGenUi);
         assert!(!cfg.genui.persist_html_in_trajectory);
@@ -388,6 +432,41 @@ mod tests {
         let mut cfg = ProfileConfig::default();
         cfg.genui.persist_html_in_trajectory = true;
         assert!(cfg.validate().is_err());
+
+        let mut cfg = ProfileConfig::default();
+        cfg.acp
+            .custom_providers
+            .insert("bad".to_string(), "my-acp --agent=custom".to_string());
+        assert!(matches!(
+            cfg.validate(),
+            Err(ProtocolError::ForbiddenAgentFlag(_))
+        ));
+    }
+
+    #[test]
+    fn parses_v02_multi_provider_acp_config() {
+        let raw = r#"
+[acp]
+binary = "agy"
+process_per_session = true
+warm_pool_size = 2
+forbid_custom_agent_flag = true
+default_provider = "claude-code"
+enabled_providers = ["antigravity", "claude-code", "codex", "pi", "opencode"]
+
+[acp.custom_providers]
+local-adapter = "/usr/local/bin/custom-acp"
+"#;
+        let cfg = ProfileConfig::parse_toml(raw).expect("v0.2 ACP config should parse");
+        assert_eq!(cfg.acp.default_provider, AcpProviderKind::ClaudeCode);
+        assert_eq!(cfg.acp.enabled_providers.len(), 5);
+        assert_eq!(
+            cfg.acp
+                .custom_providers
+                .get("local-adapter")
+                .map(String::as_str),
+            Some("/usr/local/bin/custom-acp")
+        );
     }
 
     #[test]

@@ -1,0 +1,423 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/schemas/v02-mesh-memory-evolve.v1.json",
+  "title": "Animus v0.2.0 Mesh, AI Memory, Self-Improve & Hot-Reload Wire Contracts",
+  "description": "Authoritative JSON Schema (Draft 2020-12) mirroring crates/animus-protocol/src/{mesh,ai_memory,self_improve,daemon_api}.rs.",
+  "type": "object",
+  "$defs": {
+    "AcpProviderKind": {
+      "type": "string",
+      "enum": ["antigravity", "claude-code", "codex", "pi", "opencode", "custom"],
+      "default": "antigravity"
+    },
+    "AcpProviderCapabilities": {
+      "type": "object",
+      "required": [
+        "streaming",
+        "mcpHttp",
+        "jsonSchemaOutput",
+        "interactiveSteer",
+        "forkSession",
+        "forbidCustomAgentFlag"
+      ],
+      "properties": {
+        "streaming": { "type": "boolean" },
+        "mcpHttp": { "type": "boolean" },
+        "jsonSchemaOutput": { "type": "boolean" },
+        "interactiveSteer": { "type": "boolean" },
+        "forkSession": { "type": "boolean" },
+        "forbidCustomAgentFlag": { "type": "boolean" }
+      }
+    },
+    "MeshAgentStatus": {
+      "type": "string",
+      "enum": ["ready", "busy", "offline", "degraded"]
+    },
+    "MeshTransportKind": {
+      "type": "string",
+      "enum": ["local", "relay_ws", "direct_a2a"]
+    },
+    "MeshControlAction": {
+      "type": "string",
+      "enum": ["prompt", "steer", "interrupt", "fork", "attach", "cancel"]
+    },
+    "MeshDispatchStatus": {
+      "type": "string",
+      "enum": ["accepted", "running", "completed", "failed", "rejected"]
+    },
+    "MeshAgentDescriptor": {
+      "type": "object",
+      "required": [
+        "agentId",
+        "hostId",
+        "provider",
+        "displayName",
+        "version",
+        "available",
+        "status",
+        "activeSessions",
+        "capabilities",
+        "tags"
+      ],
+      "properties": {
+        "agentId": { "type": "string" },
+        "hostId": { "type": "string" },
+        "provider": { "$ref": "#/$defs/AcpProviderKind" },
+        "displayName": { "type": "string" },
+        "version": { "type": "string" },
+        "available": { "type": "boolean" },
+        "status": { "$ref": "#/$defs/MeshAgentStatus" },
+        "activeSessions": { "type": "integer", "minimum": 0 },
+        "capabilities": { "$ref": "#/$defs/AcpProviderCapabilities" },
+        "tags": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "MeshHostSummary": {
+      "type": "object",
+      "required": [
+        "hostId",
+        "hostname",
+        "os",
+        "arch",
+        "channel",
+        "version",
+        "online",
+        "transport",
+        "lastSeenAt",
+        "agents",
+        "activeSessionCount"
+      ],
+      "properties": {
+        "hostId": { "type": "string" },
+        "hostname": { "type": "string" },
+        "os": { "type": "string" },
+        "arch": { "type": "string" },
+        "channel": { "type": "string", "enum": ["dev", "stable"] },
+        "version": { "type": "string" },
+        "online": { "type": "boolean" },
+        "transport": { "$ref": "#/$defs/MeshTransportKind" },
+        "endpointUrl": { "type": "string", "format": "uri" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "agents": { "type": "array", "items": { "$ref": "#/$defs/MeshAgentDescriptor" } },
+        "activeSessionCount": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "MeshDispatchRequest": {
+      "type": "object",
+      "required": ["targetHostId"],
+      "properties": {
+        "targetHostId": { "type": "string", "minLength": 1 },
+        "targetProvider": { "$ref": "#/$defs/AcpProviderKind" },
+        "targetAgentId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "action": { "$ref": "#/$defs/MeshControlAction" },
+        "prompt": { "type": "string" },
+        "cwd": { "type": "string" },
+        "metadata": { "type": "object" }
+      }
+    },
+    "MeshDispatchResponse": {
+      "type": "object",
+      "required": [
+        "dispatchId",
+        "hostId",
+        "agentId",
+        "provider",
+        "sessionId",
+        "status",
+        "genuiCards",
+        "latencyMs"
+      ],
+      "properties": {
+        "dispatchId": { "type": "string" },
+        "hostId": { "type": "string" },
+        "agentId": { "type": "string" },
+        "provider": { "$ref": "#/$defs/AcpProviderKind" },
+        "sessionId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "status": { "$ref": "#/$defs/MeshDispatchStatus" },
+        "reply": { "type": "string" },
+        "genuiCards": { "type": "array", "items": { "type": "object" } },
+        "error": { "type": "string" },
+        "latencyMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "HotReloadRequest": {
+      "type": "object",
+      "properties": {
+        "reason": { "type": "string" },
+        "reloadConfig": { "type": "boolean", "default": true },
+        "reloadHarness": { "type": "boolean", "default": true },
+        "reloadMemory": { "type": "boolean", "default": true }
+      }
+    },
+    "HotReloadReport": {
+      "type": "object",
+      "required": [
+        "reloadId",
+        "reloadedAt",
+        "generation",
+        "reloadedComponents",
+        "activeGeneCount",
+        "activeRuleCount",
+        "agentCardRebuilt",
+        "warnings"
+      ],
+      "properties": {
+        "reloadId": { "type": "string" },
+        "reloadedAt": { "type": "string", "format": "date-time" },
+        "generation": { "type": "integer", "minimum": 0 },
+        "reloadedComponents": { "type": "array", "items": { "type": "string" } },
+        "activeGeneCount": { "type": "integer", "minimum": 0 },
+        "activeRuleCount": { "type": "integer", "minimum": 0 },
+        "agentCardRebuilt": { "type": "boolean" },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "MemorySlotKind": {
+      "type": "string",
+      "enum": [
+        "identity_invariant",
+        "active_goal",
+        "causal_rule",
+        "skill_pointer",
+        "recent_outcome",
+        "federated_recall"
+      ]
+    },
+    "AttentionFrameSlot": {
+      "type": "object",
+      "required": [
+        "slotId",
+        "kind",
+        "priority",
+        "utilityScore",
+        "byteLen",
+        "stablePrefix",
+        "content"
+      ],
+      "properties": {
+        "slotId": { "type": "string" },
+        "kind": { "$ref": "#/$defs/MemorySlotKind" },
+        "priority": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "utilityScore": { "type": "number" },
+        "byteLen": { "type": "integer", "minimum": 0 },
+        "stablePrefix": { "type": "boolean" },
+        "content": { "type": "string" },
+        "sourceRef": { "type": "string" }
+      }
+    },
+    "AiMemoryFrame": {
+      "type": "object",
+      "required": [
+        "frameId",
+        "compiledAt",
+        "maxBytes",
+        "usedBytes",
+        "prefixHash",
+        "slots",
+        "evictedCount"
+      ],
+      "properties": {
+        "frameId": { "type": "string" },
+        "compiledAt": { "type": "string", "format": "date-time" },
+        "maxBytes": { "type": "integer", "minimum": 0, "default": 3072 },
+        "usedBytes": { "type": "integer", "minimum": 0 },
+        "prefixHash": { "type": "string" },
+        "slots": { "type": "array", "items": { "$ref": "#/$defs/AttentionFrameSlot" } },
+        "evictedCount": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "CausalMemoryEdge": {
+      "type": "object",
+      "required": [
+        "edgeId",
+        "symptom",
+        "rootCause",
+        "invariant",
+        "verification",
+        "blastRadius",
+        "utilityScore",
+        "surpriseWeight",
+        "preventedFailures",
+        "hitCount",
+        "createdAt",
+        "lastUsedAt",
+        "attributionVerdict",
+        "promotedToFederated"
+      ],
+      "properties": {
+        "edgeId": { "type": "string" },
+        "symptom": { "type": "string" },
+        "rootCause": { "type": "string" },
+        "invariant": { "type": "string" },
+        "verification": { "type": "string" },
+        "blastRadius": { "type": "string" },
+        "utilityScore": { "type": "number" },
+        "surpriseWeight": { "type": "number" },
+        "preventedFailures": { "type": "integer", "minimum": 0 },
+        "hitCount": { "type": "integer", "minimum": 0 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastUsedAt": { "type": "string", "format": "date-time" },
+        "attributionVerdict": { "type": "string", "enum": ["attributed", "confounded", "no_entry"] },
+        "promotedToFederated": { "type": "boolean" }
+      }
+    },
+    "SkillIndexEntry": {
+      "type": "object",
+      "required": ["skillId", "name", "l0Summary", "triggers", "tierLoaded", "usageCount"],
+      "properties": {
+        "skillId": { "type": "string" },
+        "name": { "type": "string" },
+        "l0Summary": { "type": "string" },
+        "triggers": { "type": "array", "items": { "type": "string" } },
+        "l1Outline": { "type": "string" },
+        "l2Uri": { "type": "string" },
+        "tierLoaded": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "usageCount": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "MemoryDecayRequest": {
+      "type": "object",
+      "properties": {
+        "halfLifeDays": { "type": "number", "exclusiveMinimum": 0, "default": 14.0 },
+        "pruneThreshold": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.15 },
+        "dryRun": { "type": "boolean", "default": false }
+      }
+    },
+    "MemoryDecayReport": {
+      "type": "object",
+      "required": [
+        "evaluatedEdges",
+        "decayedEdges",
+        "prunedEdges",
+        "preservedInvariants",
+        "avgUtilityBefore",
+        "avgUtilityAfter",
+        "dryRun"
+      ],
+      "properties": {
+        "evaluatedEdges": { "type": "integer", "minimum": 0 },
+        "decayedEdges": { "type": "integer", "minimum": 0 },
+        "prunedEdges": { "type": "integer", "minimum": 0 },
+        "preservedInvariants": { "type": "integer", "minimum": 0 },
+        "avgUtilityBefore": { "type": "number" },
+        "avgUtilityAfter": { "type": "number" },
+        "dryRun": { "type": "boolean" }
+      }
+    },
+    "SelfCritiqueDefect": {
+      "type": "object",
+      "required": [
+        "defectId",
+        "source",
+        "severity",
+        "title",
+        "description",
+        "evidenceHash",
+        "definitionOfDone",
+        "recurrenceCount",
+        "score"
+      ],
+      "properties": {
+        "defectId": { "type": "string" },
+        "source": {
+          "type": "string",
+          "enum": [
+            "transcript_failure",
+            "revert_telemetry",
+            "impossible_log",
+            "arch_gate_violation",
+            "latency_regression",
+            "manual_audit"
+          ]
+        },
+        "severity": { "type": "string", "enum": ["p0", "p1", "p2", "p3"] },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "fileHint": { "type": "string" },
+        "lineHint": { "type": "integer", "minimum": 1 },
+        "evidenceHash": { "type": "string" },
+        "definitionOfDone": { "type": "string" },
+        "recurrenceCount": { "type": "integer", "minimum": 0 },
+        "score": { "type": "number" }
+      }
+    },
+    "VerificationLayerResult": {
+      "type": "object",
+      "required": ["layer", "passed", "durationMs", "summary"],
+      "properties": {
+        "layer": {
+          "type": "string",
+          "enum": ["privacy_scan", "arch_check", "unit_and_contract_tests", "shadow_replay"]
+        },
+        "passed": { "type": "boolean" },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "summary": { "type": "string" }
+      }
+    },
+    "SelfImproveRequest": {
+      "type": "object",
+      "properties": {
+        "dryRun": { "type": "boolean", "default": true },
+        "autoOpenPr": { "type": "boolean", "default": false },
+        "provider": { "$ref": "#/$defs/AcpProviderKind" },
+        "maxDefects": { "type": "integer", "minimum": 1, "default": 3 },
+        "targetDefectId": { "type": "string" }
+      }
+    },
+    "SelfPrRun": {
+      "type": "object",
+      "required": [
+        "runId",
+        "createdAt",
+        "updatedAt",
+        "stage",
+        "dryRun",
+        "provider",
+        "defect",
+        "attributionVerdict",
+        "verificationLayers",
+        "revertRateBefore",
+        "summary"
+      ],
+      "properties": {
+        "runId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "diagnosing",
+            "worktree_created",
+            "patching",
+            "verifying",
+            "pr_opened",
+            "awaiting_approval",
+            "hot_reloaded",
+            "auto_reverted",
+            "rejected",
+            "dry_run_complete"
+          ]
+        },
+        "dryRun": { "type": "boolean" },
+        "provider": { "$ref": "#/$defs/AcpProviderKind" },
+        "defect": { "$ref": "#/$defs/SelfCritiqueDefect" },
+        "worktreeBranch": { "type": "string" },
+        "diffSha256": { "type": "string" },
+        "attributionVerdict": { "type": "string", "enum": ["attributed", "confounded", "no_entry"] },
+        "verificationLayers": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/VerificationLayerResult" }
+        },
+        "prUrl": { "type": "string", "format": "uri" },
+        "prNumber": { "type": "integer", "minimum": 1 },
+        "killDate": { "type": "string", "format": "date-time" },
+        "revertRateBefore": { "type": "number" },
+        "revertRateAfter": { "type": "number" },
+        "approvalChallengeId": { "type": "string" },
+        "summary": { "type": "string" }
+      }
+    }
+  }
+}

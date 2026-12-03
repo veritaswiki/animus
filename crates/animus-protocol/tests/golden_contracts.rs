@@ -20,14 +20,19 @@ use animus_protocol::a2a::{
     TaskStatus, TaskStatusUpdateEvent, A2A_HEADER_EXTENSIONS, A2A_HEADER_VERSION, A2A_MEDIA_TYPE,
     A2A_SPEC_RELEASE, A2A_WIRE_VERSION, AGENT_CARD_WELL_KNOWN_PATH, JSON_RPC_VERSION,
 };
+use animus_protocol::ai_memory::{
+    AiMemoryFrame, AttentionFrameSlot, CausalMemoryEdge, MemoryDecayReport, MemoryDecayRequest,
+    MemorySlotKind, SkillIndexEntry, DEFAULT_AI_MEMORY_FRAME_MAX_BYTES,
+};
 use animus_protocol::channel::{Channel, ChannelSpec, ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR};
 use animus_protocol::daemon_api::{
-    ApprovalDecideRequest, HealthResponse, OpsStatusResponse, RolloverRequest, RolloverResponse,
-    WidgetActionRequest, WidgetActionResponse,
+    ApprovalDecideRequest, HealthResponse, MemoryGraphResponse, MeshAgentsResponse,
+    MeshHostsResponse, MeshSessionControlRequest, OpsStatusResponse, RolloverRequest,
+    RolloverResponse, SelfImproveResponse, WidgetActionRequest, WidgetActionResponse,
 };
 use animus_protocol::genui::{
     validate_tier2_html, ActionButton, ActionStyle, CardBlock, CardSchema, DagNodeView,
-    DiffFileSummary, GenUiMode, KpiItem, KpiTone, Severity, Tier2Widget, UiArtifactKind,
+    DiffFileSummary, GenUiCard, GenUiMode, KpiItem, KpiTone, Severity, Tier2Widget, UiArtifactKind,
     UiArtifactRef, MAX_TIER2_HTML_BYTES, TIER2_FORBIDDEN_PATTERNS, TIER2_IFRAME_SANDBOX,
     TIER2_SRCDOC_CSP,
 };
@@ -35,8 +40,17 @@ use animus_protocol::harness::{
     ApprovalLane, AttributionVerdict, ContextMeter, DaemonStreamEvent, DagNodeKind, DagNodeState,
     EvolutionProposal, GeneComponent, UnitReworkTicket,
 };
+use animus_protocol::mesh::{
+    AcpProviderKind, HotReloadReport, HotReloadRequest, MeshAgentDescriptor, MeshAgentStatus,
+    MeshControlAction, MeshDispatchRequest, MeshDispatchResponse, MeshDispatchStatus,
+    MeshHostSummary, MeshTransportKind,
+};
 use animus_protocol::security::{
     canonicalize_json_jcs, sha256_hex, ANIMUS_APPROVAL_ATTESTATION_DOMAIN,
+};
+use animus_protocol::self_improve::{
+    DefectSeverity, DefectSource, SelfCritiqueDefect, SelfImproveRequest, SelfPrRun, SelfPrStage,
+    VerificationLayerKind, VerificationLayerResult,
 };
 use animus_protocol::ANIMUS_VERSION;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -1133,4 +1147,494 @@ fn golden_approval_attestation_vector() {
             case["expectedJcs"].as_str().unwrap()
         );
     }
+}
+
+#[test]
+fn golden_v02_mesh_memory_evolve() {
+    let antigravity_agent = MeshAgentDescriptor {
+        agent_id: "host-01:antigravity".to_string(),
+        host_id: "host-01".to_string(),
+        provider: AcpProviderKind::Antigravity,
+        display_name: "Antigravity ACP".to_string(),
+        version: ANIMUS_VERSION.to_string(),
+        available: true,
+        status: MeshAgentStatus::Ready,
+        active_sessions: 1,
+        capabilities: AcpProviderKind::Antigravity.default_capabilities(),
+        tags: vec!["primary".to_string(), "genui".to_string()],
+    };
+    let claude_agent = MeshAgentDescriptor {
+        agent_id: "host-01:claude-code".to_string(),
+        host_id: "host-01".to_string(),
+        provider: AcpProviderKind::ClaudeCode,
+        display_name: "Claude Code ACP".to_string(),
+        version: "1.0.0".to_string(),
+        available: true,
+        status: MeshAgentStatus::Busy,
+        active_sessions: 1,
+        capabilities: AcpProviderKind::ClaudeCode.default_capabilities(),
+        tags: vec!["code-review".to_string()],
+    };
+
+    let host_summary = MeshHostSummary {
+        host_id: "host-01".to_string(),
+        hostname: "worker-01.example.com".to_string(),
+        os: "linux".to_string(),
+        arch: "x86_64".to_string(),
+        channel: Channel::Dev,
+        version: ANIMUS_VERSION.to_string(),
+        online: true,
+        transport: MeshTransportKind::RelayWs,
+        endpoint_url: Some("https://relay.example.com/a2a/host-01".to_string()),
+        last_seen_at: "2026-06-01T12:00:00Z".to_string(),
+        agents: vec![antigravity_agent.clone(), claude_agent.clone()],
+        active_session_count: 2,
+    };
+
+    let hosts_response = MeshHostsResponse {
+        local_host_id: "host-01".to_string(),
+        hosts: vec![host_summary.clone()],
+        total_agents: 2,
+        online_hosts: 1,
+    };
+
+    let agents_response = MeshAgentsResponse {
+        host_id: "host-01".to_string(),
+        agents: vec![antigravity_agent, claude_agent],
+    };
+
+    let dispatch_request = MeshDispatchRequest {
+        target_host_id: "host-01".to_string(),
+        target_provider: AcpProviderKind::Antigravity,
+        target_agent_id: Some("host-01:antigravity".to_string()),
+        session_id: Some("sess-mesh-001".to_string()),
+        action: MeshControlAction::Prompt,
+        prompt: Some("Audit cross-host protocol invariants".to_string()),
+        cwd: Some("/workspace/animus".to_string()),
+        metadata: BTreeMap::from([("traceOrigin".to_string(), json!("mesh.example.com"))]),
+    };
+
+    let session_control_request = MeshSessionControlRequest {
+        target_provider: Some(AcpProviderKind::Antigravity),
+        target_agent_id: Some("host-01:antigravity".to_string()),
+        prompt: Some("Focus strictly on schema budget bounds".to_string()),
+        cwd: None,
+        metadata: BTreeMap::from([("operator".to_string(), json!("operator@example.com"))]),
+    };
+
+    let summary_card: GenUiCard = CardSchema {
+        schema_version: "1.0".to_string(),
+        title: Some("Mesh Dispatch Complete".to_string()),
+        subtitle: Some("host-01 / antigravity".to_string()),
+        blocks: vec![CardBlock::Summary {
+            headline: "Protocol invariants verified".to_string(),
+            body: "All v0.2.0 mesh, memory, and self-PR contracts passed.".to_string(),
+            severity: Some(Severity::Success),
+            badges: vec!["mesh".to_string(), "antigravity".to_string()],
+        }],
+    };
+
+    let dispatch_response = MeshDispatchResponse {
+        dispatch_id: "disp-golden-001".to_string(),
+        host_id: "host-01".to_string(),
+        agent_id: "host-01:antigravity".to_string(),
+        provider: AcpProviderKind::Antigravity,
+        session_id: "sess-mesh-001".to_string(),
+        task_id: Some("task-mesh-001".to_string()),
+        status: MeshDispatchStatus::Completed,
+        reply: Some("Protocol invariants verified across host-01.".to_string()),
+        genui_cards: vec![summary_card],
+        error: None,
+        latency_ms: 142,
+    };
+
+    let hot_reload_request = HotReloadRequest {
+        reason: Some("Apply approved c8 Stop hook update".to_string()),
+        reload_config: true,
+        reload_harness: true,
+        reload_memory: true,
+    };
+
+    let hot_reload_report = HotReloadReport {
+        reload_id: "reload-golden-001".to_string(),
+        reloaded_at: "2026-06-01T12:05:00Z".to_string(),
+        generation: 7,
+        reloaded_components: vec![
+            "config".to_string(),
+            "harness".to_string(),
+            "memory".to_string(),
+        ],
+        active_gene_count: 8,
+        active_rule_count: 12,
+        agent_card_rebuilt: true,
+        warnings: Vec::new(),
+    };
+
+    let identity_text = "Keep dev/stable channels physically isolated.";
+    let slot_identity = AttentionFrameSlot {
+        slot_id: "slot-id-001".to_string(),
+        kind: MemorySlotKind::IdentityInvariant,
+        priority: 100,
+        utility_score: 1.0,
+        byte_len: identity_text.len(),
+        stable_prefix: true,
+        content: identity_text.to_string(),
+        source_ref: Some("gene://c1/identity".to_string()),
+    };
+    let causal_text = "Always verify Ed25519 attestation before nonce use.";
+    let slot_causal = AttentionFrameSlot {
+        slot_id: "slot-rule-001".to_string(),
+        kind: MemorySlotKind::CausalRule,
+        priority: 90,
+        utility_score: 0.94,
+        byte_len: causal_text.len(),
+        stable_prefix: true,
+        content: causal_text.to_string(),
+        source_ref: Some("memory://edge/edge-golden-001".to_string()),
+    };
+    let goal_text = "Freeze v0.2.0 wire contracts across 4 clients.";
+    let slot_goal = AttentionFrameSlot {
+        slot_id: "slot-goal-001".to_string(),
+        kind: MemorySlotKind::ActiveGoal,
+        priority: 75,
+        utility_score: 0.88,
+        byte_len: goal_text.len(),
+        stable_prefix: false,
+        content: goal_text.to_string(),
+        source_ref: Some("session://sess-mesh-001".to_string()),
+    };
+
+    let mut memory_frame = AiMemoryFrame {
+        frame_id: "frame-golden-001".to_string(),
+        compiled_at: "2026-06-01T12:00:00Z".to_string(),
+        max_bytes: DEFAULT_AI_MEMORY_FRAME_MAX_BYTES,
+        used_bytes: slot_identity.byte_len + slot_causal.byte_len + slot_goal.byte_len,
+        prefix_hash: String::new(),
+        slots: vec![
+            slot_identity.clone(),
+            slot_causal.clone(),
+            slot_goal.clone(),
+        ],
+        evicted_count: 2,
+    };
+    memory_frame.prefix_hash = memory_frame.compute_stable_prefix_hash();
+
+    let mut invalid_frame_over_budget = memory_frame.clone();
+    invalid_frame_over_budget.frame_id = "frame-invalid-budget".to_string();
+    invalid_frame_over_budget.used_bytes = DEFAULT_AI_MEMORY_FRAME_MAX_BYTES + 1;
+
+    let mut invalid_frame_unordered_prefix = memory_frame.clone();
+    invalid_frame_unordered_prefix.frame_id = "frame-invalid-prefix-order".to_string();
+    invalid_frame_unordered_prefix.slots = vec![slot_goal, slot_identity, slot_causal];
+
+    let causal_edge = CausalMemoryEdge {
+        edge_id: "edge-golden-001".to_string(),
+        symptom: "Replay approval failed after partial write".to_string(),
+        root_cause: "Nonce was consumed prior to Ed25519 signature verification".to_string(),
+        invariant: "Verify Ed25519 signature before consuming single-use nonce".to_string(),
+        verification: "cargo test -p animus-daemon approval_verify_before_consume".to_string(),
+        blast_radius: "crates/animus-daemon/src/approvals.rs".to_string(),
+        utility_score: 0.94,
+        surprise_weight: 0.82,
+        prevented_failures: 4,
+        hit_count: 11,
+        created_at: "2026-05-20T08:00:00Z".to_string(),
+        last_used_at: "2026-06-01T11:30:00Z".to_string(),
+        attribution_verdict: AttributionVerdict::Attributed,
+        promoted_to_federated: true,
+    };
+
+    let skill_entry = SkillIndexEntry {
+        skill_id: "skill-golden-001".to_string(),
+        name: "golden-contract-sync".to_string(),
+        l0_summary: "Regenerate and verify cross-language Golden Contract fixtures".to_string(),
+        triggers: vec!["golden".to_string(), "openapi".to_string()],
+        l1_outline: Some("1. Edit animus-protocol 2. Update golden JSON 3. Run gates".to_string()),
+        l2_uri: Some("https://example.com/skills/golden-contract-sync.md".to_string()),
+        tier_loaded: 1,
+        usage_count: 6,
+    };
+
+    let memory_graph_response = MemoryGraphResponse {
+        edges: vec![causal_edge.clone()],
+        skills: vec![skill_entry.clone()],
+        total_edges: 1,
+        federated_edges: 1,
+        avg_utility: 0.94,
+    };
+
+    let memory_decay_request = MemoryDecayRequest {
+        half_life_days: 14.0,
+        prune_threshold: 0.15,
+        dry_run: true,
+    };
+
+    let memory_decay_report = MemoryDecayReport {
+        evaluated_edges: 24,
+        decayed_edges: 18,
+        pruned_edges: 3,
+        preserved_invariants: 6,
+        avg_utility_before: 0.62,
+        avg_utility_after: 0.71,
+        dry_run: true,
+    };
+
+    let self_improve_request = SelfImproveRequest::default();
+
+    let self_pr_run = SelfPrRun {
+        run_id: "selfpr-golden-001".to_string(),
+        created_at: "2026-06-01T12:00:00Z".to_string(),
+        updated_at: "2026-06-01T12:04:30Z".to_string(),
+        stage: SelfPrStage::AwaitingApproval,
+        dry_run: false,
+        provider: AcpProviderKind::Antigravity,
+        defect: SelfCritiqueDefect {
+            defect_id: "defect-golden-001".to_string(),
+            source: DefectSource::ArchGateViolation,
+            severity: DefectSeverity::P1,
+            title: "Enforce KV-cache stable prefix ordering in frame compiler".to_string(),
+            description: "Dynamic active goal slot appeared before causal invariant slot"
+                .to_string(),
+            file_hint: Some("crates/animus-core/src/ai_memory.rs".to_string()),
+            line_hint: Some(128),
+            evidence_hash: sha256_hex(b"golden-defect-evidence"),
+            definition_of_done: "AiMemoryFrame::validate_budget() passes on all compiled frames"
+                .to_string(),
+            recurrence_count: 2,
+            score: 0.92,
+        },
+        worktree_branch: Some("self-improve/defect-golden-001".to_string()),
+        diff_sha256: Some(sha256_hex(b"golden-self-pr-diff")),
+        attribution_verdict: AttributionVerdict::Attributed,
+        verification_layers: vec![
+            VerificationLayerResult {
+                layer: VerificationLayerKind::PrivacyScan,
+                passed: true,
+                duration_ms: 95,
+                summary: "0 violations across workspace".to_string(),
+            },
+            VerificationLayerResult {
+                layer: VerificationLayerKind::ArchCheck,
+                passed: true,
+                duration_ms: 410,
+                summary: "8/8 architecture gates passed".to_string(),
+            },
+            VerificationLayerResult {
+                layer: VerificationLayerKind::UnitAndContractTests,
+                passed: true,
+                duration_ms: 2850,
+                summary: "Workspace & golden tests green".to_string(),
+            },
+            VerificationLayerResult {
+                layer: VerificationLayerKind::ShadowReplay,
+                passed: true,
+                duration_ms: 1740,
+                summary: "Attribution verdict: attributed".to_string(),
+            },
+        ],
+        pr_url: Some("https://git.example.com/animus/animus/pull/42".to_string()),
+        pr_number: Some(42),
+        kill_date: Some("2026-06-22T12:00:00Z".to_string()),
+        revert_rate_before: 0.11,
+        revert_rate_after: Some(0.02),
+        approval_challenge_id: Some("apr-selfpr-golden-001".to_string()),
+        summary: "All 4 verification layers passed; ready for Guarded HITL approval".to_string(),
+    };
+
+    let mut invalid_self_pr_missing_gate = self_pr_run.clone();
+    invalid_self_pr_missing_gate.run_id = "selfpr-invalid-missing-gate".to_string();
+    invalid_self_pr_missing_gate.verification_layers.pop();
+
+    let mut invalid_self_pr_failed_gate = self_pr_run.clone();
+    invalid_self_pr_failed_gate.run_id = "selfpr-invalid-failed-gate".to_string();
+    invalid_self_pr_failed_gate.verification_layers[1].passed = false;
+
+    let mut invalid_self_pr_confounded = self_pr_run.clone();
+    invalid_self_pr_confounded.run_id = "selfpr-invalid-confounded".to_string();
+    invalid_self_pr_confounded.attribution_verdict = AttributionVerdict::Confounded;
+
+    let self_improve_response = SelfImproveResponse {
+        runs: vec![self_pr_run.clone()],
+        diagnosed_defects: 1,
+        dry_run: false,
+    };
+
+    let provider_table: Vec<Value> = AcpProviderKind::ALL
+        .iter()
+        .map(|provider| {
+            json!({
+                "provider": provider,
+                "wireName": provider.as_str(),
+                "forbidCustomAgentFlag": provider.forbid_custom_agent_flag(),
+                "defaultCapabilities": provider.default_capabilities()
+            })
+        })
+        .collect();
+
+    let doc = json!({
+        "schemaVersion": "1.0",
+        "sourceOfTruth": "crates/animus-protocol/src/{mesh,ai_memory,self_improve,daemon_api}.rs",
+        "acpProviders": provider_table,
+        "meshControlActions": MeshControlAction::ALL,
+        "meshHostSummary": host_summary,
+        "meshHostsResponse": hosts_response,
+        "meshAgentsResponse": agents_response,
+        "meshDispatchRequest": dispatch_request,
+        "meshSessionControlRequest": session_control_request,
+        "meshDispatchResponse": dispatch_response,
+        "hotReloadRequest": hot_reload_request,
+        "hotReloadReport": hot_reload_report,
+        "aiMemoryFrame": memory_frame,
+        "aiMemoryFrameInvalidCases": [
+            invalid_frame_over_budget,
+            invalid_frame_unordered_prefix
+        ],
+        "causalMemoryEdge": causal_edge,
+        "skillIndexEntry": skill_entry,
+        "memoryGraphResponse": memory_graph_response,
+        "memoryDecayRequest": memory_decay_request,
+        "memoryDecayReport": memory_decay_report,
+        "selfImproveRequest": self_improve_request,
+        "selfPrRun": self_pr_run,
+        "selfPrRunInvalidCases": [
+            invalid_self_pr_missing_gate,
+            invalid_self_pr_failed_gate,
+            invalid_self_pr_confounded
+        ],
+        "selfImproveResponse": self_improve_response
+    });
+
+    let loaded = assert_or_update_golden("v02-mesh-memory-evolve.json", &doc);
+
+    // Verify all 6 AcpProviderKind values & mandatory Antigravity guardrail.
+    let providers = loaded["acpProviders"].as_array().unwrap();
+    assert_eq!(providers.len(), 6);
+    for entry in providers {
+        let kind: AcpProviderKind =
+            serde_json::from_value(entry["provider"].clone()).expect("decode AcpProviderKind");
+        assert_eq!(kind.as_str(), entry["wireName"].as_str().unwrap());
+        assert_eq!(
+            kind.forbid_custom_agent_flag(),
+            entry["forbidCustomAgentFlag"].as_bool().unwrap()
+        );
+        if kind == AcpProviderKind::Antigravity {
+            assert!(kind.forbid_custom_agent_flag());
+        }
+    }
+
+    // Round-trip Mesh DTOs.
+    let decoded_host: MeshHostSummary =
+        serde_json::from_value(loaded["meshHostSummary"].clone()).expect("decode MeshHostSummary");
+    assert_eq!(decoded_host, host_summary);
+
+    let decoded_hosts_resp: MeshHostsResponse =
+        serde_json::from_value(loaded["meshHostsResponse"].clone())
+            .expect("decode MeshHostsResponse");
+    assert_eq!(decoded_hosts_resp, hosts_response);
+
+    let decoded_agents_resp: MeshAgentsResponse =
+        serde_json::from_value(loaded["meshAgentsResponse"].clone())
+            .expect("decode MeshAgentsResponse");
+    assert_eq!(decoded_agents_resp, agents_response);
+
+    let decoded_dispatch_req: MeshDispatchRequest =
+        serde_json::from_value(loaded["meshDispatchRequest"].clone())
+            .expect("decode MeshDispatchRequest");
+    assert_eq!(decoded_dispatch_req, dispatch_request);
+
+    let decoded_session_ctrl: MeshSessionControlRequest =
+        serde_json::from_value(loaded["meshSessionControlRequest"].clone())
+            .expect("decode MeshSessionControlRequest");
+    assert_eq!(decoded_session_ctrl, session_control_request);
+
+    let decoded_dispatch_resp: MeshDispatchResponse =
+        serde_json::from_value(loaded["meshDispatchResponse"].clone())
+            .expect("decode MeshDispatchResponse");
+    assert_eq!(decoded_dispatch_resp, dispatch_response);
+    assert_eq!(decoded_dispatch_resp.genui_cards.len(), 1);
+
+    let decoded_reload_req: HotReloadRequest =
+        serde_json::from_value(loaded["hotReloadRequest"].clone())
+            .expect("decode HotReloadRequest");
+    assert_eq!(decoded_reload_req, hot_reload_request);
+
+    let decoded_reload_report: HotReloadReport =
+        serde_json::from_value(loaded["hotReloadReport"].clone()).expect("decode HotReloadReport");
+    assert_eq!(decoded_reload_report, hot_reload_report);
+
+    // Round-trip AI Memory DTOs & validate budget/prefix-order invariants.
+    let decoded_frame: AiMemoryFrame =
+        serde_json::from_value(loaded["aiMemoryFrame"].clone()).expect("decode AiMemoryFrame");
+    assert_eq!(decoded_frame, memory_frame);
+    assert!(decoded_frame.validate_budget());
+    assert_eq!(
+        decoded_frame.prefix_hash,
+        decoded_frame.compute_stable_prefix_hash()
+    );
+
+    let invalid_frames: Vec<AiMemoryFrame> =
+        serde_json::from_value(loaded["aiMemoryFrameInvalidCases"].clone())
+            .expect("decode invalid AiMemoryFrame cases");
+    assert_eq!(invalid_frames.len(), 2);
+    for invalid in &invalid_frames {
+        assert!(
+            !invalid.validate_budget(),
+            "invalid frame must fail validate_budget(): {}",
+            invalid.frame_id
+        );
+    }
+
+    let decoded_edge: CausalMemoryEdge = serde_json::from_value(loaded["causalMemoryEdge"].clone())
+        .expect("decode CausalMemoryEdge");
+    assert_eq!(decoded_edge, causal_edge);
+    assert!(decoded_edge.is_eligible_for_federated_promotion());
+
+    let decoded_skill: SkillIndexEntry =
+        serde_json::from_value(loaded["skillIndexEntry"].clone()).expect("decode SkillIndexEntry");
+    assert_eq!(decoded_skill, skill_entry);
+
+    let decoded_graph: MemoryGraphResponse =
+        serde_json::from_value(loaded["memoryGraphResponse"].clone())
+            .expect("decode MemoryGraphResponse");
+    assert_eq!(decoded_graph, memory_graph_response);
+
+    let decoded_decay_req: MemoryDecayRequest =
+        serde_json::from_value(loaded["memoryDecayRequest"].clone())
+            .expect("decode MemoryDecayRequest");
+    assert_eq!(decoded_decay_req, memory_decay_request);
+
+    let decoded_decay_report: MemoryDecayReport =
+        serde_json::from_value(loaded["memoryDecayReport"].clone())
+            .expect("decode MemoryDecayReport");
+    assert_eq!(decoded_decay_report, memory_decay_report);
+
+    // Round-trip Self-Improve DTOs & validate 4-layer gate + attribution invariant.
+    let decoded_improve_req: SelfImproveRequest =
+        serde_json::from_value(loaded["selfImproveRequest"].clone())
+            .expect("decode SelfImproveRequest");
+    assert_eq!(decoded_improve_req, self_improve_request);
+    assert!(decoded_improve_req.dry_run);
+    assert!(!decoded_improve_req.auto_open_pr);
+
+    let decoded_self_pr: SelfPrRun =
+        serde_json::from_value(loaded["selfPrRun"].clone()).expect("decode SelfPrRun");
+    assert_eq!(decoded_self_pr, self_pr_run);
+    assert!(decoded_self_pr.all_gates_passed());
+
+    let invalid_runs: Vec<SelfPrRun> =
+        serde_json::from_value(loaded["selfPrRunInvalidCases"].clone())
+            .expect("decode invalid SelfPrRun cases");
+    assert_eq!(invalid_runs.len(), 3);
+    for invalid in &invalid_runs {
+        assert!(
+            !invalid.all_gates_passed(),
+            "invalid SelfPrRun must fail all_gates_passed(): {}",
+            invalid.run_id
+        );
+    }
+
+    let decoded_improve_resp: SelfImproveResponse =
+        serde_json::from_value(loaded["selfImproveResponse"].clone())
+            .expect("decode SelfImproveResponse");
+    assert_eq!(decoded_improve_resp, self_improve_response);
 }

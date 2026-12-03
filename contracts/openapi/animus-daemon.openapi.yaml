@@ -1,13 +1,15 @@
 openapi: 3.1.0
 info:
-  title: Animus Daemon Control, MCP & A2A v1.0.1 API
+  title: Animus Daemon Control, MCP, Mesh, Memory, Self-Improve & A2A v1.0.1 API
   version: 0.1.1
   license:
     name: MIT OR Apache-2.0
   description: >
     Authoritative OpenAPI 3.1 contract for `animus-daemon` (dual-channel isolated
     `0600` UDS + localhost TCP HTTP with DNS-rebinding & CSRF guards, RFC 9457
-    Problem Details errors, and W3C Trace Context `traceparent` propagation).
+    Problem Details errors, W3C Trace Context `traceparent` propagation, and
+    v0.2.0 multi-ACP Agent Mesh, AI cognitive memory fabric, autonomous
+    self-improvement, and zero-downtime hot-reload control endpoints).
 servers:
   - url: http://127.0.0.1:17420
     description: Stable channel loopback daemon
@@ -23,6 +25,29 @@ components:
       schema:
         type: string
         pattern: "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+    HostIdPath:
+      name: hostId
+      in: path
+      required: true
+      description: Canonical Mesh host identifier.
+      schema:
+        type: string
+        minLength: 1
+    SessionIdPath:
+      name: sessionId
+      in: path
+      required: true
+      description: Target coding session identifier on the Mesh host.
+      schema:
+        type: string
+        minLength: 1
+    MeshControlActionPath:
+      name: action
+      in: path
+      required: true
+      description: Interactive session control action.
+      schema:
+        $ref: "#/components/schemas/MeshControlAction"
   schemas:
     ProblemDetails:
       type: object
@@ -63,6 +88,421 @@ components:
       properties:
         actionId: { type: string, minLength: 1 }
         payload: { type: object }
+    AcpProviderKind:
+      type: string
+      enum: [antigravity, claude-code, codex, pi, opencode, custom]
+      default: antigravity
+    AcpProviderCapabilities:
+      type: object
+      required:
+        - streaming
+        - mcpHttp
+        - jsonSchemaOutput
+        - interactiveSteer
+        - forkSession
+        - forbidCustomAgentFlag
+      properties:
+        streaming: { type: boolean }
+        mcpHttp: { type: boolean }
+        jsonSchemaOutput: { type: boolean }
+        interactiveSteer: { type: boolean }
+        forkSession: { type: boolean }
+        forbidCustomAgentFlag: { type: boolean }
+    MeshAgentStatus:
+      type: string
+      enum: [ready, busy, offline, degraded]
+    MeshTransportKind:
+      type: string
+      enum: [local, relay_ws, direct_a2a]
+    MeshControlAction:
+      type: string
+      enum: [prompt, steer, interrupt, fork, attach, cancel]
+    MeshDispatchStatus:
+      type: string
+      enum: [accepted, running, completed, failed, rejected]
+    MeshAgentDescriptor:
+      type: object
+      required:
+        - agentId
+        - hostId
+        - provider
+        - displayName
+        - version
+        - available
+        - status
+        - activeSessions
+        - capabilities
+        - tags
+      properties:
+        agentId: { type: string }
+        hostId: { type: string }
+        provider: { $ref: "#/components/schemas/AcpProviderKind" }
+        displayName: { type: string }
+        version: { type: string }
+        available: { type: boolean }
+        status: { $ref: "#/components/schemas/MeshAgentStatus" }
+        activeSessions: { type: integer, minimum: 0 }
+        capabilities: { $ref: "#/components/schemas/AcpProviderCapabilities" }
+        tags:
+          type: array
+          items: { type: string }
+    MeshHostSummary:
+      type: object
+      required:
+        - hostId
+        - hostname
+        - os
+        - arch
+        - channel
+        - version
+        - online
+        - transport
+        - lastSeenAt
+        - agents
+        - activeSessionCount
+      properties:
+        hostId: { type: string }
+        hostname: { type: string }
+        os: { type: string }
+        arch: { type: string }
+        channel: { type: string, enum: [dev, stable] }
+        version: { type: string }
+        online: { type: boolean }
+        transport: { $ref: "#/components/schemas/MeshTransportKind" }
+        endpointUrl: { type: string, format: uri }
+        lastSeenAt: { type: string, format: date-time }
+        agents:
+          type: array
+          items: { $ref: "#/components/schemas/MeshAgentDescriptor" }
+        activeSessionCount: { type: integer, minimum: 0 }
+    MeshHostsResponse:
+      type: object
+      required: [localHostId, hosts, totalAgents, onlineHosts]
+      properties:
+        localHostId: { type: string }
+        hosts:
+          type: array
+          items: { $ref: "#/components/schemas/MeshHostSummary" }
+        totalAgents: { type: integer, minimum: 0 }
+        onlineHosts: { type: integer, minimum: 0 }
+    MeshAgentsResponse:
+      type: object
+      required: [hostId, agents]
+      properties:
+        hostId: { type: string }
+        agents:
+          type: array
+          items: { $ref: "#/components/schemas/MeshAgentDescriptor" }
+    MeshDispatchRequest:
+      type: object
+      required: [targetHostId]
+      properties:
+        targetHostId: { type: string, minLength: 1 }
+        targetProvider: { $ref: "#/components/schemas/AcpProviderKind" }
+        targetAgentId: { type: string }
+        sessionId: { type: string }
+        action: { $ref: "#/components/schemas/MeshControlAction" }
+        prompt: { type: string }
+        cwd: { type: string }
+        metadata:
+          type: object
+          additionalProperties: true
+    MeshSessionControlRequest:
+      type: object
+      properties:
+        targetProvider: { $ref: "#/components/schemas/AcpProviderKind" }
+        targetAgentId: { type: string }
+        prompt: { type: string }
+        cwd: { type: string }
+        metadata:
+          type: object
+          additionalProperties: true
+    MeshDispatchResponse:
+      type: object
+      required: [dispatchId, hostId, agentId, provider, sessionId, status, genuiCards, latencyMs]
+      properties:
+        dispatchId: { type: string }
+        hostId: { type: string }
+        agentId: { type: string }
+        provider: { $ref: "#/components/schemas/AcpProviderKind" }
+        sessionId: { type: string }
+        taskId: { type: string }
+        status: { $ref: "#/components/schemas/MeshDispatchStatus" }
+        reply: { type: string }
+        genuiCards:
+          type: array
+          items:
+            type: object
+            description: Tier 1 declarative GenUiCard (`CardSchema`) payload.
+        error: { type: string }
+        latencyMs: { type: integer, minimum: 0 }
+    HotReloadRequest:
+      type: object
+      properties:
+        reason: { type: string }
+        reloadConfig: { type: boolean, default: true }
+        reloadHarness: { type: boolean, default: true }
+        reloadMemory: { type: boolean, default: true }
+    HotReloadReport:
+      type: object
+      required:
+        - reloadId
+        - reloadedAt
+        - generation
+        - reloadedComponents
+        - activeGeneCount
+        - activeRuleCount
+        - agentCardRebuilt
+        - warnings
+      properties:
+        reloadId: { type: string }
+        reloadedAt: { type: string, format: date-time }
+        generation: { type: integer, minimum: 0 }
+        reloadedComponents:
+          type: array
+          items: { type: string }
+        activeGeneCount: { type: integer, minimum: 0 }
+        activeRuleCount: { type: integer, minimum: 0 }
+        agentCardRebuilt: { type: boolean }
+        warnings:
+          type: array
+          items: { type: string }
+    MemorySlotKind:
+      type: string
+      enum:
+        - identity_invariant
+        - active_goal
+        - causal_rule
+        - skill_pointer
+        - recent_outcome
+        - federated_recall
+    AttentionFrameSlot:
+      type: object
+      required: [slotId, kind, priority, utilityScore, byteLen, stablePrefix, content]
+      properties:
+        slotId: { type: string }
+        kind: { $ref: "#/components/schemas/MemorySlotKind" }
+        priority: { type: integer, minimum: 0, maximum: 255 }
+        utilityScore: { type: number }
+        byteLen: { type: integer, minimum: 0 }
+        stablePrefix: { type: boolean }
+        content: { type: string }
+        sourceRef: { type: string }
+    AiMemoryFrame:
+      type: object
+      required: [frameId, compiledAt, maxBytes, usedBytes, prefixHash, slots, evictedCount]
+      properties:
+        frameId: { type: string }
+        compiledAt: { type: string, format: date-time }
+        maxBytes: { type: integer, minimum: 0, default: 3072 }
+        usedBytes: { type: integer, minimum: 0 }
+        prefixHash: { type: string }
+        slots:
+          type: array
+          items: { $ref: "#/components/schemas/AttentionFrameSlot" }
+        evictedCount: { type: integer, minimum: 0 }
+    AttributionVerdict:
+      type: string
+      enum: [attributed, confounded, no_entry]
+    CausalMemoryEdge:
+      type: object
+      required:
+        - edgeId
+        - symptom
+        - rootCause
+        - invariant
+        - verification
+        - blastRadius
+        - utilityScore
+        - surpriseWeight
+        - preventedFailures
+        - hitCount
+        - createdAt
+        - lastUsedAt
+        - attributionVerdict
+        - promotedToFederated
+      properties:
+        edgeId: { type: string }
+        symptom: { type: string }
+        rootCause: { type: string }
+        invariant: { type: string }
+        verification: { type: string }
+        blastRadius: { type: string }
+        utilityScore: { type: number }
+        surpriseWeight: { type: number }
+        preventedFailures: { type: integer, minimum: 0 }
+        hitCount: { type: integer, minimum: 0 }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
+        attributionVerdict: { $ref: "#/components/schemas/AttributionVerdict" }
+        promotedToFederated: { type: boolean }
+    SkillIndexEntry:
+      type: object
+      required: [skillId, name, l0Summary, triggers, tierLoaded, usageCount]
+      properties:
+        skillId: { type: string }
+        name: { type: string }
+        l0Summary: { type: string }
+        triggers:
+          type: array
+          items: { type: string }
+        l1Outline: { type: string }
+        l2Uri: { type: string }
+        tierLoaded: { type: integer, minimum: 0, maximum: 2 }
+        usageCount: { type: integer, minimum: 0 }
+    MemoryGraphResponse:
+      type: object
+      required: [edges, skills, totalEdges, federatedEdges, avgUtility]
+      properties:
+        edges:
+          type: array
+          items: { $ref: "#/components/schemas/CausalMemoryEdge" }
+        skills:
+          type: array
+          items: { $ref: "#/components/schemas/SkillIndexEntry" }
+        totalEdges: { type: integer, minimum: 0 }
+        federatedEdges: { type: integer, minimum: 0 }
+        avgUtility: { type: number }
+    MemoryDecayRequest:
+      type: object
+      properties:
+        halfLifeDays: { type: number, exclusiveMinimum: 0, default: 14.0 }
+        pruneThreshold: { type: number, minimum: 0, maximum: 1, default: 0.15 }
+        dryRun: { type: boolean, default: false }
+    MemoryDecayReport:
+      type: object
+      required:
+        - evaluatedEdges
+        - decayedEdges
+        - prunedEdges
+        - preservedInvariants
+        - avgUtilityBefore
+        - avgUtilityAfter
+        - dryRun
+      properties:
+        evaluatedEdges: { type: integer, minimum: 0 }
+        decayedEdges: { type: integer, minimum: 0 }
+        prunedEdges: { type: integer, minimum: 0 }
+        preservedInvariants: { type: integer, minimum: 0 }
+        avgUtilityBefore: { type: number }
+        avgUtilityAfter: { type: number }
+        dryRun: { type: boolean }
+    DefectSource:
+      type: string
+      enum:
+        - transcript_failure
+        - revert_telemetry
+        - impossible_log
+        - arch_gate_violation
+        - latency_regression
+        - manual_audit
+    DefectSeverity:
+      type: string
+      enum: [p0, p1, p2, p3]
+    SelfCritiqueDefect:
+      type: object
+      required:
+        - defectId
+        - source
+        - severity
+        - title
+        - description
+        - evidenceHash
+        - definitionOfDone
+        - recurrenceCount
+        - score
+      properties:
+        defectId: { type: string }
+        source: { $ref: "#/components/schemas/DefectSource" }
+        severity: { $ref: "#/components/schemas/DefectSeverity" }
+        title: { type: string }
+        description: { type: string }
+        fileHint: { type: string }
+        lineHint: { type: integer, minimum: 1 }
+        evidenceHash: { type: string }
+        definitionOfDone: { type: string }
+        recurrenceCount: { type: integer, minimum: 0 }
+        score: { type: number }
+    VerificationLayerKind:
+      type: string
+      enum:
+        - privacy_scan
+        - arch_check
+        - unit_and_contract_tests
+        - shadow_replay
+    VerificationLayerResult:
+      type: object
+      required: [layer, passed, durationMs, summary]
+      properties:
+        layer: { $ref: "#/components/schemas/VerificationLayerKind" }
+        passed: { type: boolean }
+        durationMs: { type: integer, minimum: 0 }
+        summary: { type: string }
+    SelfPrStage:
+      type: string
+      enum:
+        - diagnosing
+        - worktree_created
+        - patching
+        - verifying
+        - pr_opened
+        - awaiting_approval
+        - hot_reloaded
+        - auto_reverted
+        - rejected
+        - dry_run_complete
+    SelfImproveRequest:
+      type: object
+      properties:
+        dryRun: { type: boolean, default: true }
+        autoOpenPr: { type: boolean, default: false }
+        provider: { $ref: "#/components/schemas/AcpProviderKind" }
+        maxDefects: { type: integer, minimum: 1, default: 3 }
+        targetDefectId: { type: string }
+    SelfPrRun:
+      type: object
+      required:
+        - runId
+        - createdAt
+        - updatedAt
+        - stage
+        - dryRun
+        - provider
+        - defect
+        - attributionVerdict
+        - verificationLayers
+        - revertRateBefore
+        - summary
+      properties:
+        runId: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        stage: { $ref: "#/components/schemas/SelfPrStage" }
+        dryRun: { type: boolean }
+        provider: { $ref: "#/components/schemas/AcpProviderKind" }
+        defect: { $ref: "#/components/schemas/SelfCritiqueDefect" }
+        worktreeBranch: { type: string }
+        diffSha256: { type: string }
+        attributionVerdict: { $ref: "#/components/schemas/AttributionVerdict" }
+        verificationLayers:
+          type: array
+          items: { $ref: "#/components/schemas/VerificationLayerResult" }
+        prUrl: { type: string, format: uri }
+        prNumber: { type: integer, minimum: 1 }
+        killDate: { type: string, format: date-time }
+        revertRateBefore: { type: number }
+        revertRateAfter: { type: number }
+        approvalChallengeId: { type: string }
+        summary: { type: string }
+    SelfImproveResponse:
+      type: object
+      required: [runs, diagnosedDefects, dryRun]
+      properties:
+        runs:
+          type: array
+          items: { $ref: "#/components/schemas/SelfPrRun" }
+        diagnosedDefects: { type: integer, minimum: 0 }
+        dryRun: { type: boolean }
 paths:
   /api/v1/health:
     get:
@@ -141,6 +581,243 @@ paths:
         "200": { description: Decision recorded }
         "403":
           description: Invalid Ed25519 attestation or missing Hub key (fail-closed)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/mesh/hosts:
+    get:
+      operationId: listMeshHosts
+      summary: List local and remote Animus Mesh hosts with their discovered ACP agents
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      responses:
+        "200":
+          description: Mesh host topology snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshHostsResponse"
+        "403":
+          description: Blocked by DNS-rebinding or cross-origin CSRF guard
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/mesh/hosts/{hostId}/agents:
+    get:
+      operationId: listMeshHostAgents
+      summary: List discoverable ACP agents and capability descriptors on a specific Mesh host
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+        - $ref: "#/components/parameters/HostIdPath"
+      responses:
+        "200":
+          description: Host agent descriptors
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshAgentsResponse"
+        "404":
+          description: Mesh host not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/mesh/dispatch:
+    post:
+      operationId: dispatchMeshAction
+      summary: Dispatch a prompt or control action to a local or remote ACP agent in the Mesh
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MeshDispatchRequest"
+      responses:
+        "200":
+          description: Dispatch result with optional reply and Tier 1 GenUI cards
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshDispatchResponse"
+        "400":
+          description: Invalid dispatch target or forbidden provider argument
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "503":
+          description: Target Mesh host or ACP agent is offline
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/mesh/sessions/{hostId}/{sessionId}/{action}:
+    post:
+      operationId: controlMeshSession
+      summary: Issue an interactive session control verb (prompt, steer, interrupt, fork, attach, cancel)
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+        - $ref: "#/components/parameters/HostIdPath"
+        - $ref: "#/components/parameters/SessionIdPath"
+        - $ref: "#/components/parameters/MeshControlActionPath"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MeshSessionControlRequest"
+      responses:
+        "200":
+          description: Session control outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeshDispatchResponse"
+        "400":
+          description: Invalid control verb or payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Target Mesh host or session not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/memory/frame:
+    get:
+      operationId: getMemoryFrame
+      summary: Compile and return the KV-cache-stable AI memory attention frame (default <= 3072 bytes)
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+        - name: maxBytes
+          in: query
+          required: false
+          description: Optional byte ceiling override (defaults to 3072 bytes).
+          schema:
+            type: integer
+            minimum: 256
+            maximum: 24576
+        - name: taskHint
+          in: query
+          required: false
+          description: Optional task keyword hint for dynamic slot ranking.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Compiled AiMemoryFrame
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiMemoryFrame"
+  /api/v1/memory/graph:
+    get:
+      operationId: getMemoryGraph
+      summary: Inspect the cognitive causal memory graph and progressive L0/L1/L2 skill index
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      responses:
+        "200":
+          description: Causal memory edges and skill index entries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryGraphResponse"
+  /api/v1/memory/decay:
+    post:
+      operationId: runMemoryDecay
+      summary: Apply utility half-life decay and prune stale non-invariant causal memory edges
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemoryDecayRequest"
+      responses:
+        "200":
+          description: Decay and pruning report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryDecayReport"
+        "400":
+          description: Invalid decay parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/evolve/self-improve:
+    get:
+      operationId: listSelfImproveRuns
+      summary: List recent autonomous self-critique and self-PR verification runs
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      responses:
+        "200":
+          description: Recorded self-improve runs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SelfImproveResponse"
+    post:
+      operationId: triggerSelfImprove
+      summary: Run autonomous self-critique, isolated worktree patching, and 4-layer gate verification
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SelfImproveRequest"
+      responses:
+        "200":
+          description: Self-improvement execution report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SelfImproveResponse"
+        "400":
+          description: Invalid self-improve request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: Self-improvement blocked by Guarded/Closed lane or missing approval
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/hot-reload:
+    post:
+      operationId: hotReloadDaemon
+      summary: Live-reload daemon config, Harness² genes/hooks, and memory indexes without dropping sessions
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HotReloadRequest"
+      responses:
+        "200":
+          description: Hot-reload generation and component report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HotReloadReport"
+        "400":
+          description: Reload validation rejected invalid configuration
           content:
             application/problem+json:
               schema:
