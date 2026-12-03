@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use tokio::process::Command;
 
 use crate::error::CoreError;
+use crate::self_improve::ui_visual_gate::{format_ui_visual_audit_section, UiVisualAuditEvidence};
 
 /// Published pull request metadata returned by [`PrPublisher::open_pr`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,14 @@ pub trait PrPublisher: Send + Sync {
 /// Formats the structured PR evidence card embedding `diffSha256`, `Kill Date`, `Revert Rate`,
 /// `AttributionVerdict`, and all 4 verification gate results.
 pub fn format_pr_evidence_card(run: &SelfPrRun) -> String {
+    format_pr_evidence_card_with_visual_audit(run, None)
+}
+
+/// Formats the structured PR evidence card and appends the UI visual audit summary when present.
+pub fn format_pr_evidence_card_with_visual_audit(
+    run: &SelfPrRun,
+    visual_audit: Option<&UiVisualAuditEvidence>,
+) -> String {
     let diff_sha = run.diff_sha256.as_deref().unwrap_or("unavailable");
     let kill_date = run.kill_date.as_deref().unwrap_or("unset");
     let revert_after = run
@@ -72,6 +81,9 @@ pub fn format_pr_evidence_card(run: &SelfPrRun) -> String {
             layer.duration_ms,
             layer.summary.replace('|', "/").replace('\n', " ")
         ));
+    }
+    if let Some(ev) = visual_audit {
+        out.push_str(&format_ui_visual_audit_section(ev));
     }
     out
 }

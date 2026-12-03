@@ -241,6 +241,7 @@ pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Resul
                 transcript_paths: args.transcripts,
                 arch_check_output: arch_output,
                 manual_defects: Vec::new(),
+                ui_visual_audit: None,
             };
             let resp = runtime.run_self_improve(&req, &scan_input).await?;
             if json {

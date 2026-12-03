@@ -20,6 +20,7 @@ use tokio::process::Command;
 
 use crate::error::CoreError;
 use crate::evolution::{evaluate_attribution, ShadowReplayComparison};
+use crate::self_improve::ui_visual_gate::UiVisualAuditEvidence;
 
 /// Output returned by [`PatchExecutor::apply_patch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,8 @@ pub struct PatchExecutionResult {
     pub commit_message: String,
     /// Concise summary of the applied patch.
     pub summary: String,
+    /// Optional UI/UX visual audit evidence required when touching UI surfaces.
+    pub ui_visual_audit: Option<UiVisualAuditEvidence>,
 }
 
 /// Pluggable executor that applies a targeted patch for a defect inside an isolated git worktree.
@@ -201,6 +204,7 @@ impl PatchExecutor for AcpHeadlessPatchExecutor {
             changed_files: defect.file_hint.clone().into_iter().collect(),
             commit_message: format!("fix(evolve): {} ({})", defect.title, defect.defect_id),
             summary,
+            ui_visual_audit: None,
         })
     }
 }
@@ -210,6 +214,8 @@ impl PatchExecutor for AcpHeadlessPatchExecutor {
 pub struct MockPatchExecutor {
     file_to_write: Option<(String, String)>,
     synthetic_diff: String,
+    changed_files: Vec<String>,
+    ui_visual_audit: Option<UiVisualAuditEvidence>,
     fail_with: Option<String>,
 }
 
@@ -223,6 +229,8 @@ impl MockPatchExecutor {
         Self {
             file_to_write: Some((rel_path.into(), content.into())),
             synthetic_diff: synthetic_diff.into(),
+            changed_files: Vec::new(),
+            ui_visual_audit: None,
             fail_with: None,
         }
     }
@@ -232,8 +240,22 @@ impl MockPatchExecutor {
         Self {
             file_to_write: None,
             synthetic_diff: diff.into(),
+            changed_files: Vec::new(),
+            ui_visual_audit: None,
             fail_with: None,
         }
+    }
+
+    /// Declares explicit changed paths reported by this mock executor.
+    pub fn with_changed_files(mut self, files: Vec<String>) -> Self {
+        self.changed_files = files;
+        self
+    }
+
+    /// Attaches [`UiVisualAuditEvidence`] to the produced [`PatchExecutionResult`].
+    pub fn with_ui_visual_audit(mut self, evidence: UiVisualAuditEvidence) -> Self {
+        self.ui_visual_audit = Some(evidence);
+        self
     }
 
     /// Creates a mock executor that fails with `message`.
@@ -241,6 +263,8 @@ impl MockPatchExecutor {
         Self {
             file_to_write: None,
             synthetic_diff: String::new(),
+            changed_files: Vec::new(),
+            ui_visual_audit: None,
             fail_with: Some(message.into()),
         }
     }
@@ -257,7 +281,7 @@ impl PatchExecutor for MockPatchExecutor {
         if let Some(ref err) = self.fail_with {
             return Err(CoreError::MemoryError(err.clone()));
         }
-        let mut changed_files = Vec::new();
+        let mut changed_files = self.changed_files.clone();
         if let Some((ref rel, ref body)) = self.file_to_write {
             let full = worktree_path.join(rel);
             if let Some(parent) = full.parent() {
@@ -271,6 +295,7 @@ impl PatchExecutor for MockPatchExecutor {
             changed_files,
             commit_message: format!("fix(evolve): {} ({})", defect.title, defect.defect_id),
             summary: format!("Mock patch applied for {}", defect.defect_id),
+            ui_visual_audit: self.ui_visual_audit.clone(),
         })
     }
 }

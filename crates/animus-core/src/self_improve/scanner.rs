@@ -16,6 +16,7 @@ use animus_protocol::{DefectSeverity, DefectSource, SelfCritiqueDefect};
 
 use crate::error::CoreError;
 use crate::evolution::{EvolutionEngine, ImpossibleRegistry, ImpossibleStatus, TraceOutcome};
+use crate::self_improve::ui_visual_gate::UiVisualAuditEvidence;
 
 /// Input sources supplied to [`SelfCritiqueScanner::scan`].
 #[derive(Debug, Clone, Default)]
@@ -28,6 +29,8 @@ pub struct SelfCritiqueInput {
     pub arch_check_output: Option<String>,
     /// Optional explicit manual audit defects to include in deduplication and ranking.
     pub manual_defects: Vec<SelfCritiqueDefect>,
+    /// Optional UI/UX visual audit evidence supplied for UI-touching self-improvement runs.
+    pub ui_visual_audit: Option<UiVisualAuditEvidence>,
 }
 
 /// Scans runtime signals, deduplicates recurring defects, computes deterministic

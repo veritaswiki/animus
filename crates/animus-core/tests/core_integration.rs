@@ -736,6 +736,7 @@ async fn v02_core_runtime_ai_memory_fabric_and_self_improve_loop() {
         transcript_paths: vec![transcript],
         arch_check_output: None,
         manual_defects: Vec::new(),
+        ui_visual_audit: None,
     };
     let defects = runtime.scan_self_critique_defects(&scan_input).unwrap();
     assert_eq!(defects.len(), 1);
