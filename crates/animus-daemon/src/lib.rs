@@ -5,8 +5,8 @@
 //! - Google A2A `v1.0.1` Server + Client (`/.well-known/agent-card.json`, JSON-RPC 2.0 PascalCase, HTTP+JSON+SSE)
 //! - Cloudflare Workers/DO Outbound WebSocket Relay Connector (`wss://app.animus.wiki/relay/v1/connect`, zero exposed inbound ports)
 
+pub mod a2a;
 pub mod a2a_client;
-pub mod a2a_server;
 pub mod api;
 pub mod crypto;
 pub mod error;
@@ -16,8 +16,8 @@ pub mod relay;
 pub mod server;
 pub mod state;
 
+pub use a2a::{build_agent_card, dispatch_a2a_operation, validate_a2a_version};
 pub use a2a_client::A2aClient;
-pub use a2a_server::{build_agent_card, dispatch_a2a_operation, validate_a2a_version};
 pub use crypto::{
     canonicalize_json_jcs, decode_verifying_key_b64url, verify_agent_card_signature,
     verify_hub_approval_attestation, verify_relay_challenge_signature, DeviceIdentity,

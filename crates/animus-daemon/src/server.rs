@@ -16,7 +16,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
-use crate::a2a_server::{
+use crate::a2a::{
     get_agent_card, get_extended_agent_card_http, get_task_or_subscribe_http, get_tasks_http,
     post_a2a_jsonrpc, post_message_send_http, post_message_stream_http, post_task_action_http,
 };

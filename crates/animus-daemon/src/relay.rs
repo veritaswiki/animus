@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use url::Url;
 
-use crate::a2a_server::{
+use crate::a2a::{
     a2a_error, build_agent_card, dispatch_a2a_operation, is_stream_closing_event,
     A2aDispatchOutcome,
 };

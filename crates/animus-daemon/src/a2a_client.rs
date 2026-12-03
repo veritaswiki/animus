@@ -13,7 +13,7 @@ use animus_protocol::a2a::{
 use ed25519_dalek::VerifyingKey;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 
-use crate::a2a_server::ListTasksResponse;
+use crate::a2a::ListTasksResponse;
 use crate::crypto::{verify_agent_card_signature, DeviceIdentity};
 use crate::error::DaemonError;
 
