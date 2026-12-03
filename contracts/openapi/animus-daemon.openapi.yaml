@@ -1,0 +1,166 @@
+openapi: 3.1.0
+info:
+  title: Animus Daemon Control, MCP & A2A v1.0.1 API
+  version: 0.1.1
+  license:
+    name: MIT OR Apache-2.0
+  description: >
+    Authoritative OpenAPI 3.1 contract for `animus-daemon` (dual-channel isolated
+    `0600` UDS + localhost TCP HTTP with DNS-rebinding & CSRF guards, RFC 9457
+    Problem Details errors, and W3C Trace Context `traceparent` propagation).
+servers:
+  - url: http://127.0.0.1:17420
+    description: Stable channel loopback daemon
+  - url: http://127.0.0.1:17421
+    description: Dev channel loopback daemon
+components:
+  parameters:
+    TraceparentHeader:
+      name: traceparent
+      in: header
+      required: false
+      description: W3C Trace Context header (`00-<32hex>-<16hex>-<2hex>`).
+      schema:
+        type: string
+        pattern: "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+  schemas:
+    ProblemDetails:
+      type: object
+      description: RFC 9457 Problem Details with backwards-compatible `error` envelope.
+      required: [type, title, status, detail, error]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        traceparent: { type: string }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+    HealthResponse:
+      type: object
+      required: [status, channel, version, harnessId, bindAddr, udsSocketPath, acpPoolReady]
+      properties:
+        status: { type: string, enum: [ok] }
+        channel: { type: string, enum: [dev, stable] }
+        version: { type: string }
+        harnessId: { type: string }
+        bindAddr: { type: string }
+        udsSocketPath: { type: string }
+        acpPoolReady: { type: integer, minimum: 0 }
+        activeSessions: { type: integer, minimum: 0 }
+        activeTasks: { type: integer, minimum: 0 }
+        pendingApprovals: { type: integer, minimum: 0 }
+        relayConnected: { type: boolean }
+        relayEpoch: { type: integer, minimum: 0 }
+        uptimeSecs: { type: integer, minimum: 0 }
+    WidgetActionRequest:
+      type: object
+      required: [actionId]
+      properties:
+        actionId: { type: string, minLength: 1 }
+        payload: { type: object }
+paths:
+  /api/v1/health:
+    get:
+      operationId: getHealth
+      summary: Daemon liveness, channel isolation, and runtime telemetry
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      responses:
+        "200":
+          description: Healthy daemon response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "403":
+          description: Blocked by DNS-rebinding or cross-origin CSRF guard
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/sessions:
+    get:
+      operationId: listSessions
+      summary: List active coding sessions
+      responses:
+        "200": { description: Session list }
+    post:
+      operationId: createSession
+      summary: Create an isolated coding session
+      responses:
+        "200": { description: Created session }
+  /api/v1/sessions/{id}/rollover:
+    post:
+      operationId: rolloverSession
+      summary: Persist FreeHand working_context.md & journal.jsonl and roll over to a clean session
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Rollover completed }
+        "404":
+          description: Session not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/artifacts/{id}/action:
+    post:
+      operationId: postArtifactAction
+      summary: Submit a bidirectional Tier 2 widget action
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WidgetActionRequest"
+      responses:
+        "200": { description: Action accepted }
+  /api/v1/approvals/{id}/decide:
+    post:
+      operationId: decideApproval
+      summary: Submit cryptographically bound Guarded Diff approval decision (verify-before-consume nonce)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Decision recorded }
+        "403":
+          description: Invalid Ed25519 attestation or missing Hub key (fail-closed)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /mcp:
+    post:
+      operationId: mcpControlPlane
+      summary: Control Plane Streamable HTTP MCP (hard-capped <= 2 tools, < 900 tokens)
+      responses:
+        "200": { description: MCP JSON-RPC 2.0 response }
+  /.well-known/agent-card.json:
+    get:
+      operationId: getA2aAgentCard
+      summary: Zero-copy cached, RFC 8785 JCS + EdDSA JWS signed Google A2A v1.0.1 AgentCard
+      responses:
+        "200": { description: Signed AgentCard }
+        "304": { description: Not Modified (ETag matched) }
+  /a2a:
+    post:
+      operationId: postA2aJsonRpc
+      summary: Google A2A v1.0.1 JSON-RPC 2.0 endpoint (PascalCase methods, A2A-Version 1.0)
+      responses:
+        "200": { description: JSON-RPC response or SSE stream }

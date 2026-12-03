@@ -1,4 +1,5 @@
 //! Low-latency (<2ms cold-start) synchronous Antigravity ACP lifecycle hook thin client.
+#![forbid(unsafe_code)]
 //!
 //! Connects directly to `animus-daemon` over the active channel's `0600` Unix Domain Socket
 //! using zero-runtime blocking `UnixStream` I/O with a tight timeout so ACP turns are never

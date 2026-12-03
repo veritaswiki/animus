@@ -16,9 +16,29 @@ export const APP_SPA_CSP = [
   "form-action 'self'",
 ].join("; ");
 
+const TRACEPARENT_RE = /^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$/;
+
+function randomHex(byteLen: number): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i]!.toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+/** Validates an incoming W3C `traceparent` or mints a compliant `00-<32hex>-<16hex>-01` value. */
+export function resolveTraceparent(incoming: string | null): string {
+  if (incoming && TRACEPARENT_RE.test(incoming.trim())) {
+    return incoming.trim();
+  }
+  return `00-${randomHex(16)}-${randomHex(8)}-01`;
+}
+
 export function applySecurityHeaders(
   response: Response,
-  options?: { isHtml?: boolean; allowCache?: boolean },
+  options?: { isHtml?: boolean; allowCache?: boolean; traceparent?: string },
 ): Response {
   // Never wrap or reconstruct 101 Switching Protocols WebSocket upgrade responses.
   if (response.status === 101) {
@@ -31,6 +51,11 @@ export function applySecurityHeaders(
   headers.set("x-frame-options", "DENY");
   headers.set("referrer-policy", "no-referrer");
   headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
+  headers.set("cross-origin-opener-policy", "same-origin");
+  headers.set("cross-origin-resource-policy", "same-origin");
+  if (options?.traceparent) {
+    headers.set("traceparent", options.traceparent);
+  }
 
   if (options?.isHtml) {
     headers.set("content-security-policy", APP_SPA_CSP);

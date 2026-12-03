@@ -1,4 +1,5 @@
 //! Shared protocol contracts and canonical stateless primitives for the Animus ecosystem.
+#![forbid(unsafe_code)]
 //!
 //! All Rust crates, Go desktop clients, and Web/Cloudflare Relay components
 //! align against the schemas and deterministic golden vectors rooted in this crate:

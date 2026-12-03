@@ -1,4 +1,4 @@
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use thiserror::Error;
@@ -68,26 +68,45 @@ impl From<animus_core::CoreError> for DaemonError {
 
 impl IntoResponse for DaemonError {
     fn into_response(self) -> Response {
-        let (status, code) = match &self {
-            Self::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
-            Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
-            Self::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
-            Self::Forbidden(_) | Self::SecurityViolation(_) => (StatusCode::FORBIDDEN, "forbidden"),
-            Self::Gone(_) => (StatusCode::GONE, "gone"),
-            Self::Crypto(_) => (StatusCode::BAD_REQUEST, "crypto_error"),
-            Self::Protocol(_) => (StatusCode::BAD_REQUEST, "protocol_error"),
-            Self::Acp(_) => (StatusCode::BAD_GATEWAY, "acp_error"),
-            Self::Core(_) | Self::Io(_) | Self::Json(_) | Self::Internal(_) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+        let (status, code, title) = match &self {
+            Self::NotFound(_) => (StatusCode::NOT_FOUND, "not_found", "Not Found"),
+            Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request", "Bad Request"),
+            Self::Conflict(_) => (StatusCode::CONFLICT, "conflict", "Conflict"),
+            Self::Forbidden(_) | Self::SecurityViolation(_) => {
+                (StatusCode::FORBIDDEN, "forbidden", "Forbidden")
             }
+            Self::Gone(_) => (StatusCode::GONE, "gone", "Gone"),
+            Self::Crypto(_) => (
+                StatusCode::BAD_REQUEST,
+                "crypto_error",
+                "Cryptographic Error",
+            ),
+            Self::Protocol(_) => (StatusCode::BAD_REQUEST, "protocol_error", "Protocol Error"),
+            Self::Acp(_) => (StatusCode::BAD_GATEWAY, "acp_error", "ACP Runtime Error"),
+            Self::Core(_) | Self::Io(_) | Self::Json(_) | Self::Internal(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "Internal Server Error",
+            ),
         };
 
+        let detail = self.to_string();
+        // RFC 9457 Problem Details while preserving legacy `error.{code,message}` for full compat.
         let body = serde_json::json!({
+            "type": format!("https://animus.wiki/problems/{code}"),
+            "title": title,
+            "status": status.as_u16(),
+            "detail": detail,
             "error": {
                 "code": code,
-                "message": self.to_string(),
+                "message": detail,
             }
         });
-        (status, Json(body)).into_response()
+        let mut resp = (status, Json(body)).into_response();
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/problem+json"),
+        );
+        resp
     }
 }

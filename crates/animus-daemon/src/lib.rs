@@ -1,4 +1,5 @@
 //! Persistent Rust daemon for Animus:
+#![forbid(unsafe_code)]
 //! - Dual-channel isolation (`dev` vs `stable`, `0600` UDS + localhost HTTP)
 //! - Control Plane Streamable HTTP MCP Server (`/mcp`, `<= 2` tools, `< 900 tokens`)
 //! - Desktop/Web API (`/api/v1/...`, SSE events, CSP-hardened artifacts, `diffSha256` approvals, 6 Antigravity hooks, channel-isolated ops)
@@ -13,6 +14,7 @@ pub mod error;
 pub mod mcp;
 pub mod ops;
 pub mod relay;
+pub mod security_mw;
 pub mod server;
 pub mod state;
 

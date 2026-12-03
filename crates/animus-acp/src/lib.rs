@@ -1,4 +1,5 @@
 //! Isolated Antigravity ACP runtime, warm session pool, zero-API headless evaluator,
+#![forbid(unsafe_code)]
 //! and `transcript.jsonl` telemetry reader for Animus.
 //!
 //! Enforces three non-negotiable architectural invariants:
