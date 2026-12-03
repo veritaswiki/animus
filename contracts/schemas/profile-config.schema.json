@@ -22,7 +22,26 @@
       "properties": {
         "binary": { "type": "string" },
         "process_per_session": { "type": "boolean", "const": true },
-        "forbid_custom_agent_flag": { "type": "boolean", "const": true }
+        "warm_pool_size": { "type": "integer", "minimum": 0 },
+        "forbid_custom_agent_flag": { "type": "boolean", "const": true },
+        "default_provider": {
+          "type": "string",
+          "enum": ["antigravity", "claude-code", "codex", "pi", "opencode", "custom"],
+          "default": "antigravity"
+        },
+        "enabled_providers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["antigravity", "claude-code", "codex", "pi", "opencode", "custom"]
+          },
+          "default": []
+        },
+        "custom_providers": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "default": {}
+        }
       }
     },
     "genui": {

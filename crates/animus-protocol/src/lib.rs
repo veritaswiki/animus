@@ -12,6 +12,10 @@
 //!   FreeHand `ContextMeter`, and streaming `DaemonStreamEvent`.
 //! - [`hook`]: Antigravity synchronous lifecycle hook DTOs and stateless security gates.
 //! - [`daemon_api`]: Unified cross-client `/api/v1/*` daemon Control API DTOs.
+//! - [`mesh`]: Multi-ACP provider descriptors, cross-host Agent Mesh dispatch, and hot-reload DTOs.
+//! - [`ai_memory`]: AI-native 4-layer cognitive memory fabric (`AiMemoryFrame`, `CausalMemoryEdge`,
+//!   `SkillIndexEntry`, and decay reports).
+//! - [`self_improve`]: Autonomous self-critique, 4-layer verification gates, and self-PR contracts.
 //! - [`security`]: `sha256_hex`, UTF-8-safe byte truncation, unified `SCRUB_ENV`, `--agent` guardrail,
 //!   and RFC 8785 JCS canonicalization.
 
@@ -19,6 +23,7 @@
 pub const ANIMUS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod a2a;
+pub mod ai_memory;
 pub mod channel;
 pub mod config;
 pub mod daemon_api;
@@ -26,7 +31,9 @@ pub mod error;
 pub mod genui;
 pub mod harness;
 pub mod hook;
+pub mod mesh;
 pub mod security;
+pub mod self_improve;
 
 pub use a2a::extensions::MEDIA_TYPE_APPROVAL_DECISION;
 pub use a2a::{
@@ -42,6 +49,11 @@ pub use a2a::{
     TaskStatusUpdateEvent, A2A_HEADER_EXTENSIONS, A2A_HEADER_VERSION, A2A_MEDIA_TYPE,
     A2A_SPEC_RELEASE, A2A_WIRE_VERSION, AGENT_CARD_WELL_KNOWN_PATH,
 };
+pub use ai_memory::{
+    AiMemoryFrame, AttentionFrameSlot, CausalMemoryEdge, MemoryDecayReport, MemoryDecayRequest,
+    MemorySlotKind, SkillIndexEntry, DEFAULT_AI_MEMORY_FRAME_MAX_BYTES,
+    DEFAULT_MEMORY_DECAY_HALF_LIFE_DAYS, DEFAULT_MEMORY_DECAY_PRUNE_THRESHOLD,
+};
 pub use channel::{
     canonicalize_existing_ancestor, ensure_path_outside_repo, expand_tilde, normalize_lexical_path,
     Channel, ChannelSpec, ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR,
@@ -52,14 +64,16 @@ pub use config::{
     SecurityConfig, VarlockProxyConfig, VarlockRoute,
 };
 pub use daemon_api::{
-    ApprovalDecideRequest, HealthResponse, OpsActionRequest, OpsActionResponse, OpsStatusResponse,
-    RolloverRequest, RolloverResponse, WidgetActionRequest, WidgetActionResponse,
+    ApprovalDecideRequest, HealthResponse, MemoryGraphResponse, MeshAgentsResponse,
+    MeshHostsResponse, MeshSessionControlRequest, OpsActionRequest, OpsActionResponse,
+    OpsStatusResponse, RolloverRequest, RolloverResponse, SelfImproveResponse, WidgetActionRequest,
+    WidgetActionResponse,
 };
 pub use error::ProtocolError;
 pub use genui::{
     validate_tier2_html, ActionButton, ActionStyle, CardBlock, CardSchema, DagNodeView,
-    DiffFileSummary, GenUiMode, KpiItem, KpiTone, RenderUiPayload, Severity, Tier2Widget,
-    UiArtifactKind, UiArtifactRef, MAX_TIER2_HTML_BYTES, TIER2_FORBIDDEN_PATTERNS,
+    DiffFileSummary, GenUiCard, GenUiMode, KpiItem, KpiTone, RenderUiPayload, Severity,
+    Tier2Widget, UiArtifactKind, UiArtifactRef, MAX_TIER2_HTML_BYTES, TIER2_FORBIDDEN_PATTERNS,
     TIER2_IFRAME_SANDBOX, TIER2_SRCDOC_CSP,
 };
 pub use harness::{
@@ -74,10 +88,20 @@ pub use hook::{
     generate_antigravity_hooks_json, is_render_ui_tool, HookDecision, HookEvent, HookInput,
     HookOutput, HookPayload, HookToolCall, SENSITIVE_SECRET_FILE_PATTERNS,
 };
+pub use mesh::{
+    AcpProviderCapabilities, AcpProviderKind, HotReloadReport, HotReloadRequest,
+    MeshAgentDescriptor, MeshAgentStatus, MeshControlAction, MeshDispatchRequest,
+    MeshDispatchResponse, MeshDispatchStatus, MeshHostSummary, MeshTransportKind,
+};
 pub use security::{
     canonicalize_json_jcs, contains_forbidden_agent_flag_in_text, format_enroll_pop_transcript,
     format_relay_auth_transcript, is_sensitive_env_key, scrub_env, sha256_hex, truncate_utf8_bytes,
     validate_no_custom_agent_flag, ANIMUS_APPROVAL_ATTESTATION_DOMAIN, ANIMUS_ENROLL_DOMAIN,
     ANIMUS_RELAY_AUTH_DOMAIN, DEFAULT_VARLOCK_PLACEHOLDER_PREFIX, ENV_SECRET_PREFIX,
     SCRUB_ENV_ALLOWLIST, SCRUB_ENV_ALLOW_PREFIXES, SCRUB_ENV_FORBIDDEN_SUBSTRINGS,
+};
+pub use self_improve::{
+    DefectSeverity, DefectSource, SelfCritiqueDefect, SelfImproveRequest, SelfPrRun, SelfPrStage,
+    VerificationLayerKind, VerificationLayerResult, DEFAULT_SELF_IMPROVE_MAX_DEFECTS,
+    REQUIRED_VERIFICATION_LAYERS,
 };

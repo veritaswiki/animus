@@ -11,6 +11,7 @@ Authoritative, deterministic wire-contract fixtures shared across **Rust** (`cra
 | `a2a-v1.json` | A2A v1.0.1 constants (incl. 3 Extension URIs + `MEDIA_TYPE_APPROVAL_DECISION`), `AgentCard`, `SendMessage` req/resp, 4 flat `Part` variants, 4 `StreamResponse` variants, 9 `TASK_STATE_*`, 3 `ROLE_*`, `ApprovalChallenge` |
 | `daemon-api.json` | `HealthResponse`, `OpsStatusResponse`, `RolloverRequest`/`Response`, `ApprovalDecideRequest`, `WidgetActionRequest`/`Response`, all 12 `DaemonStreamEvent` variants |
 | `approval-attestation-vector.json` | `TEST_VECTOR_ONLY` Ed25519 keypair, `.000Z` RFC 3339 `HubApprovalAttestation`, RFC 8785 JCS canonical string, `animus-approval-attestation-v1\n` transcript, deterministic Ed25519 signature & JCS edge cases |
+| `v02-mesh-memory-evolve.json` | v0.2.0 multi-ACP providers (`AcpProviderKind`), `MeshHostSummary`/`MeshHostsResponse`/`MeshAgentsResponse`, `MeshDispatchRequest`/`Response`, `HotReloadRequest`/`Report`, `AiMemoryFrame` (budget & KV-cache prefix invariants), `CausalMemoryEdge`, `SkillIndexEntry`, `MemoryGraphResponse`, `MemoryDecayRequest`/`Report`, and `SelfImproveRequest`/`SelfPrRun`/`SelfImproveResponse` (4-layer gate & causal attribution invariants) |
 
 ## Updating Fixtures
 

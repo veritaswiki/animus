@@ -160,6 +160,9 @@ pub struct CardSchema {
     pub blocks: Vec<CardBlock>,
 }
 
+/// Canonical alias for Tier 1 declarative Generative UI cards used across Mesh & Daemon DTOs.
+pub type GenUiCard = CardSchema;
+
 fn default_card_schema_version() -> String {
     "1.0".to_string()
 }

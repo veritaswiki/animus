@@ -4,10 +4,15 @@
 //! and TypeScript (`web/app`), eliminating wire field divergence (e.g. `actionId`,
 //! `diffSha256`, `nonce`, `oldSessionId`).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::a2a::HubApprovalAttestation;
+use crate::ai_memory::{CausalMemoryEdge, SkillIndexEntry};
 use crate::channel::Channel;
+use crate::mesh::{AcpProviderKind, MeshAgentDescriptor, MeshHostSummary};
+use crate::self_improve::SelfPrRun;
 
 /// Response body returned by `GET /api/v1/health`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +160,65 @@ pub struct ApprovalDecideRequest {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attestation: Option<HubApprovalAttestation>,
+}
+
+/// Response body returned by `GET /api/v1/mesh/hosts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshHostsResponse {
+    pub local_host_id: String,
+    #[serde(default)]
+    pub hosts: Vec<MeshHostSummary>,
+    pub total_agents: usize,
+    pub online_hosts: usize,
+}
+
+/// Response body returned by `GET /api/v1/mesh/hosts/{hostId}/agents`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshAgentsResponse {
+    pub host_id: String,
+    #[serde(default)]
+    pub agents: Vec<MeshAgentDescriptor>,
+}
+
+/// Optional request body for `POST /api/v1/mesh/sessions/{hostId}/{sessionId}/{action}`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshSessionControlRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_provider: Option<AcpProviderKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub metadata: BTreeMap<String, serde_json::Value>,
+}
+
+/// Response body returned by `GET /api/v1/memory/graph`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryGraphResponse {
+    #[serde(default)]
+    pub edges: Vec<CausalMemoryEdge>,
+    #[serde(default)]
+    pub skills: Vec<SkillIndexEntry>,
+    pub total_edges: usize,
+    pub federated_edges: usize,
+    pub avg_utility: f64,
+}
+
+/// Response body returned by `GET /api/v1/evolve/self-improve` and `POST /api/v1/evolve/self-improve`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfImproveResponse {
+    #[serde(default)]
+    pub runs: Vec<SelfPrRun>,
+    pub diagnosed_defects: usize,
+    pub dry_run: bool,
 }
 
 #[cfg(test)]
