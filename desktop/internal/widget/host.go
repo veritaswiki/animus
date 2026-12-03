@@ -74,6 +74,7 @@ type Entry struct {
 	HTML              string
 	Height            float32
 	View              *mygo.WebView
+	page              *mygo.Page
 	OnAction          func(artifactID string, payload []byte)
 	LastCapture       *CaptureResult
 }
@@ -396,16 +397,21 @@ func (h *Host) Spawn(artifactID string, w protocol.Tier2Widget, onAction func(st
 			return nil, fmt.Errorf("spawn untrusted webview %q: %w", entry.ID, wErr)
 		}
 		entry.View = wv
+		entry.page = wv.Page()
 	}
 
 	var supersededView *mygo.WebView
 	h.mu.Lock()
-	if old, exists := h.byID[entry.ID]; exists && old != nil && old.View != nil && old.View != entry.View {
-		delete(h.byPage, old.View.Page())
-		supersededView = old.View
+	if old, exists := h.byID[entry.ID]; exists && old != nil {
+		if old.page != nil {
+			delete(h.byPage, old.page)
+		}
+		if old.View != nil && old.View != entry.View {
+			supersededView = old.View
+		}
 	}
-	if entry.View != nil {
-		h.byPage[entry.View.Page()] = entry
+	if entry.page != nil {
+		h.byPage[entry.page] = entry
 	}
 	h.byID[entry.ID] = entry
 	h.mu.Unlock()

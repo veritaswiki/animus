@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo"
+
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 )
 
@@ -90,10 +92,10 @@ func TestWidgetProtocolHostIsolationCSPResizeAndAction(t *testing.T) {
 		t.Fatalf("unexpected action dispatch: artifact=%q payload=%q", gotArtifact, string(gotPayload))
 	}
 
-	// 5. CaptureSelfCheck works deterministically even in headless mode.
+	// 5. CaptureSelfCheck works deterministically even in headless mode and returns full 64-char SHA-256 hex.
 	capRes, err := host.CaptureSelfCheck(entry)
-	if err != nil || capRes.Bytes == 0 || capRes.SHA256 == "" {
-		t.Fatalf("CaptureSelfCheck failed: res=%+v err=%v", capRes, err)
+	if err != nil || capRes.Bytes == 0 || len(capRes.SHA256) != 64 {
+		t.Fatalf("CaptureSelfCheck failed (want 64-char hex sha256): res=%+v err=%v", capRes, err)
 	}
 }
 
@@ -110,7 +112,7 @@ func TestSpawnRejectsUnsafeHTMLAndRendersUiTemplate(t *testing.T) {
 
 	tplEntry, err := host.Spawn("tpl-dag", protocol.Tier2Widget{
 		Kind:              protocol.Tier2KindUiTemplate,
-		TemplateURI:       "ui://animus/dag-topology",
+		TemplateURI:       "ui://animus/dag-topology</script><script>alert(1)",
 		Title:             "DAG Topology",
 		StructuredContent: json.RawMessage(`{"nodes":4}`),
 	}, nil)
@@ -119,5 +121,65 @@ func TestSpawnRejectsUnsafeHTMLAndRendersUiTemplate(t *testing.T) {
 	}
 	if !strings.Contains(tplEntry.HTML, "ui://animus/dag-topology") {
 		t.Fatalf("rendered ui_template missing template URI")
+	}
+	if strings.Contains(tplEntry.HTML, "</script><script>alert(1)") {
+		t.Fatalf("BuildWidgetHTML failed to escape </script> inside inline script literal")
+	}
+	// Verify OriginalWidget preserves UiTemplate kind and StructuredContent for AttachWindow upgrades.
+	orig := tplEntry.OriginalWidget()
+	if orig.Kind != protocol.Tier2KindUiTemplate || orig.TemplateURI != tplEntry.TemplateURI || len(orig.StructuredContent) == 0 {
+		t.Fatalf("OriginalWidget lost UiTemplate metadata: %+v", orig)
+	}
+}
+
+func TestSpawnOverwriteCleansUpSupersededEntry(t *testing.T) {
+	host := NewHost()
+	var destroyed int
+	host.destroyView = func(_ *mygo.WebView) {
+		destroyed++
+	}
+
+	first, err := host.Spawn("dup-widget", protocol.Tier2Widget{
+		Kind:    protocol.Tier2KindHtmlWidget,
+		Title:   "First",
+		HTML:    "<p>v1</p>",
+		Summary: "first version",
+	}, nil)
+	if err != nil {
+		t.Fatalf("first Spawn failed: %v", err)
+	}
+	// Attach synthetic non-nil WebView and Page pointers to exercise superseded-view disposal without a native GPU window.
+	fakeView := &mygo.WebView{}
+	fakePage := &mygo.Page{}
+	first.View = fakeView
+	first.page = fakePage
+	host.mu.Lock()
+	host.byPage[fakePage] = first
+	host.mu.Unlock()
+
+	second, err := host.Spawn("dup-widget", protocol.Tier2Widget{
+		Kind:    protocol.Tier2KindHtmlWidget,
+		Title:   "Second",
+		HTML:    "<p>v2</p>",
+		Summary: "second version",
+	}, nil)
+	if err != nil {
+		t.Fatalf("second Spawn failed: %v", err)
+	}
+	if second.Title != "Second" {
+		t.Fatalf("expected overwritten entry title Second, got %q", second.Title)
+	}
+	if destroyed != 1 {
+		t.Fatalf("expected superseded WebView to be destroyed exactly once, got %d", destroyed)
+	}
+	host.mu.RLock()
+	remainingPages := len(host.byPage)
+	current := host.byID[first.ID]
+	host.mu.RUnlock()
+	if remainingPages != 0 {
+		t.Fatalf("expected stale byPage entry removed on overwrite, got %d", remainingPages)
+	}
+	if current != second {
+		t.Fatal("expected byID to point to replacement entry")
 	}
 }
