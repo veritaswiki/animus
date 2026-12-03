@@ -119,11 +119,7 @@ jobs:
           AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         run: |
           set -euo pipefail
-          PKGS=(-p animus-hook -p animus-cli)
-          if cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; pkgs={p["name"] for p in json.load(sys.stdin)["packages"]}; sys.exit(0 if "animus-daemon" in pkgs else 1)'; then
-            PKGS+=(-p animus-daemon)
-          fi
-          cargo build --release --locked --target "${{ matrix.target }}" "${PKGS[@]}"
+          cargo build --release --locked --target "${{ matrix.target }}" -p animus-hook -p animus-cli
 
       - name: Package Route A Multicall Rust archives (.tar.gz + zstd -19 .tar.zst)
         env:
@@ -136,31 +132,28 @@ jobs:
 
           ANIMUS_BIN="target/${TARGET}/release/animus"
           HOOK_BIN="target/${TARGET}/release/animus-hook"
-          DAEMON_BIN="target/${TARGET}/release/animus-daemon"
 
-          # Route A Multicall detection:
-          # When `animus` supports the `daemon` subcommand (or standalone `animus-daemon` binary is absent),
-          # ship single multicall `animus` + relative symlink `animus-daemon -> animus` + standalone `<2ms` `animus-hook`.
+          # Route A Multicall verification (fail-closed, zero SIGPIPE under pipefail):
+          # Capture `--help` output into a variable first so `grep` never closes a pipe early on `animus`.
           MULTICALL=false
-          if [[ ! -f "${DAEMON_BIN}" ]]; then
-            MULTICALL=true
-          elif [[ "${TARGET}" == "x86_64-unknown-linux-gnu" || "${TARGET}" == "aarch64-apple-darwin" ]]; then
-            if "${ANIMUS_BIN}" --help 2>/dev/null | grep -Eq '(^|[[:space:]])daemon([[:space:]]|$)'; then
+          if [[ "${TARGET}" == "x86_64-unknown-linux-gnu" || "${TARGET}" == "aarch64-apple-darwin" ]]; then
+            HELP_OUT="$("${ANIMUS_BIN}" --help 2>/dev/null || true)"
+            if printf '%s\n' "${HELP_OUT}" | grep -E '(^|[[:space:]])daemon([[:space:]]|$)' >/dev/null; then
               MULTICALL=true
             fi
           elif grep -Eq 'animus-daemon|Commands::Daemon|run_daemon' crates/animus-cli/Cargo.toml crates/animus-cli/src/main.rs 2>/dev/null; then
             MULTICALL=true
           fi
 
+          if [[ "${MULTICALL}" != "true" ]]; then
+            echo "[release] ERROR: Route A Multicall verification failed for ${ANIMUS_BIN} (${TARGET}); refusing silent legacy fallback." >&2
+            exit 1
+          fi
+
           cp "${ANIMUS_BIN}" dist/stage/animus
           cp "${HOOK_BIN}" dist/stage/animus-hook
-          if [[ "${MULTICALL}" == "true" ]]; then
-            echo "[release] Packaging Route A Multicall layout (animus-daemon -> animus + standalone animus-hook)"
-            ln -s animus dist/stage/animus-daemon
-          else
-            echo "[release] Packaging legacy dual-binary layout (animus + animus-daemon + animus-hook)"
-            cp "${DAEMON_BIN}" dist/stage/animus-daemon
-          fi
+          echo "[release] Packaging Route A Multicall layout (animus-daemon -> animus + standalone animus-hook)"
+          ln -s animus dist/stage/animus-daemon
 
           cp LICENSE-MIT LICENSE-APACHE README.md config.example.toml dist/stage/
           COPYFILE_DISABLE=1 tar -C dist/stage -czf "dist/animus-${TAG}-${TARGET}.tar.gz" .

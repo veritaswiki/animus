@@ -166,7 +166,7 @@ export class RegistryStore {
     const health = safeJsonParse<HarnessHealth | null>(healthJson, null);
     const agentsJson = typeof row.agents_json === "string" ? row.agents_json : null;
     const rawAgents = safeJsonParse<unknown[]>(agentsJson, []);
-    const agents = normalizeMeshAgents(harnessId, rawAgents, health?.daemonVersion ?? "0.1.1");
+    const agents = normalizeMeshAgents(harnessId, rawAgents, health?.daemonVersion ?? "0.2.0");
     return {
       harnessId,
       displayName: String(row.display_name),
@@ -228,7 +228,7 @@ export class RegistryStore {
 
     const normalizedAgents =
       body.agents !== undefined
-        ? normalizeMeshAgents(harnessId, body.agents, body.health?.daemonVersion ?? "0.1.1")
+        ? normalizeMeshAgents(harnessId, body.agents, body.health?.daemonVersion ?? "0.2.0")
         : undefined;
 
     this.sql.exec(

@@ -212,6 +212,8 @@ EOF
     restored_ver="$(tr -cd 'A-Za-z0-9._-' < "${PREV_VERSION_FILE}")"
     if [[ -n "${restored_ver}" && "${restored_ver}" != "initial" ]]; then
       printf '%s\n' "${restored_ver}" > "${VERSION_FILE}"
+    elif [[ "${restored_ver}" == "initial" ]]; then
+      rm -f "${VERSION_FILE}"
     fi
   fi
 
@@ -321,8 +323,12 @@ rm -rf "${BIN_BACKUP_STAGE}"
 mkdir -p "${BIN_BACKUP_STAGE}"
 backed_up_bins=0
 for bin_name in "${BINARIES[@]}"; do
-  if [[ -L "${BIN_DIR}/${bin_name}" || -f "${BIN_DIR}/${bin_name}" ]]; then
-    cp -Pp "${BIN_DIR}/${bin_name}" "${BIN_BACKUP_STAGE}/${bin_name}"
+  if [[ -L "${BIN_DIR}/${bin_name}" ]]; then
+    link_target="$(readlink "${BIN_DIR}/${bin_name}")"
+    ln -s "${link_target}" "${BIN_BACKUP_STAGE}/${bin_name}"
+    backed_up_bins=$((backed_up_bins + 1))
+  elif [[ -f "${BIN_DIR}/${bin_name}" ]]; then
+    cp -p "${BIN_DIR}/${bin_name}" "${BIN_BACKUP_STAGE}/${bin_name}"
     backed_up_bins=$((backed_up_bins + 1))
   fi
 done
@@ -353,7 +359,7 @@ fi
 # Atomic swap preserving Animus.prev.app for --rollback
 STAGE_APP="/Applications/Animus.staging.app"
 rm -rf "${STAGE_APP}"
-cp -R "${WORKDIR}/app/Animus.app" "${STAGE_APP}"
+cp -pR "${WORKDIR}/app/Animus.app" "${STAGE_APP}"
 
 if [[ -d "${APP_TARGET}" ]]; then
   rm -rf "${APP_PREV}"

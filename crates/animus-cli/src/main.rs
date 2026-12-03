@@ -2,7 +2,8 @@
 
 mod cmd;
 
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 
 use animus_core::profile::{resolve_channel_spec, ProfileResolveOptions};
 use animus_protocol::Channel;
@@ -41,6 +42,14 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Run the persistent Animus core daemon (Route A Multicall entrypoint; equivalent to `animus-daemon`).
+    #[command(disable_help_flag = true, disable_version_flag = true)]
+    Daemon {
+        /// Arguments forwarded directly to `animus-daemon` (e.g. `--channel`, `--profile-dir`, `--bind-addr`, `--print-spec`, `--help`).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+
     /// Audit dual-channel isolation, profile 0700/0600 permissions, `agy`, `mygo`, daemon health, and `--agent` guardrail.
     Doctor {
         /// Treat warnings (e.g. offline daemon or missing optional binary) as non-zero exit failures.
@@ -106,9 +115,81 @@ enum Commands {
     },
 }
 
+/// Returns `true` when `argv[0]` basename indicates Route A Multicall daemon invocation
+/// (e.g. `animus-daemon`, `animus-daemon-dev`, `/usr/local/bin/animus-daemon`, or `.exe`).
+fn is_daemon_argv0(argv0: Option<&OsStr>) -> bool {
+    let Some(raw) = argv0 else {
+        return false;
+    };
+    let Some(name) = Path::new(raw).file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    let normalized = name.strip_suffix(".exe").unwrap_or(name);
+    matches!(normalized, "animus-daemon" | "animus-daemon-dev")
+}
+
+/// Extracts direct `animus daemon [args...]` invocation into `["animus-daemon", args...]`
+/// before `Cli::parse()`, preventing global CLI flag conflicts with daemon flags such as
+/// `--help`, `--version`, `--channel`, or `--profile-dir`.
+fn extract_direct_daemon_subcommand_args(raw_args: &[OsString]) -> Option<Vec<OsString>> {
+    if raw_args.get(1).and_then(|s| s.to_str()) != Some("daemon") {
+        return None;
+    }
+    let mut forwarded = Vec::with_capacity(raw_args.len().saturating_sub(1));
+    forwarded.push(OsString::from("animus-daemon"));
+    forwarded.extend(raw_args.iter().skip(2).cloned());
+    Some(forwarded)
+}
+
+/// Rebuilds `animus-daemon` argv when global flags were passed before the `daemon` subcommand
+/// (e.g. `animus --channel dev --profile-dir /tmp/p daemon --print-spec`).
+fn build_daemon_args_from_cli(
+    channel: Option<&str>,
+    profile_dir: Option<&Path>,
+    trailing_args: Vec<OsString>,
+) -> Vec<OsString> {
+    let has_flag = |flag: &str| {
+        trailing_args.iter().any(|arg| {
+            arg.to_str()
+                .is_some_and(|s| s == flag || s.starts_with(&format!("{flag}=")))
+        })
+    };
+
+    let mut out = Vec::with_capacity(trailing_args.len() + 5);
+    out.push(OsString::from("animus-daemon"));
+    if let Some(ch) = channel {
+        if !has_flag("--channel") {
+            out.push(OsString::from("--channel"));
+            out.push(OsString::from(ch));
+        }
+    }
+    if let Some(dir) = profile_dir {
+        if !has_flag("--profile-dir") {
+            out.push(OsString::from("--profile-dir"));
+            out.push(dir.as_os_str().to_os_string());
+        }
+    }
+    out.extend(trailing_args);
+    out
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let raw_args: Vec<OsString> = std::env::args_os().collect();
+    if is_daemon_argv0(raw_args.first().map(OsString::as_os_str)) {
+        return animus_daemon::run_daemon_cli_args(raw_args).await;
+    }
+    if let Some(daemon_args) = extract_direct_daemon_subcommand_args(&raw_args) {
+        return animus_daemon::run_daemon_cli_args(daemon_args).await;
+    }
+
+    let cli = Cli::parse_from(raw_args);
+    if let Commands::Daemon { args } = cli.command {
+        let daemon_args =
+            build_daemon_args_from_cli(cli.channel.as_deref(), cli.profile_dir.as_deref(), args);
+        return animus_daemon::run_daemon_cli_args(daemon_args).await;
+    }
+
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .context("HOME environment variable must be set")?;
@@ -126,6 +207,7 @@ async fn main() -> Result<()> {
     let spec = resolve_channel_spec(&home, &opts)?;
 
     match cli.command {
+        Commands::Daemon { .. } => Ok(()),
         Commands::Channel => cmd::channel::run(&spec, cli.json),
         Commands::InitProfile { force } => cmd::profile::run_init_profile(&spec, force, cli.json),
         Commands::Doctor { strict } => cmd::doctor::run(&spec, strict, cli.json).await,
@@ -250,5 +332,75 @@ mod tests {
         let hr =
             Cli::try_parse_from(["animus", "hot-reload", "--reason", "apply c8 hook"]).unwrap();
         assert!(matches!(hr.command, Commands::HotReload(_)));
+
+        let daemon_cmd =
+            Cli::try_parse_from(["animus", "--channel", "dev", "daemon", "--print-spec"]).unwrap();
+        assert_eq!(daemon_cmd.channel.as_deref(), Some("dev"));
+        assert!(matches!(daemon_cmd.command, Commands::Daemon { .. }));
+    }
+
+    #[test]
+    fn route_a_multicall_argv0_and_subcommand_dispatch_helpers() {
+        assert!(is_daemon_argv0(Some(OsStr::new("animus-daemon"))));
+        assert!(is_daemon_argv0(Some(OsStr::new("animus-daemon-dev"))));
+        assert!(is_daemon_argv0(Some(OsStr::new("/tmp/animus-daemon"))));
+        assert!(is_daemon_argv0(Some(OsStr::new(
+            "/usr/local/bin/animus-daemon-dev"
+        ))));
+        assert!(is_daemon_argv0(Some(OsStr::new(
+            "/usr/local/bin/animus-daemon"
+        ))));
+        assert!(is_daemon_argv0(Some(OsStr::new("animus-daemon.exe"))));
+        assert!(is_daemon_argv0(Some(OsStr::new("animus-daemon-dev.exe"))));
+        assert!(!is_daemon_argv0(Some(OsStr::new("animus"))));
+        assert!(!is_daemon_argv0(Some(OsStr::new("/usr/local/bin/animus"))));
+        assert!(!is_daemon_argv0(Some(OsStr::new("my-animus-daemon"))));
+        assert!(!is_daemon_argv0(None));
+
+        let direct = extract_direct_daemon_subcommand_args(&[
+            OsString::from("animus"),
+            OsString::from("daemon"),
+            OsString::from("--help"),
+        ])
+        .unwrap();
+        assert_eq!(
+            direct,
+            vec![OsString::from("animus-daemon"), OsString::from("--help")]
+        );
+        assert!(extract_direct_daemon_subcommand_args(&[
+            OsString::from("animus"),
+            OsString::from("--help"),
+        ])
+        .is_none());
+
+        let rebuilt = build_daemon_args_from_cli(
+            Some("dev"),
+            Some(Path::new("/tmp/animus-profile")),
+            vec![OsString::from("--print-spec")],
+        );
+        assert_eq!(
+            rebuilt,
+            vec![
+                OsString::from("animus-daemon"),
+                OsString::from("--channel"),
+                OsString::from("dev"),
+                OsString::from("--profile-dir"),
+                OsString::from("/tmp/animus-profile"),
+                OsString::from("--print-spec"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn route_a_multicall_daemon_help_exits_cleanly() {
+        let args = extract_direct_daemon_subcommand_args(&[
+            OsString::from("animus"),
+            OsString::from("daemon"),
+            OsString::from("--help"),
+        ])
+        .unwrap();
+        animus_daemon::run_daemon_cli_args(args)
+            .await
+            .expect("animus daemon --help must return Ok(())");
     }
 }

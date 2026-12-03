@@ -812,3 +812,93 @@ async fn cli_v02_memory_self_improve_mesh_and_hot_reload_workflow() {
     assert_eq!(hr_json["generation"], 3);
     assert_eq!(hr_json["agentCardRebuilt"], true);
 }
+
+#[test]
+fn route_a_multicall_supports_daemon_subcommand_and_argv0_symlink_dispatch() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    // 1. `animus --help` advertises the `daemon` subcommand (matching release.yml detection).
+    let help = run_cli(&home, &["--help"], &[]);
+    assert!(help.status.success());
+    let help_stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help_stdout
+            .lines()
+            .any(|l| l.trim_start().starts_with("daemon")),
+        "expected `daemon` subcommand in `animus --help`:\n{help_stdout}"
+    );
+
+    // 2. `animus daemon --help` dispatches directly to `animus-daemon` and exits 0.
+    let daemon_help = run_cli(&home, &["daemon", "--help"], &[]);
+    assert!(
+        daemon_help.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&daemon_help.stderr)
+    );
+    let daemon_help_stdout = String::from_utf8_lossy(&daemon_help.stdout);
+    assert!(daemon_help_stdout.contains("animus-daemon"));
+    assert!(daemon_help_stdout.contains("--print-spec"));
+
+    // 3. `animus --channel dev daemon --print-spec` forwards global flags cleanly.
+    let profile_dir = home.join(".animus-dev");
+    let spec_out = run_cli(
+        &home,
+        &[
+            "--channel",
+            "dev",
+            "--profile-dir",
+            profile_dir.to_str().unwrap(),
+            "daemon",
+            "--print-spec",
+        ],
+        &[],
+    );
+    assert!(
+        spec_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&spec_out.stderr)
+    );
+    let spec_json: serde_json::Value = serde_json::from_slice(&spec_out.stdout).unwrap();
+    assert_eq!(spec_json["channel"], "dev");
+    assert_eq!(spec_json["http_port"], 17421);
+
+    // 4. Symlink `animus-daemon -> animus` auto-dispatches via argv[0].
+    #[cfg(unix)]
+    {
+        let symlink_path = tmp.path().join("animus-daemon");
+        std::os::unix::fs::symlink(animus_bin(), &symlink_path).unwrap();
+
+        let sym_help = Command::new(&symlink_path)
+            .env("HOME", &home)
+            .arg("--help")
+            .output()
+            .expect("execute animus-daemon symlink");
+        assert!(
+            sym_help.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&sym_help.stderr)
+        );
+        assert!(String::from_utf8_lossy(&sym_help.stdout).contains("animus-daemon"));
+
+        let sym_spec = Command::new(&symlink_path)
+            .env("HOME", &home)
+            .args([
+                "--channel",
+                "dev",
+                "--profile-dir",
+                profile_dir.to_str().unwrap(),
+                "--print-spec",
+            ])
+            .output()
+            .expect("execute animus-daemon --print-spec");
+        assert!(
+            sym_spec.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&sym_spec.stderr)
+        );
+        let sym_json: serde_json::Value = serde_json::from_slice(&sym_spec.stdout).unwrap();
+        assert_eq!(sym_json["channel"], "dev");
+    }
+}

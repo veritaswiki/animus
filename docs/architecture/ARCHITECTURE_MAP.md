@@ -21,12 +21,12 @@ Animus is a multi-language, out-of-repo profile agent runtime composed of four s
 
 | Subsystem | Location | Language / Runtime | Primary Role |
 |---|---|---|---|
-| **Protocol & Contracts** | `crates/animus-protocol/`, `contracts/golden/` | Rust + static JSON fixtures | Pure wire DTOs, dual-channel specs, GenUI/A2A/Hook schemas & evaluators, stateless security primitives, cross-language golden vectors |
-| **Core Runtime Engines** | `crates/animus-core/`, `crates/animus-acp/` | Rust | Unified `CoreRuntime` disk-backed engines (Profile/Config, 4-track Context, CAS GeneStore, Evolution, Varlock SecretProxy, Data-Plane MCP, Memory, DAG, private `fs_util`) & isolated `agy acp` process pool (`test-support`-gated mocks) |
-| **Local Daemon & Clients** | `crates/animus-daemon/`, `crates/animus-cli/`, `crates/animus-hook/` | Rust | Persistent channel-isolated daemon (`0600` UDS + HTTP/2 SSE + Control-Plane MCP + decomposed `a2a/*` v1.0.1 + Outbound Relay), decomposed `cmd/*` operator CLI, `<2ms` synchronous hook thin client |
-| **Native GPU Desktop** | `desktop/` | Go (`CGO_ENABLED=0`, MyGo v0.9.1) | Native macOS/Linux GPU shell, decomposed `uiapp/*` deep modules, Tier 1 GPU cards, untrusted `widget://` Tier 2 micro-apps, channel-locked updater |
-| **Cloudflare Relay & Docs** | `web/app/`, `web/docs/`, `web/shared/` | TypeScript (`workerd`) + Zero-Bundler ESM | Multi-harness A2A v1.0.1 Relay Hub (`RegistryDO`, `HarnessSessionDO` + `do/{registry,session}/*`), modular Web Console SPA, documentation site |
-| **Governance & CI** | `scripts/`, `.github/workflows/`, `.githooks/` | Bash / Node 22 / Python 3 | Privacy gate (`privacy-scan.sh`), 8-gate architecture enforcer (`arch-check.sh`), channel-locked deployment & installers |
+| **Protocol & Contracts** | `crates/animus-protocol/`, `contracts/golden/`, `contracts/openapi/`, `contracts/schemas/` | Rust + OpenAPI 3.1 + JSON Schema | Pure wire DTOs, dual-channel specs, GenUI/A2A/Hook/Mesh/AI-Memory/Self-Improve schemas & evaluators, stateless security primitives, 6 cross-language golden vectors |
+| **Core Runtime Engines** | `crates/animus-core/`, `crates/animus-acp/` | Rust | Unified `CoreRuntime` disk-backed engines (Profile/Config, 4-track Context, CAS GeneStore, Evolution, 4-Layer AI Cognitive Memory Fabric, Autonomous `SelfImproveOrchestrator` + fail-closed `ui_visual_gate`, Varlock SecretProxy, Data-Plane MCP, DAG) & multi-ACP process pool (`antigravity`, `claude-code`, `codex`, `pi`, `opencode`, `custom`) |
+| **Local Daemon & Clients** | `crates/animus-daemon/`, `crates/animus-cli/`, `crates/animus-hook/` | Rust | Route A Multicall single binary (`animus` + `animus-daemon -> animus` symlink + `animus daemon ...`) embedding persistent daemon (`0600` UDS `peer_cred` + per-boot Bearer token + DNS-rebinding/CSRF guards + Multi-ACP Mesh + Zero-Restart Hot-Reload + A2A v1.0.1 + Outbound Relay) plus standalone `<2ms` zero-async `animus-hook` |
+| **Native GPU Desktop** | `desktop/` | Go (`CGO_ENABLED=0`, MyGo v0.9.1) | Native macOS/Linux GPU shell, Multi-ACP Mesh Workbench, AI Memory Dashboard, Self-PR Evidence Center, Tier 1 GPU cards, untrusted `widget://` Tier 2 micro-apps, Route A channel-locked updater |
+| **Cloudflare Relay & Docs** | `web/app/`, `web/docs/`, `web/shared/` | TypeScript (`workerd`) + Zero-Bundler ESM | Multi-harness A2A v1.0.1 + Mesh Relay Hub (`RegistryDO`, `HarnessSessionDO` + `do/{registry,session}/*`), modular Web Mesh Console SPA with Self-PR 4-layer gate cards, documentation site |
+| **Governance & CI** | `scripts/`, `.github/workflows/`, `.githooks/` | Bash / Node 22 / Python 3 | Privacy gate (`privacy-scan.sh`), 11-gate architecture & safety enforcer (`arch-check.sh`), permanent [UI/UX Visual Audit Gate](UI_VISUAL_GATE.md), SHA-pinned supply-chain workflows, Route A `zstd -19` + CycloneDX SBOM releases |
 
 ---
 
@@ -49,12 +49,15 @@ Layer 1 — Canonical Core Engines & Adapters (depend ONLY on Layer 0)
              │                          │                          │
              ├─────────────┬────────────┘                          │
              ▼             ▼                                       ▼
-Layer 2 — Runtime Applications & Binaries
-    ┌──────────────────┐  ┌────────────────────┐       ┌──────────────────┐
-    │    animus-cli    │  │   animus-daemon    │       │   animus-hook    │
-    │ (core+protocol)  │  │ (core+acp+protocol)│       │ (protocol ONLY;  │
-    └──────────────────┘  └────────────────────┘       │  <2ms, 0 tokio)  │
-                                                       └──────────────────┘
+Layer 2 — Runtime Applications & Binaries (Route A Multicall + Standalone <2ms Hook)
+    ┌────────────────────┐                             ┌──────────────────┐
+    │   animus-daemon    │ (core+acp+protocol)         │   animus-hook    │
+    └─────────┬──────────┘                             │ (protocol ONLY;  │
+              ▼                                        │  <2ms, 0 tokio)  │
+    ┌────────────────────┐                             └──────────────────┘
+    │     animus-cli     │ (multicall `animus` + symlink `animus-daemon`)
+    │(core+daemon+proto) │
+    └────────────────────┘
 ```
 
 #### Allowed & Forbidden Rust Crate Edges (Enforced by `scripts/arch-check.sh` Gate 1)
@@ -65,8 +68,8 @@ Layer 2 — Runtime Applications & Binaries
 | `animus-core` | `animus-protocol` | `animus-acp`, `animus-daemon`, `animus-cli`, `animus-hook` |
 | `animus-acp` | `animus-protocol` (optional `animus-core`) | `animus-daemon`, `animus-cli`, `animus-hook` |
 | `animus-hook` | `animus-protocol` | `animus-core`, `animus-acp`, `animus-daemon`, `animus-cli`; any transitive `tokio`, `axum`, `reqwest`, `hyper`, `rustls`, `openssl`, `ed25519` |
-| `animus-cli` | `animus-protocol`, `animus-core` | `animus-daemon`, `animus-hook` |
-| `animus-daemon` | `animus-protocol`, `animus-core`, `animus-acp` | **`animus-hook` in `[dependencies]`** (inverted server -> CLI client edge); raw relative `path = "../..."` bypassing `[workspace.dependencies]` |
+| `animus-cli` | `animus-protocol`, `animus-core`, `animus-daemon` | `animus-hook` (Route A Multicall merges CLI + Daemon while keeping `animus-hook` strictly isolated) |
+| `animus-daemon` | `animus-protocol`, `animus-core`, `animus-acp` | **`animus-hook` or `animus-cli` in `[dependencies]`** (zero inverted edges, zero cycles); raw relative `path = "../..."` bypassing `[workspace.dependencies]` |
 
 ### 2.2 Desktop Go Package DAG (`desktop/`)
 
@@ -207,22 +210,26 @@ Run locally (`bash scripts/arch-check.sh`, `< 1s`), in `scripts/dev-ctyun.sh che
 | **4/8 Desktop Go Architecture & Purity** | Zero `import "C"` / `// #cgo`; `ui.Hex(` exclusively in `theme.go`; zero `go func(` in pure view files (`rail`, `canvas`, `cards`, `components`, `inspector`, `theme`); zero static `"fence-card"` key; strict Desktop Go package DAG | Comment-preserving Go AST/line scanner across `desktop/**/*.go` |
 | **5/8 Web & GenUI Security/Design** | Zero `allow-same-origin` in `web/app/` runtime code & `TIER2_IFRAME_SANDBOX`; zero inline `style=` in `web/app/public/index.html` & `web/docs/src/pages.mjs`; fail-closed `security/env.ts` delegation in `crypto.ts` & Worker (zero bare `ENVIRONMENT !== "production"`); zero `account_id`/`zone_id`/`routes`/`.cloudflareaccess.com` in tracked `wrangler.jsonc` | Comment-stripped HTML/JS/TS/JSONC scanner |
 | **6/8 Golden Contract SSOT** | All 5 `contracts/golden/*.json` fixtures exist & parse as non-empty JSON; all 3 cross-language test suites (`golden_contracts.rs`, `golden_test.go`, `golden-contracts.test.ts`) exist and reference all 5 fixtures | Fixture & test manifest validator |
-| **7/8 Version SSOT** | Root `Cargo.toml` `[workspace.package].version` matches `desktop/cmd/animus-desktop/main.go`, `desktop/mygo.config.ts` (stable & `-dev.N`), `web/app/package.json`, `web/docs/package.json`, and `web/app/src/shared/a2a.ts` (`ANIMUS_VERSION`) 100% | Multi-manifest version extractor |
-| **8/8 Anti-God-File Ceiling & Ratchet** | Default production ceiling `<= 750` LOC across Rust (`src/**/*.rs` non-test), Go (`desktop/**/*.go` non-test), TS (`web/app/src/**/*.ts`), and JS (`web/app/public/**/*.js`); 5 pre-existing core/schema files locked to a strictly non-growing monotonic ratchet (stale entries fail once `<= 750`) | Cross-language prod line counter + ratchet table |
+| **7/11 Version SSOT** | Root `Cargo.toml` `[workspace.package].version` matches `desktop/cmd/animus-desktop/main.go`, `desktop/mygo.config.ts` (stable & `-dev.N`), `web/app/package.json`, `web/docs/package.json`, and `web/app/src/shared/a2a.ts` (`ANIMUS_VERSION`) 100% | Multi-manifest version extractor |
+| **8/11 Anti-God-File Ceiling & Ratchet** | Default production ceiling `<= 750` LOC across Rust (`src/**/*.rs` non-test), Go (`desktop/**/*.go` non-test), TS (`web/app/src/**/*.ts`), and JS (`web/app/public/**/*.js`); 5 pre-existing core/schema files locked to a strictly non-growing monotonic ratchet (stale entries fail once `<= 750`) | Cross-language prod line counter + ratchet table |
+| **9/11 Rust Memory Safety** | Every crate & binary entrypoint declares `#![forbid(unsafe_code)]`; zero `unsafe` blocks/functions or `allow(unsafe_code)` across `crates/*/src/**/*.rs` | `cargo metadata` target root + token scanner |
+| **10/11 OpenAPI 3.1 & JSON Schema Contracts** | All required JSON Schemas (`contracts/schemas/*.schema.json`), v0.2.0 golden fixture (`contracts/golden/v02-mesh-memory-evolve.json`), and `contracts/openapi/animus-daemon.openapi.yaml` validate cleanly with all required paths & schemas | Schema + OpenAPI structural validator |
+| **11/11 GitHub Actions SHA Pinning** | Every external `uses:` action in `.github/workflows/*.yml` is pinned to an immutable 40-hex commit SHA (or `@sha256:` for Docker actions) | Workflow YAML pinning auditor |
 
 ### 5.3 Hardened CI Workflow Matrix (`.github/workflows/ci.yml`)
 
 | Job | Dependencies | Enforced Checks |
 |---|---|---|
-| `arch-check` | *(entry gate)* | `scripts/privacy-scan.sh --all` + `scripts/arch-check.sh` (all 8 gates) |
+| `arch-check` | *(entry gate)* | `scripts/privacy-scan.sh --all` + `scripts/arch-check.sh` (all 11 gates) |
 | `rust` | `arch-check` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` |
 | `desktop-go` | `arch-check` | `go vet ./...`, `mygo vet .` (MyGo v0.9.1 + Node 22), `CGO_ENABLED=0 go test -count=1 ./...`, `go test -race -count=1 ./...`, `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build` |
 | `web` | `arch-check` | `web/app` `npm install --no-audit --no-fund`, `web/docs` `npm run check`, `web/app` `CI=true npm run check` (strict `tsc --noEmit` across `src/` + `tests/` + `node --test`), `node scripts/deploy-cf.mjs --target all --dry-run` |
 
 ---
 
-## 6. Architecture Decision Records (ADRs)
+## 6. Architecture Decision Records & Governance Specs
 
+- [UI_VISUAL_GATE: Permanent Multi-Viewport, Dual-Theme Independent Visual Audit Gate](UI_VISUAL_GATE.md)
 - [ADR-001: Protocol SSOT and Cross-Language Golden Contracts](ADR-001-protocol-ssot-and-golden-contracts.md)
 - [ADR-002: Rust Core Canonical Ownership and Zero-Async Hook Boundary](ADR-002-rust-core-canonical-ownership.md)
 - [ADR-003: Deep Modules for Desktop GPU UI and Cloudflare Web Platform](ADR-003-deep-modules-desktop-and-web.md)

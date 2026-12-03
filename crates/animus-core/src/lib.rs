@@ -35,9 +35,9 @@ pub mod self_improve;
 use std::path::{Path, PathBuf};
 
 use animus_protocol::{
-    AiMemoryFrame, CausalMemoryEdge, Channel, ChannelSpec, MemoryDecayReport, MemoryDecayRequest,
-    MemoryGraphResponse, ProfileConfig, ProtocolError, SelfCritiqueDefect, SelfImproveRequest,
-    SelfImproveResponse, SelfPrRun, SkillIndexEntry,
+    AiMemoryFrame, CausalMemoryEdge, Channel, ChannelSpec, GeneComponent, MemoryDecayReport,
+    MemoryDecayRequest, MemoryGraphResponse, ProfileConfig, ProtocolError, SelfCritiqueDefect,
+    SelfImproveRequest, SelfImproveResponse, SelfPrRun, SkillIndexEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -223,6 +223,66 @@ impl CoreRuntime {
         ai_memory::SkillIndexStore::open(profile::memory_dir_for(&self.spec))
     }
 
+    /// Synchronizes Harness² `c6` progressive skills committed in [`gene_store::GeneStore`]
+    /// into Layer 3 [`ai_memory::SkillIndexStore`] (`0600` atomic JSON) without clobbering
+    /// existing `tier_loaded` / `usage_count` state or churning disk when already up to date.
+    pub fn sync_gene_skills_to_index(&self) -> Result<usize, CoreError> {
+        let store = self.open_gene_store()?;
+        let Some(manifest) = store.head()? else {
+            return Ok(0);
+        };
+
+        let mut skills = self.open_skill_index()?;
+        let mut synced = 0usize;
+
+        for entry in manifest
+            .entries
+            .values()
+            .filter(|e| e.component == GeneComponent::C6)
+        {
+            let name = entry
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&entry.path)
+                .trim_end_matches(".md")
+                .trim()
+                .to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let l0_summary = entry
+                .description
+                .clone()
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| format!("Progressive skill at {}", entry.path));
+            let l2_uri = Some(format!("gene://{}", entry.path));
+            let already_synced = skills.list_skills().iter().any(|existing| {
+                existing.name.eq_ignore_ascii_case(&name)
+                    && existing.l0_summary == l0_summary
+                    && existing.triggers == entry.autotrigger
+                    && existing.l2_uri == l2_uri
+            });
+            if already_synced {
+                continue;
+            }
+            let hash_prefix = &entry.blob_sha256[..12.min(entry.blob_sha256.len())];
+            skills.upsert_skill(SkillIndexEntry {
+                skill_id: format!("skill-{hash_prefix}"),
+                name,
+                l0_summary,
+                triggers: entry.autotrigger.clone(),
+                l1_outline: None,
+                l2_uri,
+                tier_loaded: 0,
+                usage_count: 0,
+            })?;
+            synced = synced.saturating_add(1);
+        }
+
+        Ok(synced)
+    }
+
     /// Compiles a KV-cache-stable [`AiMemoryFrame`] bounded strictly by `max_bytes`
     /// (defaults to `config.memory.always_on_max_bytes`, i.e., `3072` bytes).
     pub fn compile_ai_memory_frame(
@@ -232,6 +292,7 @@ impl CoreRuntime {
         task_hint: Option<&str>,
     ) -> Result<AiMemoryFrame, CoreError> {
         let budget = max_bytes.unwrap_or(self.config.memory.always_on_max_bytes);
+        let _ = self.sync_gene_skills_to_index()?;
         let mut identity_slots = Vec::new();
 
         if let Ok(store) = self.open_gene_store() {
@@ -336,6 +397,7 @@ impl CoreRuntime {
 
     /// Returns the combined [`MemoryGraphResponse`] (edges + progressive skill index + summary stats).
     pub fn memory_graph_snapshot(&self) -> Result<MemoryGraphResponse, CoreError> {
+        let _ = self.sync_gene_skills_to_index()?;
         let graph = self.open_causal_graph()?;
         let skills = self.open_skill_index()?;
         Ok(ai_memory::build_memory_graph_response(&graph, &skills))

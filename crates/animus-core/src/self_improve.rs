@@ -227,7 +227,6 @@ impl SelfImproveOrchestrator {
         let baseline_revert_rate = telemetry.revert_rate;
         let baseline_pass_rate = (1.0 - baseline_revert_rate).clamp(0.5, 0.90);
 
-        let mut store = SelfPrRunStore::open(&self.evolution_dir)?;
         let mut completed_runs = Vec::with_capacity(selected.len());
 
         for defect in selected {
@@ -241,6 +240,8 @@ impl SelfImproveOrchestrator {
                     baseline_pass_rate,
                 )
                 .await?;
+            // Re-open store immediately before writing so snapshots are never held across `.await`.
+            let mut store = SelfPrRunStore::open(&self.evolution_dir)?;
             store.upsert_run(run.clone())?;
             completed_runs.push(run);
         }
