@@ -1,0 +1,11 @@
+{
+  "name": "animus-web-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-harness Web Console & Cloudflare A2A Relay Hub (app.animus.wiki)",
+  "scripts": {
+    "check": "node --check src/worker.mjs && node scripts/check.mjs",
+    "build": "node scripts/build.mjs"
+  }
+}

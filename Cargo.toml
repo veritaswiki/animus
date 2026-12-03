@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/animus-protocol",
+    "crates/animus-core",
+    "crates/animus-acp",
+    "crates/animus-daemon",
+    "crates/animus-hook",
+    "crates/animus-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/veritaswiki/animus"
+homepage = "https://animus.wiki"
+authors = ["Animus Contributors"]
+
+[workspace.dependencies]
+animus-protocol = { path = "crates/animus-protocol" }
+animus-core = { path = "crates/animus-core" }
+animus-acp = { path = "crates/animus-acp" }
+
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "signal"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

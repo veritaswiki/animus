@@ -1,0 +1,108 @@
+name: Deploy Web
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Deployment target
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - docs
+          - app
+  push:
+    branches: [main]
+    paths:
+      - "web/docs/**"
+      - "web/app/**"
+      - ".github/workflows/deploy-web.yml"
+
+concurrency:
+  group: deploy-web-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-gate:
+    name: Privacy Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run privacy & secret scanner
+        run: bash scripts/privacy-scan.sh --all
+
+  deploy-docs:
+    name: Build & Deploy web/docs (animus.wiki)
+    needs: [privacy-gate]
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'docs'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build docs
+        working-directory: web/docs
+        run: npm run build
+
+      - name: Check Cloudflare credentials
+        id: cf_check
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [[ -n "${CF_API_TOKEN}" && -n "${CF_ACCOUNT_ID}" ]]; then
+            echo "configured=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            echo "Cloudflare secrets not configured yet; skipping live deployment."
+          fi
+
+      - name: Deploy web/docs to Cloudflare Pages (animus.wiki)
+        if: steps.cf_check.outputs.configured == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: web/docs
+          command: pages deploy dist --project-name=animus-docs
+
+  deploy-app:
+    name: Build & Deploy web/app (app.animus.wiki)
+    needs: [privacy-gate]
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'app'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build web console & relay worker
+        working-directory: web/app
+        run: npm run build
+
+      - name: Check Cloudflare credentials
+        id: cf_check
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [[ -n "${CF_API_TOKEN}" && -n "${CF_ACCOUNT_ID}" ]]; then
+            echo "configured=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            echo "Cloudflare secrets not configured yet; skipping live deployment."
+          fi
+
+      - name: Deploy web/app to Cloudflare Workers (app.animus.wiki)
+        if: steps.cf_check.outputs.configured == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: web/app
+          command: deploy

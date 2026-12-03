@@ -1,0 +1,228 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-release-gate:
+    name: Verify SemVer Tag on main & Privacy Gate
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag_check.outputs.tag }}
+      version: ${{ steps.tag_check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify strict SemVer tag & main ancestry
+        id: tag_check
+        run: |
+          set -euo pipefail
+          if [[ ! "${GITHUB_REF}" =~ ^refs/tags/(v([0-9]+\.[0-9]+\.[0-9]+))$ ]]; then
+            echo "ERROR: Release workflow only permits strict SemVer tags refs/tags/vX.Y.Z (got ${GITHUB_REF})." >&2
+            exit 1
+          fi
+          TAG="${BASH_REMATCH[1]}"
+          VERSION="${BASH_REMATCH[2]}"
+          TAG_COMMIT="$(git rev-list -n 1 "${TAG}")"
+          git fetch origin main --depth=0 || true
+          if ! git merge-base --is-ancestor "${TAG_COMMIT}" "origin/main"; then
+            echo "ERROR: Tag ${TAG} (${TAG_COMMIT}) is NOT an ancestor of origin/main. Refusing release." >&2
+            exit 1
+          fi
+          echo "Verified ${TAG} (${TAG_COMMIT}) is on origin/main ancestry."
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run privacy & secret gate
+        run: bash scripts/privacy-scan.sh --all
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ steps.tag_check.outputs.version }}
+        run: |
+          python3 - "${VERSION}" <<'PYEOF' > release-notes.md
+          import re, sys
+          from pathlib import Path
+
+          version = sys.argv[1]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          m = pattern.search(changelog)
+          if m and m.group(1).strip():
+              print(f"## Animus v{version}\n")
+              print(m.group(1).strip())
+          else:
+              print(f"## Animus v{version}\n")
+              print("See `CHANGELOG.md` and commit history for full release details.")
+          PYEOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  build-rust:
+    name: Build Rust (${{ matrix.target }})
+    needs: [verify-release-gate]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            cross_apt: ""
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            cross_apt: gcc-aarch64-linux-gnu
+          - os: macos-14
+            target: aarch64-apple-darwin
+            cross_apt: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux aarch64 cross-linker
+        if: matrix.cross_apt != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.cross_apt }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build release binaries
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }} \
+            -p animus-daemon -p animus-hook -p animus-cli
+
+      - name: Package Rust archive
+        env:
+          TAG: ${{ needs.verify-release-gate.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p dist/stage
+          cp "target/${TARGET}/release/animus-daemon" dist/stage/
+          cp "target/${TARGET}/release/animus-hook" dist/stage/
+          cp "target/${TARGET}/release/animus" dist/stage/
+          cp LICENSE-MIT LICENSE-APACHE README.md config.example.toml dist/stage/
+          tar -C dist/stage -czf "dist/animus-${TAG}-${TARGET}.tar.gz" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-${{ matrix.target }}
+          path: dist/animus-*.tar.gz
+
+  build-desktop-macos:
+    name: Build MyGo Desktop Animus.app (darwin-arm64)
+    needs: [verify-release-gate]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.mod
+
+      - name: Cross-compile & bundle Animus.app (darwin/arm64)
+        env:
+          TAG: ${{ needs.verify-release-gate.outputs.tag }}
+          VERSION: ${{ needs.verify-release-gate.outputs.version }}
+          GOOS: darwin
+          GOARCH: arm64
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          APP_DIR="dist/Animus.app"
+          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+          (
+            cd desktop
+            go build -ldflags "-s -w -X main.version=${VERSION} -X main.channel=stable" \
+              -o "../${APP_DIR}/Contents/MacOS/animus-desktop" ./cmd/animus-desktop
+          )
+          cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleExecutable</key>
+            <string>animus-desktop</string>
+            <key>CFBundleIdentifier</key>
+            <string>wiki.veritas.animus</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>Animus</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VERSION}</string>
+            <key>CFBundleVersion</key>
+            <string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>14.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+          tar -C dist -czf "dist/Animus-${TAG}-darwin-arm64.tar.gz" Animus.app
+          (cd dist && zip -r -q "Animus-${TAG}-darwin-arm64.zip" Animus.app)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-darwin-arm64
+          path: |
+            dist/Animus-*-darwin-arm64.tar.gz
+            dist/Animus-*-darwin-arm64.zip
+
+  publish-release:
+    name: Generate SHA256SUMS & Publish GitHub Release
+    needs: [verify-release-gate, build-rust, build-desktop-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-artifacts
+        run: |
+          set -euo pipefail
+          sha256sum *.tar.gz *.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify-release-gate.outputs.tag }}
+        working-directory: release-artifacts
+        run: |
+          set -euo pipefail
+          gh release create "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Animus ${TAG}" \
+            --notes-file release-notes.md \
+            *.tar.gz *.zip SHA256SUMS

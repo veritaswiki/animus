@@ -1,0 +1,127 @@
+# ==============================================================================
+# Animus Generic Runtime Configuration Template
+#
+# Copy this file to your OUT-OF-REPO profile directory:
+#   - stable channel: ~/.animus/config.toml
+#   - dev channel:    ~/.animus-dev/config.toml
+#
+# NEVER commit personal configuration, API keys, private IPs, or local absolute
+# paths into the public git repository.
+# ==============================================================================
+
+[channel]
+# Runtime isolation channel: "stable" (default) or "dev".
+# Overridden by ANIMUS_CHANNEL env var when explicitly set.
+mode = "stable"
+
+# Optional override for out-of-repo profile directory.
+# Defaults deterministically to:
+#   - stable: ~/.animus
+#   - dev:    ~/.animus-dev
+# profile_dir = "~/.animus"
+
+[daemon]
+# Deterministic defaults:
+#   - stable: 127.0.0.1:17420, UDS ~/.animus/run/animus-daemon.sock (0600)
+#   - dev:    127.0.0.1:17421, UDS ~/.animus-dev/run/animus-daemon.sock (0600)
+bind_addr = "127.0.0.1:17420"
+log_level = "info"
+
+[acp]
+# Antigravity ACP CLI executable name on PATH.
+binary = "agy"
+# Always keep process-per-session enabled to unlock native HTTP MCP support.
+process_per_session = true
+# Warm session pool size to amortize ~200ms cold-start overhead.
+warm_pool_size = 1
+# Safety guardrail: NEVER configure custom `--agent` flags (avoids quota trap).
+forbid_custom_agent_flag = true
+
+[mcp]
+# Dual-Plane MCP architecture:
+# 1) Control Plane: local Streamable HTTP MCP endpoint with <= 2 tools (< 900 tok):
+#    - animus_render_ui
+#    - animus_control
+control_plane_enabled = true
+control_plane_max_tools = 2
+
+# 2) Data & Long-Tail Plane: `animus mcp` CLI over 0600 UDS (0 API schema tokens).
+data_plane_idle_ttl_secs = 600
+data_plane_truncate_chars = 8192
+
+[genui]
+# Always-on Generative UI enforcement mode:
+#   - "strict_genui": Tier 1/2 cards required; Stop hook enforces emission.
+#   - "compact":      Lightweight summary/action cards for rapid turns.
+#   - "plain":        Text-only fallback for headless CLI usage.
+mode = "strict_genui"
+stop_hook_enforced = true
+max_inline_height_px = 450
+# Keep raw Tier 2 HTML out-of-band; store only {ui_artifact_id, summary} in trace.
+persist_html_in_trajectory = false
+# Use native WebView.CapturePage() visual self-check on desktop when available.
+capture_visual_self_check = true
+
+[a2a]
+# Google A2A multi-harness interop & outbound relay to app.animus.wiki.
+# Keeps all daemon ports private (no public inbound port exposure).
+enabled = false
+agent_name = "animus-harness"
+agent_description = "Self-evolving Generative UI & ACP agent harness"
+# Outbound authenticated WebSocket relay endpoint (https://animus.wiki/bindings/relay-ws/v1).
+relay_url = "wss://app.animus.wiki/relay/v1/connect"
+# Resolved via Varlock placeholder proxy or out-of-repo secret store.
+relay_auth_token = "@secret:animus_relay_token"
+reconnect_backoff_ms = 2000
+
+[memory]
+# Always-on compiled instruction hard cap (bytes) & rollover fallback threshold.
+always_on_max_bytes = 3072
+rollover_fallback_tokens = 500000
+# External memory providers are discovered from $ANIMUS_PROFILE_DIR/plugins/
+# or declared below inside your private out-of-repo config.toml.
+providers = []
+
+# Example out-of-repo external memory provider entry (uncomment in ~/.animus/config.toml):
+# [[memory.providers]]
+# id = "local-graph-memory"
+# kind = "http_memory"
+# endpoint = "http://127.0.0.1:14242"
+# max_active_rules = 15
+# read_only = false
+#
+# [[memory.providers]]
+# id = "local-semantic-memory"
+# kind = "http_memory"
+# endpoint = "http://127.0.0.1:1933"
+# session_start_max_bytes = 6000
+# read_only = false
+
+[evolution]
+# Fast loop: zero-rollout trace & feedback capture.
+fast_loop_trace = true
+# Slow loop: asynchronous worktree shadow replay (opt-in).
+slow_loop_shadow_replay = false
+# Default blast-radius lane for evolution proposals: "open" | "guarded" | "closed".
+default_approval_lane = "guarded"
+# Default Kill Date horizon (days) before experimental assets are reviewed/pruned.
+default_kill_date_days = 21
+# Revert-rate slop threshold triggering automatic step-down.
+max_revert_rate = 0.15
+# Unit-level rework circuit breaker (max rounds before escalation).
+max_unit_rework_rounds = 3
+
+[security.varlock]
+# Varlock-style placeholder credential proxy + SCRUB_ENV for child processes.
+enabled = true
+placeholder_prefix = "@secret:"
+scrub_env = true
+# Strict (domain, path_prefix, methods) allowlist for secret injection.
+allowed_routes = []
+
+# Example Varlock route (configure in your private ~/.animus/config.toml):
+# [[security.varlock.allowed_routes]]
+# secret_name = "animus_relay_token"
+# domain = "app.animus.wiki"
+# path_prefix = "/relay/"
+# methods = ["GET", "POST"]

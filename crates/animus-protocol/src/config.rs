@@ -1,0 +1,432 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::channel::Channel;
+use crate::error::ProtocolError;
+use crate::genui::GenUiMode;
+use crate::harness::{ApprovalLane, MAX_UNIT_REWORK_ROUNDS};
+
+/// Hard cap on Control Plane MCP tools (Dual-Plane MCP architecture).
+pub const MAX_CONTROL_PLANE_TOOLS: usize = 2;
+
+/// Default always-on compiled prompt cap (bytes) — ~1 screen, well under Antigravity's 24 KB limit.
+pub const DEFAULT_ALWAYS_ON_MAX_BYTES: usize = 3072;
+
+/// Default fallback token threshold for forced context rollover (~500k tokens).
+pub const DEFAULT_ROLLOVER_FALLBACK_TOKENS: u64 = 500_000;
+
+/// Root out-of-repo profile configuration loaded from `~/.animus/config.toml` or `~/.animus-dev/config.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ProfileConfig {
+    pub channel: ChannelConfig,
+    pub daemon: DaemonConfig,
+    pub acp: AcpConfig,
+    pub mcp: McpPlaneConfig,
+    pub genui: GenUiConfig,
+    pub a2a: A2aRelayConfig,
+    pub memory: MemoryConfig,
+    pub evolution: EvolutionConfig,
+    pub security: SecurityConfig,
+}
+
+impl ProfileConfig {
+    /// Parses a TOML configuration document and validates all safety invariants.
+    pub fn parse_toml(raw: &str) -> Result<Self, ProtocolError> {
+        let cfg: Self = toml::from_str(raw)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Enforces protocol-level architectural and safety invariants.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if !self.acp.forbid_custom_agent_flag {
+            return Err(ProtocolError::ConfigValidation(
+                "acp.forbid_custom_agent_flag must remain true to prevent custom --agent quota traps"
+                    .to_string(),
+            ));
+        }
+        if self.mcp.control_plane_max_tools > MAX_CONTROL_PLANE_TOOLS {
+            return Err(ProtocolError::ConfigValidation(format!(
+                "mcp.control_plane_max_tools ({}) exceeds hard cap ({MAX_CONTROL_PLANE_TOOLS})",
+                self.mcp.control_plane_max_tools
+            )));
+        }
+        if self.genui.persist_html_in_trajectory {
+            return Err(ProtocolError::ConfigValidation(
+                "genui.persist_html_in_trajectory must be false; store only UiArtifactRef in trace"
+                    .to_string(),
+            ));
+        }
+        if self.genui.max_inline_height_px == 0 {
+            return Err(ProtocolError::ConfigValidation(
+                "genui.max_inline_height_px must be > 0".to_string(),
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.evolution.max_revert_rate) {
+            return Err(ProtocolError::ConfigValidation(
+                "evolution.max_revert_rate must be between 0.0 and 1.0".to_string(),
+            ));
+        }
+        if self.evolution.max_unit_rework_rounds == 0 {
+            return Err(ProtocolError::ConfigValidation(
+                "evolution.max_unit_rework_rounds must be >= 1".to_string(),
+            ));
+        }
+        if self.security.varlock.enabled && self.security.varlock.placeholder_prefix.is_empty() {
+            return Err(ProtocolError::ConfigValidation(
+                "security.varlock.placeholder_prefix cannot be empty when Varlock is enabled"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// `[channel]` configuration section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ChannelConfig {
+    pub mode: Channel,
+    pub profile_dir: Option<String>,
+}
+
+/// `[daemon]` configuration section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DaemonConfig {
+    pub bind_addr: String,
+    pub log_level: String,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            bind_addr: Channel::Stable.http_bind_addr().to_string(),
+            log_level: "info".to_string(),
+        }
+    }
+}
+
+/// `[acp]` configuration section for isolated Antigravity ACP subprocesses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AcpConfig {
+    pub binary: String,
+    pub process_per_session: bool,
+    pub warm_pool_size: usize,
+    /// Hard safety guardrail forbidding custom `--agent` CLI flags.
+    pub forbid_custom_agent_flag: bool,
+}
+
+impl Default for AcpConfig {
+    fn default() -> Self {
+        Self {
+            binary: "agy".to_string(),
+            process_per_session: true,
+            warm_pool_size: 1,
+            forbid_custom_agent_flag: true,
+        }
+    }
+}
+
+/// `[mcp]` Dual-Plane MCP configuration section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpPlaneConfig {
+    pub control_plane_enabled: bool,
+    pub control_plane_max_tools: usize,
+    pub data_plane_idle_ttl_secs: u64,
+    pub data_plane_truncate_chars: usize,
+}
+
+impl Default for McpPlaneConfig {
+    fn default() -> Self {
+        Self {
+            control_plane_enabled: true,
+            control_plane_max_tools: MAX_CONTROL_PLANE_TOOLS,
+            data_plane_idle_ttl_secs: 600,
+            data_plane_truncate_chars: 8192,
+        }
+    }
+}
+
+/// `[genui]` Generative UI enforcement & rendering parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GenUiConfig {
+    pub mode: GenUiMode,
+    pub stop_hook_enforced: bool,
+    pub max_inline_height_px: u32,
+    pub persist_html_in_trajectory: bool,
+    pub capture_visual_self_check: bool,
+}
+
+impl Default for GenUiConfig {
+    fn default() -> Self {
+        Self {
+            mode: GenUiMode::StrictGenUi,
+            stop_hook_enforced: true,
+            max_inline_height_px: 450,
+            persist_html_in_trajectory: false,
+            capture_visual_self_check: true,
+        }
+    }
+}
+
+/// `[a2a]` Google A2A multi-harness interop & outbound relay settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct A2aRelayConfig {
+    pub enabled: bool,
+    pub agent_name: String,
+    pub agent_description: String,
+    pub relay_url: String,
+    /// Varlock placeholder reference (e.g. `@secret:animus_relay_token`).
+    pub relay_auth_token: String,
+    pub reconnect_backoff_ms: u64,
+}
+
+impl Default for A2aRelayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            agent_name: "animus-harness".to_string(),
+            agent_description: "Self-evolving Generative UI & ACP agent harness".to_string(),
+            relay_url: "wss://app.animus.wiki/relay/v1/connect".to_string(),
+            relay_auth_token: "@secret:animus_relay_token".to_string(),
+            reconnect_backoff_ms: 2000,
+        }
+    }
+}
+
+/// `[memory]` configuration for compiled prompt budgets and external out-of-repo providers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryConfig {
+    pub always_on_max_bytes: usize,
+    pub rollover_fallback_tokens: u64,
+    pub providers: Vec<MemoryProviderConfig>,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            always_on_max_bytes: DEFAULT_ALWAYS_ON_MAX_BYTES,
+            rollover_fallback_tokens: DEFAULT_ROLLOVER_FALLBACK_TOKENS,
+            providers: Vec::new(),
+        }
+    }
+}
+
+/// External memory provider integration kind (loaded strictly out-of-repo).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryProviderKind {
+    HttpMemory,
+    PluginBinary,
+    SqliteLocal,
+    #[serde(untagged)]
+    Custom(String),
+}
+
+/// Descriptor for an out-of-repo external memory provider plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryProviderConfig {
+    pub id: String,
+    pub kind: MemoryProviderKind,
+    pub endpoint: String,
+    #[serde(default)]
+    pub max_active_rules: Option<usize>,
+    #[serde(default)]
+    pub session_start_max_bytes: Option<usize>,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// `[evolution]` dual-speed self-evolution & Addy/Hanako governance settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EvolutionConfig {
+    pub fast_loop_trace: bool,
+    pub slow_loop_shadow_replay: bool,
+    pub default_approval_lane: ApprovalLane,
+    pub default_kill_date_days: u32,
+    pub max_revert_rate: f64,
+    pub max_unit_rework_rounds: u8,
+}
+
+impl Default for EvolutionConfig {
+    fn default() -> Self {
+        Self {
+            fast_loop_trace: true,
+            slow_loop_shadow_replay: false,
+            default_approval_lane: ApprovalLane::Guarded,
+            default_kill_date_days: 21,
+            max_revert_rate: 0.15,
+            max_unit_rework_rounds: MAX_UNIT_REWORK_ROUNDS,
+        }
+    }
+}
+
+/// `[security]` section wrapping Varlock placeholder credential proxying.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SecurityConfig {
+    pub varlock: VarlockProxyConfig,
+}
+
+/// Varlock-style `@secret:<name>` credential boundary policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VarlockProxyConfig {
+    pub enabled: bool,
+    pub placeholder_prefix: String,
+    pub scrub_env: bool,
+    pub allowed_routes: Vec<VarlockRoute>,
+}
+
+impl Default for VarlockProxyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            placeholder_prefix: "@secret:".to_string(),
+            scrub_env: true,
+            allowed_routes: Vec::new(),
+        }
+    }
+}
+
+impl VarlockProxyConfig {
+    /// Returns `true` if `value` is a Varlock placeholder reference.
+    pub fn is_placeholder(&self, value: &str) -> bool {
+        self.extract_secret_name(value).is_some()
+    }
+
+    /// Extracts `<name>` from `<placeholder_prefix><name>` when non-empty.
+    pub fn extract_secret_name<'a>(&self, value: &'a str) -> Option<&'a str> {
+        let rest = value.strip_prefix(&self.placeholder_prefix)?;
+        if rest.is_empty() || rest.chars().any(char::is_whitespace) {
+            None
+        } else {
+            Some(rest)
+        }
+    }
+
+    /// Checks whether a secret placeholder may be substituted at `(domain, path, method)`.
+    pub fn is_route_allowed(
+        &self,
+        secret_name: &str,
+        domain: &str,
+        path: &str,
+        method: &str,
+    ) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let domain_lc = domain.to_ascii_lowercase();
+        let method_uc = method.to_ascii_uppercase();
+        self.allowed_routes.iter().any(|route| {
+            route.secret_name == secret_name
+                && route.domain.eq_ignore_ascii_case(&domain_lc)
+                && path.starts_with(&route.path_prefix)
+                && route
+                    .methods
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(&method_uc))
+        })
+    }
+}
+
+/// Single `(domain, path_prefix, methods)` allowlist entry for Varlock secret substitution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VarlockRoute {
+    pub secret_name: String,
+    pub domain: String,
+    pub path_prefix: String,
+    pub methods: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_repo_config_example_toml() {
+        let raw = include_str!("../../../config.example.toml");
+        let cfg =
+            ProfileConfig::parse_toml(raw).expect("config.example.toml must parse & validate");
+        assert_eq!(cfg.channel.mode, Channel::Stable);
+        assert_eq!(cfg.daemon.bind_addr, "127.0.0.1:17420");
+        assert!(cfg.acp.process_per_session);
+        assert!(cfg.acp.forbid_custom_agent_flag);
+        assert_eq!(cfg.mcp.control_plane_max_tools, 2);
+        assert_eq!(cfg.genui.mode, GenUiMode::StrictGenUi);
+        assert!(!cfg.genui.persist_html_in_trajectory);
+        assert!(cfg.memory.providers.is_empty());
+        assert_eq!(cfg.evolution.default_approval_lane, ApprovalLane::Guarded);
+        assert!(cfg.security.varlock.enabled);
+        assert!(cfg
+            .security
+            .varlock
+            .is_placeholder(&cfg.a2a.relay_auth_token));
+    }
+
+    #[test]
+    fn validation_rejects_safety_violations() {
+        let mut cfg = ProfileConfig::default();
+        cfg.acp.forbid_custom_agent_flag = false;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = ProfileConfig::default();
+        cfg.mcp.control_plane_max_tools = 3;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = ProfileConfig::default();
+        cfg.genui.persist_html_in_trajectory = true;
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn varlock_route_matching_enforces_domain_path_method() {
+        let proxy = VarlockProxyConfig {
+            enabled: true,
+            placeholder_prefix: "@secret:".to_string(),
+            scrub_env: true,
+            allowed_routes: vec![VarlockRoute {
+                secret_name: "animus_relay_token".to_string(),
+                domain: "app.animus.wiki".to_string(),
+                path_prefix: "/relay/".to_string(),
+                methods: vec!["GET".to_string(), "POST".to_string()],
+            }],
+        };
+
+        assert_eq!(
+            proxy.extract_secret_name("@secret:animus_relay_token"),
+            Some("animus_relay_token")
+        );
+        assert_eq!(proxy.extract_secret_name("plain-value"), None);
+        assert!(proxy.is_route_allowed(
+            "animus_relay_token",
+            "app.animus.wiki",
+            "/relay/ws",
+            "get"
+        ));
+        assert!(!proxy.is_route_allowed(
+            "animus_relay_token",
+            "app.animus.wiki",
+            "/relay/ws",
+            "DELETE"
+        ));
+        assert!(!proxy.is_route_allowed(
+            "animus_relay_token",
+            "evil.example.com",
+            "/relay/ws",
+            "GET"
+        ));
+        assert!(!proxy.is_route_allowed("animus_relay_token", "app.animus.wiki", "/admin", "GET"));
+    }
+}

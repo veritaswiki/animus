@@ -1,0 +1,8 @@
+# ==============================================================================
+# Example Cloudflare Workers configuration for app.animus.wiki
+# Copy or inject account/route values via CI secrets or out-of-repo overrides.
+# NEVER commit live account_id, zone_id, or secret tokens into this repository.
+# ==============================================================================
+name = "animus-relay-hub"
+main = "src/worker.mjs"
+compatibility_date = "2026-01-01"

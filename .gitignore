@@ -1,0 +1,68 @@
+# ==============================================================================
+# Animus Gate 1: Anti-Leakage & Build Artifact Ignore Rules
+# Public repo must remain 100% generic with zero personal runtime state.
+# ==============================================================================
+
+# Secrets, environment files, and credentials
+.env
+.env.*
+!.env.example
+.dev.vars
+.secrets/
+*.secret
+secrets.toml
+secrets.json
+*.key
+*.pem
+*.p12
+*.pfx
+*.crt
+auth.json
+credentials.json
+
+# Personal profiles, local overrides, and out-of-repo runtime directories
+*.local
+*.local.*
+profiles/personal/
+.animus
+.animus/
+.animus-*
+.animus*
+
+# Agent trajectories, journals, and debug traces
+transcript*.jsonl
+journal.jsonl
+*.trace.jsonl
+*.trace.json
+
+# Rust build outputs (keep Cargo.lock for deterministic workspace builds)
+/target/
+**/target/
+**/*.rs.bk
+
+# Go / MyGo desktop build outputs
+/desktop/build/
+/desktop/dist/
+*.app/
+*.dmg
+*.pkg
+
+# Web / Node / Cloudflare build outputs
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.wrangler/
+**/.wrangler/
+.astro/
+.vite/
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+!.vscode/extensions.json

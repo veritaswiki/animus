@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
+# Guard against accidental local placeholder commit author emails.
+AUTHOR_EMAIL="$(git config user.email || true)"
+if [[ -z "${AUTHOR_EMAIL}" ]]; then
+  echo "[pre-commit] ERROR: git user.email is not configured. Configure a repository-local GitHub noreply email." >&2
+  exit 1
+fi
+if [[ "${AUTHOR_EMAIL}" == *@local ]] || [[ "${AUTHOR_EMAIL}" == *.local ]]; then
+  echo "[pre-commit] ERROR: refusing commit with local placeholder git user.email (${AUTHOR_EMAIL})." >&2
+  echo "[pre-commit] Configure a repository-local GitHub noreply address via: git config --local user.email '<id>+<user>@users.noreply.github.com'" >&2
+  exit 1
+fi
+
+# Gate 2: Run repository privacy & secret scanner on staged contents.
+"${REPO_ROOT}/scripts/privacy-scan.sh" --staged
+
+# Optional defense-in-depth with gitleaks when installed.
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --no-banner --redact
+fi
