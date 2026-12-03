@@ -132,14 +132,8 @@ pub fn validate_writeback_gate(candidate: &MemoryWriteCandidate) -> Result<(), S
             "blocked by LearningEdge gate: missing required 3-field LearningEdge".to_string(),
         );
     };
-    if edge.failure_pattern.trim().is_empty()
-        || edge.root_cause.trim().is_empty()
-        || edge.splitter_rule_update.trim().is_empty()
-    {
-        return Err(
-            "blocked by LearningEdge gate: all 3 fields (failure_pattern, root_cause, splitter_rule_update) must be non-empty"
-                .to_string(),
-        );
+    if let Err(err) = edge.validate() {
+        return Err(format!("blocked by LearningEdge gate: {err}"));
     }
 
     if candidate.lesson.trim().is_empty() || candidate.evidence.trim().is_empty() {
@@ -243,7 +237,18 @@ impl GatedMemoryRouter {
                 .collect());
         }
 
-        let record = format_experience_record(candidate);
+        let Some(edge) = candidate.learning_edge.as_ref() else {
+            return Ok(self
+                .providers
+                .iter()
+                .map(|p| MemoryWriteOutcome::Blocked {
+                    provider_id: p.id().to_string(),
+                    reason: "blocked by LearningEdge gate: missing required 3-field LearningEdge"
+                        .to_string(),
+                })
+                .collect());
+        };
+        let record = format_experience_record(candidate, edge);
         let mut outcomes = Vec::with_capacity(self.providers.len());
         for provider in &self.providers {
             if provider.is_read_only() {
@@ -262,11 +267,7 @@ impl GatedMemoryRouter {
     }
 }
 
-fn format_experience_record(c: &MemoryWriteCandidate) -> MemoryRecord {
-    let edge = c
-        .learning_edge
-        .as_ref()
-        .expect("validated learning_edge must be present");
+fn format_experience_record(c: &MemoryWriteCandidate, edge: &LearningEdge) -> MemoryRecord {
     let content = format!(
         "CUE: {}\nLESSON: {}\nEVIDENCE: {}\nCONFIDENCE: {:.2}\nCAS_HASH: {}\nLEARNING_EDGE:\n  failure_pattern: {}\n  root_cause: {}\n  splitter_rule_update: {}",
         c.cue.trim(),

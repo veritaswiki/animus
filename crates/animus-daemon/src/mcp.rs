@@ -10,12 +10,13 @@
 
 use std::sync::Arc;
 
+use animus_protocol::a2a::error_codes::{INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND};
 use animus_protocol::config::MAX_CONTROL_PLANE_TOOLS;
 use animus_protocol::genui::{
     CardSchema, RenderUiPayload, Tier2Widget, UiArtifactKind, UiArtifactRef,
 };
 use animus_protocol::{
-    ApprovalLane, DaemonStreamEvent, JsonRpcId, JsonRpcRequest, JsonRpcResponse,
+    ApprovalLane, DaemonStreamEvent, JsonRpcId, JsonRpcRequest, JsonRpcResponse, ANIMUS_VERSION,
 };
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -35,19 +36,19 @@ pub const MCP_SESSION_HEADER: &str = "Mcp-Session-Id";
 /// Hard upper bound on Control Plane MCP tool schema token footprint (`< 900 tokens`).
 pub const MAX_CONTROL_PLANE_SCHEMA_TOKENS: usize = 900;
 
-/// Tool descriptor returned by MCP `tools/list`.
+/// Tool descriptor returned by Control Plane MCP `tools/list` (camelCase MCP wire contract).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct McpToolDescriptor {
+pub struct ControlPlaneToolDescriptor {
     pub name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
 }
 
 /// Returns the single-source Control Plane tool list (hard capped at `<= 2` tools, `< 900 tokens`).
-pub fn control_plane_tools() -> Vec<McpToolDescriptor> {
+pub fn control_plane_tools() -> Vec<ControlPlaneToolDescriptor> {
     let tools = vec![
-        McpToolDescriptor {
+        ControlPlaneToolDescriptor {
             name: "animus_render_ui".to_string(),
             description: "Render turn UI. Prefer card_schema (Tier 1). Use html_widget (Tier 2: offline self-contained, no http/https links, no 100vh/h-screen, inline <=450px) only for rich charts/diagrams. Returns UiArtifactRef only.".to_string(),
             input_schema: serde_json::json!({
@@ -94,7 +95,7 @@ pub fn control_plane_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         },
-        McpToolDescriptor {
+        ControlPlaneToolDescriptor {
             name: "animus_control".to_string(),
             description: "Control harness session lifecycle: context_rollover (write handoff and start clean ACP session), spawn_child_session, or request_approval (Guarded HITL).".to_string(),
             input_schema: serde_json::json!({
@@ -124,7 +125,7 @@ pub fn control_plane_tools() -> Vec<McpToolDescriptor> {
 }
 
 /// Conservative token estimate (`ceil(chars / 3.5)`) for verifying `< 900 tokens` budget.
-pub fn estimate_schema_tokens(tools: &[McpToolDescriptor]) -> usize {
+pub fn estimate_schema_tokens(tools: &[ControlPlaneToolDescriptor]) -> usize {
     let serialized = serde_json::to_string(tools).unwrap_or_default();
     ((serialized.len() as f64) / 3.5).ceil() as usize
 }
@@ -182,7 +183,7 @@ pub async fn handle_mcp_post(
                     },
                     "serverInfo": {
                         "name": "animus-control-plane",
-                        "version": env!("CARGO_PKG_VERSION")
+                        "version": ANIMUS_VERSION
                     }
                 }),
             );
@@ -213,7 +214,7 @@ pub async fn handle_mcp_post(
                 "animus_render_ui" => execute_render_ui(&state, arguments).await,
                 "animus_control" => execute_control(&state, arguments).await,
                 other => Err((
-                    -32602,
+                    INVALID_PARAMS,
                     format!(
                         "unknown Control Plane tool '{other}'; only animus_render_ui and animus_control are permitted"
                     ),
@@ -245,7 +246,7 @@ pub async fn handle_mcp_post(
             StatusCode::OK,
             Json(JsonRpcResponse::err(
                 id,
-                -32601,
+                METHOD_NOT_FOUND,
                 format!("MCP method not found: {other}"),
             )),
         )
@@ -276,8 +277,12 @@ async fn execute_render_ui(
         .and_then(|m| m.remove("session_id"))
         .and_then(|v| v.as_str().map(ToString::to_string));
 
-    let payload: RenderUiPayload = serde_json::from_value(args)
-        .map_err(|err| (-32602, format!("invalid animus_render_ui payload: {err}")))?;
+    let payload: RenderUiPayload = serde_json::from_value(args).map_err(|err| {
+        (
+            INVALID_PARAMS,
+            format!("invalid animus_render_ui payload: {err}"),
+        )
+    })?;
 
     let (resolved_session, turn) = match state.mark_ui_emitted(session_id.as_deref()).await {
         Some((sid, turn)) => (sid, turn),
@@ -292,11 +297,12 @@ async fn execute_render_ui(
     let artifact_ref: UiArtifactRef = match payload {
         RenderUiPayload::CardSchema { card } => {
             let summary = summarize_card(&card);
-            let card_val = serde_json::to_value(&card).map_err(|e| (-32603, e.to_string()))?;
+            let card_val =
+                serde_json::to_value(&card).map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
             let artifact_ref = state
                 .artifacts
                 .put_json(UiArtifactKind::CardSchema, &card_val, &summary)
-                .map_err(|e| (-32603, e.to_string()))?;
+                .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
 
             state.emit_event(DaemonStreamEvent::GenUiCard {
                 session_id: resolved_session,
@@ -307,39 +313,37 @@ async fn execute_render_ui(
             artifact_ref
         }
         RenderUiPayload::HtmlWidget { widget } => {
+            // Canonical validation enforces `ui://`, height bounds, `MAX_TIER2_HTML_BYTES`,
+            // and offline Tier 2 HTML hygiene in a single place (`animus_protocol::genui`).
             widget
                 .validate(state.config.genui.max_inline_height_px)
-                .map_err(|err| (-32602, format!("Tier 2 widget validation failed: {err}")))?;
+                .map_err(|err| {
+                    (
+                        INVALID_PARAMS,
+                        format!("Tier 2 widget validation failed: {err}"),
+                    )
+                })?;
 
             let artifact_ref = match &widget {
                 Tier2Widget::HtmlWidget { html, summary, .. } => {
-                    if html.len() > animus_hook::MAX_TIER2_HTML_BYTES {
-                        return Err((
-                            -32602,
-                            format!(
-                                "Tier 2 HTML exceeds {} byte cap",
-                                animus_hook::MAX_TIER2_HTML_BYTES
-                            ),
-                        ));
-                    }
                     // Persist raw HTML strictly out-of-band; NEVER return raw HTML to the model!
                     state
                         .artifacts
                         .put_html(html, summary)
-                        .map_err(|e| (-32603, e.to_string()))?
+                        .map_err(|e| (INTERNAL_ERROR, e.to_string()))?
                 }
                 Tier2Widget::UiTemplate {
                     title,
                     template_uri,
                     ..
                 } => {
-                    let widget_val =
-                        serde_json::to_value(&widget).map_err(|e| (-32603, e.to_string()))?;
+                    let widget_val = serde_json::to_value(&widget)
+                        .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
                     let summary = format!("{title} ({template_uri})");
                     state
                         .artifacts
                         .put_json(UiArtifactKind::UiTemplate, &widget_val, &summary)
-                        .map_err(|e| (-32603, e.to_string()))?
+                        .map_err(|e| (INTERNAL_ERROR, e.to_string()))?
                 }
             };
 
@@ -354,7 +358,7 @@ async fn execute_render_ui(
     };
 
     // Return ONLY UiArtifactRef { ui_artifact_id, summary, kind, content_sha256 } to the model.
-    serde_json::to_value(&artifact_ref).map_err(|e| (-32603, e.to_string()))
+    serde_json::to_value(&artifact_ref).map_err(|e| (INTERNAL_ERROR, e.to_string()))
 }
 
 async fn execute_control(
@@ -364,7 +368,10 @@ async fn execute_control(
     let action = args
         .get("action")
         .and_then(serde_json::Value::as_str)
-        .ok_or((-32602, "animus_control requires 'action'".to_string()))?;
+        .ok_or((
+            INVALID_PARAMS,
+            "animus_control requires 'action'".to_string(),
+        ))?;
 
     match action {
         "context_rollover" => {
@@ -453,7 +460,7 @@ async fn execute_control(
             let record = state
                 .create_approval(task_id, lane, approval_action, summary, diff, 600)
                 .await
-                .map_err(|e| (-32603, e.to_string()))?;
+                .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
 
             Ok(serde_json::json!({
                 "status": "pending_approval",
@@ -464,7 +471,7 @@ async fn execute_control(
             }))
         }
         other => Err((
-            -32602,
+            INVALID_PARAMS,
             format!("unsupported animus_control action '{other}'"),
         )),
     }

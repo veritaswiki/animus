@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use animus_protocol::ContextMeter;
+use animus_protocol::{ContextMeter, DEFAULT_LOW_CACHE_HIT_THRESHOLD};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AcpError;
@@ -67,19 +67,32 @@ impl TranscriptSummary {
         } else {
             self.total_cache_read_tokens
         };
-        let rollover_recommended = input_tokens >= rollover_fallback_tokens
-            || (context_window_tokens > 0
-                && (input_tokens as f64 / context_window_tokens as f64) >= 0.85);
+        let mut consecutive_low_cache_turns: u32 = 0;
+        for entry in &self.entries {
+            if entry.input_tokens > 0 {
+                let ratio = entry.cache_read_tokens.min(entry.input_tokens) as f64
+                    / entry.input_tokens as f64;
+                if ratio < DEFAULT_LOW_CACHE_HIT_THRESHOLD {
+                    consecutive_low_cache_turns = consecutive_low_cache_turns.saturating_add(1);
+                } else {
+                    consecutive_low_cache_turns = 0;
+                }
+            }
+        }
 
-        ContextMeter {
+        let mut meter = ContextMeter {
             session_id: session_id.into(),
             turn: self.planner_turns,
             input_tokens,
             output_tokens: self.total_output_tokens,
             cache_read_tokens,
             context_window_tokens,
-            rollover_recommended,
-        }
+            rollover_recommended: false,
+        };
+        meter.rollover_recommended = meter
+            .evaluate_rollover(rollover_fallback_tokens, consecutive_low_cache_turns)
+            .is_some();
+        meter
     }
 }
 

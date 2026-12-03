@@ -8,21 +8,21 @@
 //! - Applies `0700` permissions on private profile directories and `0600` on sensitive files.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use animus_protocol::{
-    Channel, ChannelSpec, ProfileConfig, ProtocolError, ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR,
+    expand_tilde, normalize_lexical_path, Channel, ChannelSpec, ProfileConfig, ProtocolError,
+    ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
-
-/// Strict POSIX permission mode for private profile directories (`rwx------`).
-pub const DIR_MODE_PRIVATE: u32 = 0o700;
-
-/// Strict POSIX permission mode for sensitive profile files and sockets (`rw-------`).
-pub const FILE_MODE_PRIVATE: u32 = 0o600;
+use crate::fs_util::{canonical_or_lexical, sanitize_identifier};
+pub use crate::fs_util::{
+    read_permissions_mode, set_permissions_mode, write_private_bytes, write_private_file,
+    DIR_MODE_PRIVATE, FILE_MODE_PRIVATE,
+};
 
 /// Options controlling profile path resolution without reading global process state unexpectedly.
 #[derive(Debug, Clone, Default)]
@@ -113,7 +113,7 @@ pub fn resolve_channel_spec_with_env(
 
     let raw_candidate = profile_dir_override
         .or(env_profile_dir)
-        .map(|p| expand_tilde(p, home_dir))
+        .map(|p| expand_tilde(&p.to_string_lossy(), home_dir))
         .unwrap_or_else(|| home_dir.join(channel.profile_dir_name()));
 
     let candidate = normalize_lexical_path(&raw_candidate);
@@ -327,16 +327,7 @@ pub fn backup_config(spec: &ChannelSpec, label: &str) -> Result<PathBuf, CoreErr
     }
     fs::create_dir_all(&spec.backups_dir)?;
     set_permissions_mode(&spec.backups_dir, DIR_MODE_PRIVATE)?;
-    let safe_label: String = label
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let safe_label = sanitize_identifier(label, "backup");
     let ts = Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
     let backup_path = spec
         .backups_dir
@@ -344,6 +335,20 @@ pub fn backup_config(spec: &ChannelSpec, label: &str) -> Result<PathBuf, CoreErr
     let contents = fs::read_to_string(&spec.config_file)?;
     write_private_file(&backup_path, &contents)?;
     Ok(backup_path)
+}
+
+/// Lists sorted valid `config-*.toml` backup filenames under `spec.backups_dir`.
+pub fn list_config_backups(spec: &ChannelSpec) -> Vec<String> {
+    let Ok(rd) = fs::read_dir(&spec.backups_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("config-") && n.ends_with(".toml"))
+        .collect();
+    names.sort();
+    names
 }
 
 /// Atomically restores `<profile_dir>/config.toml` from the newest valid backup in `backups_dir`.
@@ -422,84 +427,6 @@ pub fn channel_env_snapshot() -> (Option<String>, Option<String>) {
     )
 }
 
-/// Writes `content` atomically to `path` with strict `0600` permissions.
-pub fn write_private_file(path: &Path, content: &str) -> Result<(), CoreError> {
-    write_private_bytes(path, content.as_bytes())
-}
-
-/// Writes `bytes` atomically to `path` with strict `0600` permissions.
-pub fn write_private_bytes(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
-    let parent = path.parent().ok_or_else(|| {
-        CoreError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("path '{}' has no parent directory", path.display()),
-        ))
-    })?;
-    fs::create_dir_all(parent)?;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("animus-file");
-    let tmp_name = format!(
-        ".{file_name}.tmp.{}.{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    );
-    let tmp_path = parent.join(tmp_name);
-
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(FILE_MODE_PRIVATE)
-            .open(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        fs::write(&tmp_path, bytes)?;
-    }
-
-    set_permissions_mode(&tmp_path, FILE_MODE_PRIVATE)?;
-    fs::rename(&tmp_path, path)?;
-    Ok(())
-}
-
-/// Sets POSIX permission bits on Unix targets (no-op on non-Unix).
-pub fn set_permissions_mode(path: &Path, mode: u32) -> Result<(), CoreError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
-    }
-    Ok(())
-}
-
-/// Reads POSIX permission bits (`mode & 0o777`) on Unix targets.
-pub fn read_permissions_mode(path: &Path) -> Result<Option<u32>, CoreError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = fs::metadata(path)?;
-        Ok(Some(meta.permissions().mode() & 0o777))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(None)
-    }
-}
-
 fn audit_single_path(path: PathBuf, expected_mode: u32) -> PermissionAuditEntry {
     if !path.exists() {
         return PermissionAuditEntry {
@@ -541,35 +468,6 @@ fn render_profile_toml(cfg: &ProfileConfig) -> Result<String, CoreError> {
         "# Animus out-of-repo profile configuration (channel: {})\n# Managed outside git repositories with 0600 permissions.\n\n{body}",
         cfg.channel.mode
     ))
-}
-
-fn expand_tilde(path: &Path, home_dir: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if raw == "~" {
-        return home_dir.to_path_buf();
-    }
-    if let Some(rest) = raw.strip_prefix("~/") {
-        return home_dir.join(rest);
-    }
-    path.to_path_buf()
-}
-
-fn canonical_or_lexical(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| normalize_lexical_path(path))
-}
-
-fn normalize_lexical_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

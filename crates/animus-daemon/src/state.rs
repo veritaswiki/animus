@@ -1,20 +1,25 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use animus_acp::AcpWarmPool;
+use animus_core::fs_util::{ensure_private_dir, write_private_bytes};
+use animus_core::profile::list_config_backups;
+use animus_protocol::security::{sha256_hex, truncate_utf8_bytes};
 use animus_protocol::{
     ApprovalChallenge, ApprovalLane, Channel, ChannelSpec, ContextMeter, DaemonStreamEvent,
-    GenUiMode, ProfileConfig, StreamResponse, Task, TaskPushNotificationConfig, UiArtifactKind,
-    UiArtifactRef,
+    GenUiMode, HubApprovalAttestation, ProfileConfig, StreamResponse, Task,
+    TaskPushNotificationConfig, UiArtifactKind, UiArtifactRef,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, RwLock};
 
-use crate::crypto::{random_b64url, set_dir_mode_0700, sha256_hex, DeviceIdentity};
+use crate::crypto::{
+    decode_verifying_key_b64url, random_b64url, verify_hub_approval_attestation, DeviceIdentity,
+};
 use crate::error::DaemonError;
 
 /// Message record kept in daemon session history (NEVER contains raw Tier 2 HTML).
@@ -40,6 +45,8 @@ pub struct SessionState {
     pub turn: u32,
     pub ui_emitted: bool,
     pub meter: ContextMeter,
+    #[serde(default)]
+    pub consecutive_low_cache_turns: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rolled_over_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,8 +80,7 @@ pub struct ArtifactStore {
 impl ArtifactStore {
     pub fn new(profile_dir: &Path) -> Result<Self, DaemonError> {
         let root_dir = profile_dir.join("artifacts");
-        fs::create_dir_all(&root_dir)?;
-        set_dir_mode_0700(&root_dir)?;
+        ensure_private_dir(&root_dir)?;
         Ok(Self { root_dir })
     }
 
@@ -82,12 +88,12 @@ impl ArtifactStore {
         &self.root_dir
     }
 
-    /// Persists a raw Tier 2 HTML widget to disk and returns a trajectory-safe [`UiArtifactRef`].
+    /// Persists a raw Tier 2 HTML widget atomically (`0600`) and returns a trajectory-safe [`UiArtifactRef`].
     pub fn put_html(&self, html: &str, summary: &str) -> Result<UiArtifactRef, DaemonError> {
         let id = format!("ui-{}", uuid::Uuid::new_v4().simple());
         let hash = sha256_hex(html.as_bytes());
         let filename = format!("{id}.html");
-        fs::write(self.root_dir.join(&filename), html.as_bytes())?;
+        write_private_bytes(&self.root_dir.join(&filename), html.as_bytes())?;
 
         let meta = StoredArtifactMeta {
             ui_artifact_id: id.clone(),
@@ -98,9 +104,9 @@ impl ArtifactStore {
             filename,
             created_at: Utc::now(),
         };
-        fs::write(
-            self.root_dir.join(format!("{id}.meta.json")),
-            serde_json::to_vec_pretty(&meta)?,
+        write_private_bytes(
+            &self.root_dir.join(format!("{id}.meta.json")),
+            &serde_json::to_vec_pretty(&meta)?,
         )?;
 
         Ok(UiArtifactRef {
@@ -111,7 +117,7 @@ impl ArtifactStore {
         })
     }
 
-    /// Persists a structured JSON UI payload (`CardSchema` or `UiTemplate`) and returns [`UiArtifactRef`].
+    /// Persists a structured JSON UI payload (`CardSchema` or `UiTemplate`) atomically (`0600`).
     pub fn put_json(
         &self,
         kind: UiArtifactKind,
@@ -122,7 +128,7 @@ impl ArtifactStore {
         let bytes = serde_json::to_vec_pretty(payload)?;
         let hash = sha256_hex(&bytes);
         let filename = format!("{id}.json");
-        fs::write(self.root_dir.join(&filename), &bytes)?;
+        write_private_bytes(&self.root_dir.join(&filename), &bytes)?;
 
         let meta = StoredArtifactMeta {
             ui_artifact_id: id.clone(),
@@ -133,9 +139,9 @@ impl ArtifactStore {
             filename,
             created_at: Utc::now(),
         };
-        fs::write(
-            self.root_dir.join(format!("{id}.meta.json")),
-            serde_json::to_vec_pretty(&meta)?,
+        write_private_bytes(
+            &self.root_dir.join(format!("{id}.meta.json")),
+            &serde_json::to_vec_pretty(&meta)?,
         )?;
 
         Ok(UiArtifactRef {
@@ -258,10 +264,9 @@ impl DaemonState {
         acp_pool: Option<Arc<AcpWarmPool>>,
     ) -> Result<Arc<Self>, DaemonError> {
         config.validate()?;
-        fs::create_dir_all(&spec.profile_dir)?;
-        fs::create_dir_all(&spec.run_dir)?;
-        fs::create_dir_all(&spec.backups_dir)?;
-        set_dir_mode_0700(&spec.run_dir)?;
+        ensure_private_dir(&spec.profile_dir)?;
+        ensure_private_dir(&spec.run_dir)?;
+        ensure_private_dir(&spec.backups_dir)?;
 
         let identity = DeviceIdentity::load_or_generate(&spec.profile_dir, spec.channel)?;
         let artifacts = ArtifactStore::new(&spec.profile_dir)?;
@@ -336,6 +341,7 @@ impl DaemonState {
             turn: 0,
             ui_emitted: false,
             meter,
+            consecutive_low_cache_turns: 0,
             rolled_over_from,
             handoff_summary,
             messages: Vec::new(),
@@ -404,7 +410,7 @@ impl DaemonState {
         let diff_sha256 = sha256_hex(diff_content.as_bytes());
         let nonce = random_b64url(32)?;
         let preview = if diff_content.len() > 2048 {
-            Some(format!("{}...", &diff_content[..2048]))
+            Some(format!("{}...", truncate_utf8_bytes(diff_content, 2048)))
         } else {
             Some(diff_content.to_string())
         };
@@ -442,11 +448,14 @@ pub struct ApprovalDecisionInput<'a> {
     pub nonce: Option<&'a str>,
     pub approver: Option<String>,
     pub reason: Option<String>,
-    pub attestation: Option<&'a crate::crypto::HubApprovalAttestation>,
+    pub attestation: Option<&'a HubApprovalAttestation>,
+    /// When `true` (remote relay/A2A mode), an Ed25519-verified [`HubApprovalAttestation`] is mandatory.
+    pub require_attestation: bool,
 }
 
 impl DaemonState {
-    /// Validates and records an approval decision, enforcing `diffSha256`, expiry, and nonce anti-replay.
+    /// Validates and records an approval decision, enforcing `diffSha256`, expiry, fail-closed
+    /// Hub Ed25519 attestation verification, and verify-before-consume nonce anti-replay.
     pub async fn decide_approval(
         &self,
         approval_id: &str,
@@ -459,6 +468,7 @@ impl DaemonState {
             approver,
             reason,
             attestation,
+            require_attestation,
         } = input;
         let normalized_decision = match decision.trim().to_ascii_lowercase().as_str() {
             "approve" | "approved" => "approve",
@@ -509,17 +519,27 @@ impl DaemonState {
             }
         }
 
-        // Anti-replay nonce check.
+        // Read-only anti-replay check BEFORE cryptographic verification so a forged request
+        // can NEVER burn a valid one-time nonce.
+        if self
+            .consumed_nonces
+            .read()
+            .await
+            .contains(&record.challenge.nonce)
         {
-            let mut nonces = self.consumed_nonces.write().await;
-            if !nonces.insert(record.challenge.nonce.clone()) {
-                return Err(DaemonError::Conflict(format!(
-                    "approval nonce already consumed for '{approval_id}'"
-                )));
-            }
+            return Err(DaemonError::Conflict(format!(
+                "approval nonce already consumed for '{approval_id}'"
+            )));
         }
 
-        // If a Hub cryptographic attestation is attached, verify fields, alg, expiry, and signature.
+        if require_attestation && attestation.is_none() {
+            return Err(DaemonError::SecurityViolation(
+                "remote approval decision requires a signed Hub approval attestation".to_string(),
+            ));
+        }
+
+        // If a Hub cryptographic attestation is attached, verify fields, alg, expiry, and Ed25519
+        // signature fail-closed BEFORE mutating consumed_nonces or approval status.
         if let Some(att) = attestation {
             let att_decision_norm = match att.payload.decision.trim().to_ascii_lowercase().as_str()
             {
@@ -541,14 +561,34 @@ impl DaemonState {
                     "Hub approval attestation fields or alg do not match challenge".to_string(),
                 ));
             }
-            let pinned_hub_key = self.relay_status.read().await.hub_pub_key_b64.clone();
-            if let Some(pub_b64) = pinned_hub_key {
-                let vk = crate::crypto::decode_verifying_key_b64url(&pub_b64)?;
-                if !att.verify(&vk)? {
-                    return Err(DaemonError::SecurityViolation(
-                        "Hub approval attestation signature verification failed".to_string(),
-                    ));
-                }
+            let pinned_hub_key = self
+                .relay_status
+                .read()
+                .await
+                .hub_pub_key_b64
+                .clone()
+                .filter(|k| !k.trim().is_empty())
+                .ok_or_else(|| {
+                    DaemonError::SecurityViolation(
+                        "cannot verify Hub approval attestation: no pinned hub public key configured (fail-closed)"
+                            .to_string(),
+                    )
+                })?;
+            let vk = decode_verifying_key_b64url(&pinned_hub_key)?;
+            if !verify_hub_approval_attestation(att, &vk)? {
+                return Err(DaemonError::SecurityViolation(
+                    "Hub approval attestation signature verification failed".to_string(),
+                ));
+            }
+        }
+
+        // All integrity and cryptographic checks passed — consume the one-time nonce atomically.
+        {
+            let mut nonces = self.consumed_nonces.write().await;
+            if !nonces.insert(record.challenge.nonce.clone()) {
+                return Err(DaemonError::Conflict(format!(
+                    "approval nonce already consumed for '{approval_id}'"
+                )));
             }
         }
 
@@ -563,38 +603,8 @@ impl DaemonState {
         Ok(record.clone())
     }
 
-    /// Checks whether the active channel has at least one rollback backup present under `backups_dir`.
+    /// Lists valid `config-*.toml` rollback backups under `spec.backups_dir`.
     pub fn rollback_backups(&self) -> Vec<String> {
-        let Ok(rd) = fs::read_dir(&self.spec.backups_dir) else {
-            return Vec::new();
-        };
-        let mut names: Vec<String> = rd
-            .flatten()
-            .filter_map(|e| e.file_name().into_string().ok())
-            .collect();
-        names.sort();
-        names
-    }
-
-    /// Returns a compact summary map of daemon runtime metadata for AgentCard / ops endpoints.
-    pub async fn runtime_metadata(&self) -> BTreeMap<String, serde_json::Value> {
-        let mut map = BTreeMap::new();
-        map.insert(
-            "channel".to_string(),
-            serde_json::json!(self.spec.channel.as_str()),
-        );
-        map.insert(
-            "daemonVersion".to_string(),
-            serde_json::json!(env!("CARGO_PKG_VERSION")),
-        );
-        map.insert(
-            "activeSessions".to_string(),
-            serde_json::json!(self.sessions.read().await.len()),
-        );
-        map.insert(
-            "activeTasks".to_string(),
-            serde_json::json!(self.a2a_tasks.read().await.len()),
-        );
-        map
+        list_config_backups(&self.spec)
     }
 }

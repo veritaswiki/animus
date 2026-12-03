@@ -8,82 +8,12 @@
 
 use std::sync::Arc;
 
-use animus_protocol::Channel;
+pub use animus_protocol::daemon_api::{OpsActionRequest, OpsActionResponse, OpsStatusResponse};
+use animus_protocol::{Channel, ANIMUS_VERSION};
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
 
 use crate::error::DaemonError;
 use crate::state::{DaemonState, OpsAuditEntry};
-
-/// Operational status snapshot returned by `GET /api/v1/ops/status` and A2A `ops.status`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsStatusResponse {
-    pub channel: Channel,
-    pub daemon_version: String,
-    pub harness_id: String,
-    pub bind_addr: String,
-    pub uds_socket_path: String,
-    pub systemd_service: String,
-    pub launchd_plist: String,
-    pub daemon_binary_name: String,
-    pub acp_pool_ready: usize,
-    pub active_sessions: usize,
-    pub active_tasks: usize,
-    pub pending_approvals: usize,
-    pub relay_connected: bool,
-    pub relay_epoch: u64,
-    pub rollback_backups: Vec<String>,
-    pub uptime_secs: i64,
-}
-
-/// Request body for `POST /api/v1/ops/action` and A2A `ops-control/v1` skill invocations.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsActionRequest {
-    /// `"ops.status"` | `"ops.restart"` | `"ops.deploy"` | `"ops.rollback"`
-    pub op: String,
-    /// Optional explicit target channel; MUST match the running daemon's channel.
-    #[serde(default, alias = "channel")]
-    pub target_channel: Option<Channel>,
-    /// Release tag for `ops.deploy` (on `stable`, MUST be strict SemVer `vX.Y.Z`).
-    #[serde(default)]
-    pub release_tag: Option<String>,
-    /// Git branch (allowed on `dev` only; strictly forbidden on `stable`).
-    #[serde(default)]
-    pub branch: Option<String>,
-    /// Release artifact SHA-256 checksum (`SHA256SUMS` entry, required on `stable`).
-    #[serde(default)]
-    pub sha256_sums: Option<String>,
-    /// Cryptographic release signature / provenance attestation (required on `stable`).
-    #[serde(default)]
-    pub release_signature: Option<String>,
-    /// Whether the target build originates from a signed GitHub Release.
-    #[serde(default)]
-    pub signed_release: bool,
-    /// Whether the source tree was dirty (always rejected on `stable`).
-    #[serde(default)]
-    pub dirty_worktree: bool,
-    /// Optional approved Guarded approval ID authorizing high-risk ops.
-    #[serde(default)]
-    pub approval_id: Option<String>,
-    /// Optional rollback target backup identifier.
-    #[serde(default)]
-    pub rollback_target: Option<String>,
-}
-
-/// Response body returned by `POST /api/v1/ops/action`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsActionResponse {
-    pub accepted: bool,
-    pub op: String,
-    pub channel: Channel,
-    pub service_unit: String,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<OpsStatusResponse>,
-}
 
 /// Builds the current [`OpsStatusResponse`] for `state`.
 pub async fn build_ops_status(state: &Arc<DaemonState>) -> OpsStatusResponse {
@@ -105,7 +35,7 @@ pub async fn build_ops_status(state: &Arc<DaemonState>) -> OpsStatusResponse {
 
     OpsStatusResponse {
         channel: state.spec.channel,
-        daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+        daemon_version: ANIMUS_VERSION.to_string(),
         harness_id: state.harness_id.clone(),
         bind_addr: state.spec.http_bind_addr.clone(),
         uds_socket_path: state.spec.uds_socket_path.display().to_string(),

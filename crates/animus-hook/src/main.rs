@@ -2,9 +2,8 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use animus_hook::{
-    dispatch_hook, generate_antigravity_hooks_json, HookEvent, DEFAULT_UDS_TIMEOUT_MS,
-};
+use animus_hook::{dispatch_hook, DEFAULT_UDS_TIMEOUT_MS};
+use animus_protocol::hook::{generate_antigravity_hooks_json, HookEvent};
 use animus_protocol::{Channel, ChannelSpec, ENV_ANIMUS_PROFILE_DIR};
 use anyhow::{anyhow, Result};
 use clap::Parser;

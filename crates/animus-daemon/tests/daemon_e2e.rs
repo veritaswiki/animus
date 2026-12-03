@@ -1,23 +1,25 @@
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use animus_acp::{AcpProcessConfig, AcpWarmPool, MockTransportFactory};
-use animus_daemon::crypto::{
-    sha256_hex, verify_agent_card_signature, verify_relay_challenge_signature,
-};
+use animus_daemon::crypto::{verify_agent_card_signature, verify_relay_challenge_signature};
 use animus_daemon::{
     compute_reconnect_backoff_ms, control_plane_tools, estimate_schema_tokens, start_dual_server,
     validate_relay_url, A2aClient, DaemonState, DeviceIdentity, HubApprovalAttestation,
     HubApprovalAttestationPayload, RelayConnector, RelayConnectorConfig,
     MAX_CONTROL_PLANE_SCHEMA_TOKENS,
 };
-use animus_hook::{dispatch_hook, HookEvent};
 use animus_protocol::a2a::{
     extensions, methods, Message, Part, RelayCaller, RelayEnvelope, RelayFrame, Role,
     SendMessageConfiguration, SendMessageRequest, SendMessageResponse, StreamResponse, TaskState,
     A2A_HEADER_VERSION, A2A_MEDIA_TYPE, A2A_WIRE_VERSION,
 };
+use animus_protocol::hook::HookEvent;
+use animus_protocol::security::sha256_hex;
 use animus_protocol::{
     CardBlock, CardSchema, Channel, ChannelSpec, DaemonStreamEvent, GenUiMode, ProfileConfig,
     Severity, Tier2Widget, UiArtifactRef,
@@ -29,6 +31,41 @@ use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
+
+/// Sends a synchronous HTTP/1.1 `POST /api/v1/hooks/{event}` over the daemon's `0600` UDS
+/// (mirroring `animus-hook` without coupling `animus-daemon` to the CLI thin client crate).
+fn post_hook_uds(
+    event: HookEvent,
+    socket_path: &Path,
+    timeout: Duration,
+    stdin_json: &str,
+) -> serde_json::Value {
+    let mut stream = UnixStream::connect(socket_path).expect("connect to daemon 0600 UDS");
+    stream.set_read_timeout(Some(timeout)).unwrap();
+    stream.set_write_timeout(Some(timeout)).unwrap();
+    let body = stdin_json.as_bytes();
+    let req = format!(
+        "POST /api/v1/hooks/{} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        event.as_kebab(),
+        body.len()
+    );
+    stream.write_all(req.as_bytes()).unwrap();
+    stream.write_all(body).unwrap();
+    stream.flush().unwrap();
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("valid HTTP response over UDS");
+    let headers = std::str::from_utf8(&raw[..header_end]).unwrap();
+    assert!(
+        headers.starts_with("HTTP/1.1 200"),
+        "unexpected UDS status: {headers}"
+    );
+    serde_json::from_slice(&raw[header_end + 4..]).expect("valid hook JSON response")
+}
 
 async fn boot_test_daemon(
     channel: Channel,
@@ -380,10 +417,10 @@ async fn end_to_end_hooks_over_live_0600_uds_and_genui_stop_gate() {
     let uds_path = srv.uds_path.clone();
     let http = reqwest::Client::new();
 
-    // 1. SessionStart via live animus-hook UDS thin client
+    // 1. SessionStart via live 0600 UDS hook endpoint
     let uds_p = uds_path.clone();
     let start_out = tokio::task::spawn_blocking(move || {
-        dispatch_hook(
+        post_hook_uds(
             HookEvent::SessionStart,
             &uds_p,
             Duration::from_secs(2),
@@ -402,7 +439,7 @@ async fn end_to_end_hooks_over_live_0600_uds_and_genui_stop_gate() {
     // 2. PreInvocation injects single-line `[animus-meter]`
     let uds_p = uds_path.clone();
     let pre_inv = tokio::task::spawn_blocking(move || {
-        dispatch_hook(
+        post_hook_uds(
             HookEvent::PreInvocation,
             &uds_p,
             Duration::from_secs(2),
@@ -416,10 +453,27 @@ async fn end_to_end_hooks_over_live_0600_uds_and_genui_stop_gate() {
         .unwrap();
     assert!(meter_line.starts_with("[animus-meter] turn=2 "));
 
+    // 2b. PostToolUse over live UDS redacts vault.toml (canonical animus-protocol::hook)
+    let uds_p = uds_path.clone();
+    let post_vault = tokio::task::spawn_blocking(move || {
+        post_hook_uds(
+            HookEvent::PostToolUse,
+            &uds_p,
+            Duration::from_secs(2),
+            r#"{"conversationId":"conv-e2e","toolCall":{"id":"tc-v","name":"read_file","args":{"Path":"/tmp/profile/secrets/vault.toml"}}}"#,
+        )
+    })
+    .await
+    .unwrap();
+    assert!(post_vault["overwriteResult"]
+        .as_str()
+        .unwrap_or("")
+        .contains("redacted"));
+
     // 3. Stop hook in StrictGenUi with NO_TOOL_CALL & !ui_emitted & !continuationActive => CONTINUE!
     let uds_p = uds_path.clone();
     let stop_block = tokio::task::spawn_blocking(move || {
-        dispatch_hook(
+        post_hook_uds(
             HookEvent::Stop,
             &uds_p,
             Duration::from_secs(2),
@@ -437,7 +491,7 @@ async fn end_to_end_hooks_over_live_0600_uds_and_genui_stop_gate() {
     // 4. Stop hook with continuationActive == true => IMMEDIATELY ALLOW (never infinite loop!)
     let uds_p = uds_path.clone();
     let stop_cont = tokio::task::spawn_blocking(move || {
-        dispatch_hook(
+        post_hook_uds(
             HookEvent::Stop,
             &uds_p,
             Duration::from_secs(2),
@@ -473,7 +527,7 @@ async fn end_to_end_hooks_over_live_0600_uds_and_genui_stop_gate() {
 
     let uds_p = uds_path.clone();
     let stop_after_ui = tokio::task::spawn_blocking(move || {
-        dispatch_hook(
+        post_hook_uds(
             HookEvent::Stop,
             &uds_p,
             Duration::from_secs(2),
@@ -495,7 +549,7 @@ async fn end_to_end_hooks_over_live_0600_uds_and_genui_stop_gate() {
 
     let uds_p = uds_path.clone();
     let stop_plain = tokio::task::spawn_blocking(move || {
-        dispatch_hook(
+        post_hook_uds(
             HookEvent::Stop,
             &uds_p,
             Duration::from_secs(2),
@@ -1320,4 +1374,167 @@ async fn live_sse_events_stream_delivers_session_and_genui_events() {
 
     drop(sse_resp);
     srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn p0_regression_multibyte_utf8_diff_verify_before_consume_nonce_and_fail_closed_hub_key() {
+    let (_dir, state, srv, base_url) = boot_test_daemon(Channel::Dev, false).await;
+    let http = reqwest::Client::new();
+
+    // 1. Multibyte CJK + emoji diff straddling byte 2048 MUST NOT panic!
+    let multibyte_diff = format!("{}中文边界🚀end", "x".repeat(2047));
+    let created: serde_json::Value = http
+        .post(format!("{base_url}/api/v1/approvals"))
+        .json(&serde_json::json!({
+            "taskId": "task-utf8",
+            "lane": "guarded",
+            "action": "evolution.apply_diff",
+            "summary": "Multibyte diff preview test",
+            "diff": multibyte_diff
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let approval_id = created["challenge"]["approvalId"].as_str().unwrap();
+    let diff_sha = created["challenge"]["diffSha256"].as_str().unwrap();
+    let nonce = created["challenge"]["nonce"].as_str().unwrap();
+    let preview = created["challenge"]["diffPreview"].as_str().unwrap();
+    assert!(preview.ends_with("..."));
+    assert_eq!(diff_sha, sha256_hex(multibyte_diff.as_bytes()));
+
+    let issued = Utc::now().format("%Y-%m-%dT%H:%M:%S.000Z").to_string();
+    let expires = (Utc::now() + chrono::Duration::seconds(300))
+        .format("%Y-%m-%dT%H:%M:%S.000Z")
+        .to_string();
+    let payload = HubApprovalAttestationPayload {
+        approval_id: approval_id.to_string(),
+        task_id: "task-utf8".to_string(),
+        diff_sha256: diff_sha.to_string(),
+        decision: "approve".to_string(),
+        approver_sub: "owner@animus.wiki".to_string(),
+        nonce: nonce.to_string(),
+        issued_at: issued,
+        expires_at: expires,
+    };
+
+    let real_hub = DeviceIdentity::ephemeral(Channel::Dev).unwrap();
+    let attacker_hub = DeviceIdentity::ephemeral(Channel::Dev).unwrap();
+
+    // 2. Fail-closed when hub_pub_key_b64 is None: attestation MUST be rejected (403)
+    //    AND must NOT consume the nonce!
+    let mut forged = HubApprovalAttestation {
+        payload: payload.clone(),
+        key_id: attacker_hub.key_id().to_string(),
+        alg: "EdDSA".to_string(),
+        signature: String::new(),
+    };
+    forged.signature = attacker_hub.sign_b64url(&forged.canonical_signing_bytes());
+
+    let no_key_resp = http
+        .post(format!("{base_url}/api/v1/approvals/{approval_id}/decide"))
+        .json(&serde_json::json!({
+            "decision": "approve",
+            "diffSha256": diff_sha,
+            "nonce": nonce,
+            "attestation": forged
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        no_key_resp.status(),
+        403,
+        "attested decision must fail-closed when hub_pub_key_b64 is None"
+    );
+
+    // 3. Pin real Hub key; forged signature MUST be rejected (403) AND MUST NOT burn the nonce!
+    state.relay_status.write().await.hub_pub_key_b64 = Some(real_hub.public_key_b64url());
+    let bad_sig_resp = http
+        .post(format!("{base_url}/api/v1/approvals/{approval_id}/decide"))
+        .json(&serde_json::json!({
+            "decision": "approve",
+            "diffSha256": diff_sha,
+            "nonce": nonce,
+            "attestation": forged
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        bad_sig_resp.status(),
+        403,
+        "forged attestation signature must be rejected"
+    );
+
+    // 4. Legitimate operator presenting valid Hub signature afterwards MUST SUCCEED (200 OK),
+    //    proving the forged attempt did NOT consume the valid nonce!
+    let mut valid_att = HubApprovalAttestation {
+        payload,
+        key_id: real_hub.key_id().to_string(),
+        alg: "EdDSA".to_string(),
+        signature: String::new(),
+    };
+    valid_att.signature = real_hub.sign_b64url(&valid_att.canonical_signing_bytes());
+
+    let ok_resp = http
+        .post(format!("{base_url}/api/v1/approvals/{approval_id}/decide"))
+        .json(&serde_json::json!({
+            "decision": "approve",
+            "diffSha256": diff_sha,
+            "nonce": nonce,
+            "attestation": valid_att
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        ok_resp.status(),
+        200,
+        "legitimate approval must succeed after prior forged attempt"
+    );
+
+    // 5. Verify ArtifactStore files are persisted with strict 0600 permissions.
+    let art_ref = state
+        .artifacts
+        .put_html("<p>secure</p>", "perm check")
+        .unwrap();
+    let html_mode = std::fs::metadata(
+        state
+            .artifacts
+            .root_dir()
+            .join(format!("{}.html", art_ref.ui_artifact_id)),
+    )
+    .unwrap()
+    .permissions()
+    .mode()
+        & 0o777;
+    assert_eq!(html_mode, 0o600);
+
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn p0_regression_a2a_client_enforces_explicit_timeout_against_stalled_peer() {
+    // Bind a TCP listener that accepts connections and intentionally never replies.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stall_task = tokio::spawn(async move {
+        if let Ok((_sock, _)) = listener.accept().await {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    });
+
+    let client = A2aClient::with_timeout(Duration::from_millis(150)).unwrap();
+    let started = std::time::Instant::now();
+    let res = client.fetch_agent_card(&format!("http://{addr}")).await;
+    assert!(res.is_err(), "stalled peer must time out rather than hang");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "A2aClient timeout took too long: {:?}",
+        started.elapsed()
+    );
+    stall_task.abort();
 }

@@ -23,7 +23,7 @@ use tokio::time::timeout;
 
 use crate::context::{spill_and_truncate_output, truncate_middle};
 use crate::error::CoreError;
-use crate::profile::{set_permissions_mode, DIR_MODE_PRIVATE, FILE_MODE_PRIVATE};
+use crate::fs_util::{set_permissions_mode, DIR_MODE_PRIVATE, FILE_MODE_PRIVATE};
 use crate::secret_proxy::apply_scrubbed_tokio_env;
 
 /// Compact summary of a registered Data-Plane MCP server (zero full tool schemas).
@@ -35,9 +35,9 @@ pub struct McpServerSummary {
     pub tool_count: usize,
 }
 
-/// On-demand tool descriptor returned only when a caller requests `tools <server>`.
+/// On-demand Data-Plane tool descriptor returned only when a caller requests `tools <server>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct McpToolDescriptor {
+pub struct DataPlaneToolDescriptor {
     pub name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
@@ -54,7 +54,7 @@ pub struct McpRawCallOutput {
 #[async_trait]
 pub trait McpToolBackend: Send + Sync {
     fn summary(&self) -> McpServerSummary;
-    async fn list_tools(&self) -> Result<Vec<McpToolDescriptor>, CoreError>;
+    async fn list_tools(&self) -> Result<Vec<DataPlaneToolDescriptor>, CoreError>;
     async fn call_tool(
         &self,
         tool: &str,
@@ -121,12 +121,12 @@ impl McpToolBackend for ScriptMcpBackend {
         }
     }
 
-    async fn list_tools(&self) -> Result<Vec<McpToolDescriptor>, CoreError> {
+    async fn list_tools(&self) -> Result<Vec<DataPlaneToolDescriptor>, CoreError> {
         Ok(self
             .config
             .tools
             .iter()
-            .map(|t| McpToolDescriptor {
+            .map(|t| DataPlaneToolDescriptor {
                 name: t.name.clone(),
                 description: t.description.clone(),
                 input_schema: if t.input_schema.is_null() {
@@ -244,7 +244,7 @@ pub enum McpGatewayResponse {
     },
     Tools {
         server: String,
-        tools: Vec<McpToolDescriptor>,
+        tools: Vec<DataPlaneToolDescriptor>,
     },
     ToolResult {
         server: String,
@@ -631,8 +631,8 @@ mod tests {
             }
         }
 
-        async fn list_tools(&self) -> Result<Vec<McpToolDescriptor>, CoreError> {
-            Ok(vec![McpToolDescriptor {
+        async fn list_tools(&self) -> Result<Vec<DataPlaneToolDescriptor>, CoreError> {
+            Ok(vec![DataPlaneToolDescriptor {
                 name: "dump_logs".to_string(),
                 description: "Returns a large diagnostic log".to_string(),
                 input_schema: serde_json::json!({

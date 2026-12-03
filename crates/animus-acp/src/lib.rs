@@ -15,14 +15,14 @@ pub mod transcript;
 pub mod transport;
 
 pub use client::{AcpClient, AcpPromptOutcome, AcpWarmPool, PermissionHandler};
-pub use config::{
-    assert_no_agent_flag, build_acp_launch_spec, scrub_environment, AcpLaunchSpec, AcpProcessConfig,
-};
+pub use config::{assert_no_agent_flag, scrub_environment, AcpLaunchSpec, AcpProcessConfig};
 pub use error::AcpError;
 pub use headless::{
     CommandExecutor, CommandOutput, HeadlessEvalRequest, HeadlessEvalResult, HeadlessEvalRunner,
-    HeadlessUsage, MockCommandExecutor, RecordedInvocation, TokioCommandExecutor,
+    HeadlessUsage, TokioCommandExecutor,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use headless::{MockCommandExecutor, RecordedInvocation};
 pub use protocol::{
     AcpAgentCapabilities, AcpAgentInfo, AcpClientInfo, AcpContentBlock, AcpEmbeddedResource,
     AcpEnvPair, AcpHttpHeader, AcpInitializeParams, AcpInitializeResult, AcpMcpCapabilities,
@@ -31,10 +31,9 @@ pub use protocol::{
     AntigravitySystemPromptCapability, SessionNewRequest, DEFAULT_SYSTEM_PROMPT_APPEND,
 };
 pub use transcript::{TranscriptEntry, TranscriptReader, TranscriptSummary, TranscriptToolCall};
-pub use transport::{
-    AcpTransport, AcpTransportFactory, MockAcpTransport, MockResponder, MockTransportFactory,
-    StdioAcpTransport, StdioTransportFactory,
-};
+pub use transport::{AcpTransport, AcpTransportFactory, StdioAcpTransport, StdioTransportFactory};
+#[cfg(any(test, feature = "test-support"))]
+pub use transport::{MockAcpTransport, MockResponder, MockTransportFactory};
 
 #[cfg(test)]
 mod tests {
@@ -50,7 +49,10 @@ mod tests {
     #[test]
     fn launch_spec_isolates_dirs_and_never_includes_agent_flag() {
         let spec = Channel::Dev.spec(Path::new("/tmp/animus-acp-test"));
-        let launch = build_acp_launch_spec(&spec, &AcpConfig::default()).unwrap();
+        let launch = AcpProcessConfig::from_channel_spec(&spec, &AcpConfig::default())
+            .unwrap()
+            .to_launch_spec()
+            .unwrap();
 
         assert_eq!(launch.binary, "agy");
         assert!(launch.args.contains(&"--process-per-session".to_string()));
@@ -91,6 +93,8 @@ mod tests {
             ("PATH".to_string(), "/usr/bin:/bin".to_string()),
             ("HOME".to_string(), "/tmp/test-home".to_string()),
             ("OPENAI_API_KEY".to_string(), "redacted-dummy".to_string()),
+            ("GEMINI_API_KEY".to_string(), "dummy-gemini".to_string()),
+            ("GOOGLE_AUTH_SESSION".to_string(), "dummy-auth".to_string()),
             ("AWS_SECRET_ACCESS_KEY".to_string(), "dummy-aws".to_string()),
             ("GITHUB_TOKEN".to_string(), "dummy-gh".to_string()),
             (
@@ -100,7 +104,14 @@ mod tests {
             ("LANG".to_string(), "en_US.UTF-8".to_string()),
             ("LC_ALL".to_string(), "C.UTF-8".to_string()),
         ];
-        let overrides = BTreeMap::from([("ANIMUS_CHANNEL".to_string(), "dev".to_string())]);
+        let overrides = BTreeMap::from([
+            ("ANIMUS_CHANNEL".to_string(), "dev".to_string()),
+            (
+                "GEMINI_OAUTH_TOKEN".to_string(),
+                "must-not-bypass-override".to_string(),
+            ),
+            ("CF_ACCESS_CLIENT_ID".to_string(), "must-block".to_string()),
+        ]);
         let scrubbed = scrub_environment(source, &[], &overrides);
 
         assert_eq!(
@@ -113,8 +124,12 @@ mod tests {
         );
         assert_eq!(scrubbed.get("LC_ALL").map(String::as_str), Some("C.UTF-8"));
         assert!(!scrubbed.contains_key("OPENAI_API_KEY"));
+        assert!(!scrubbed.contains_key("GEMINI_API_KEY"));
+        assert!(!scrubbed.contains_key("GEMINI_OAUTH_TOKEN"));
+        assert!(!scrubbed.contains_key("GOOGLE_AUTH_SESSION"));
         assert!(!scrubbed.contains_key("AWS_SECRET_ACCESS_KEY"));
         assert!(!scrubbed.contains_key("GITHUB_TOKEN"));
+        assert!(!scrubbed.contains_key("CF_ACCESS_CLIENT_ID"));
         assert!(!scrubbed.contains_key("CF_ACCESS_CLIENT_SECRET"));
     }
 

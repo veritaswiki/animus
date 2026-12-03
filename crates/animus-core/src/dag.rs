@@ -5,8 +5,6 @@
 //! - 3-field [`LearningEdge`] extraction & next Splitter Brief injection
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use animus_protocol::{
@@ -17,6 +15,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
+use crate::fs_util::{append_jsonl_private, read_jsonl_file};
 
 /// Blast-radius risk attributes evaluated before executing a DAG unit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,10 +99,7 @@ impl BlastRadiusPolicy {
 
         if self.step_down_active {
             let previous = lane;
-            lane = match lane {
-                ApprovalLane::Open => ApprovalLane::Guarded,
-                ApprovalLane::Guarded | ApprovalLane::Closed => ApprovalLane::Closed,
-            };
+            lane = lane.step_down();
             if lane != previous {
                 reasons.push(format!(
                     "revert-rate step-down active ({previous:?} -> {lane:?})"
@@ -590,41 +586,14 @@ impl LearningEdgeStore {
 
     /// Appends a [`LearningEdge`] after verifying all 3 required fields are non-empty.
     pub fn append(&self, edge: &LearningEdge) -> Result<(), CoreError> {
-        if edge.failure_pattern.trim().is_empty()
-            || edge.root_cause.trim().is_empty()
-            || edge.splitter_rule_update.trim().is_empty()
-        {
-            return Err(CoreError::ValidationFailed(vec![
-                "LearningEdge requires all 3 non-empty fields (failure_pattern, root_cause, splitter_rule_update)".to_string(),
-            ]));
-        }
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let line = serde_json::to_string(edge)?;
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
-        writeln!(file, "{line}")?;
-        file.sync_all()?;
-        Ok(())
+        edge.validate()
+            .map_err(|err| CoreError::ValidationFailed(vec![err.to_string()]))?;
+        append_jsonl_private(&self.path, edge)
     }
 
     /// Reads all stored [`LearningEdge`] items.
     pub fn read_all(&self) -> Result<Vec<LearningEdge>, CoreError> {
-        if !self.path.exists() {
-            return Ok(Vec::new());
-        }
-        let raw = fs::read_to_string(&self.path)?;
-        let mut out = Vec::new();
-        for line in raw.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            out.push(serde_json::from_str(line)?);
-        }
-        Ok(out)
+        read_jsonl_file(&self.path)
     }
 
     /// Builds a Splitter Brief from the latest `max_edges` stored learning edges.

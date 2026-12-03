@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use animus_core::fs_util::{ensure_private_dir, set_file_mode_0600};
 use axum::routing::{get, patch, post};
 use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -24,7 +25,6 @@ use crate::api::{
     get_session, handle_hook, list_approvals, list_sessions, post_artifact_action, post_ops_action,
     prompt_session, rollover_session, set_session_genui_mode, stream_events,
 };
-use crate::crypto::{set_dir_mode_0700, set_file_mode_0600};
 use crate::error::DaemonError;
 use crate::mcp::{handle_mcp_delete, handle_mcp_post};
 use crate::state::DaemonState;
@@ -115,8 +115,7 @@ pub async fn start_dual_server(
     // 2. Bind channel-isolated 0600 Unix Domain Socket
     let uds_path = state.spec.uds_socket_path.clone();
     if let Some(parent) = uds_path.parent() {
-        fs::create_dir_all(parent)?;
-        set_dir_mode_0700(parent)?;
+        ensure_private_dir(parent)?;
     }
     if uds_path.exists() {
         let _ = fs::remove_file(&uds_path);

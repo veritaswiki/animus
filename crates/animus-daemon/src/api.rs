@@ -5,11 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use animus_acp::{AcpContentBlock, AcpSessionUpdate, SessionNewRequest, TranscriptReader};
-use animus_hook::{
-    evaluate_post_tool_use, evaluate_pre_tool_use, evaluate_stop_gate, is_render_ui_tool,
+use animus_protocol::daemon_api::{
+    ApprovalDecideRequest, HealthResponse, OpsActionRequest, OpsActionResponse, OpsStatusResponse,
+    RolloverRequest, RolloverResponse, WidgetActionRequest, WidgetActionResponse,
+};
+use animus_protocol::hook::{
+    evaluate_post_tool_use, evaluate_pre_tool_use, evaluate_stop, is_render_ui_tool, HookDecision,
     HookEvent, HookPayload,
 };
-use animus_protocol::{ApprovalLane, Channel, DaemonStreamEvent, GenUiMode, UiArtifactKind};
+use animus_protocol::{
+    ApprovalLane, DaemonStreamEvent, GenUiMode, UiArtifactKind, DEFAULT_LOW_CACHE_HIT_THRESHOLD,
+};
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -17,36 +23,35 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
 use futures_util::stream::Stream;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
-use crate::crypto::HubApprovalAttestation;
 use crate::error::DaemonError;
-use crate::ops::{build_ops_status, execute_ops_action, OpsActionRequest};
+use crate::ops::{build_ops_status, execute_ops_action};
 use crate::state::{DaemonState, SessionMessage};
 
 /// Strict Content-Security-Policy applied when serving Tier 2 HTML artifacts over `/api/v1/artifacts/{id}`.
 pub const TIER2_ARTIFACT_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-ancestors 'none';";
 
 /// `GET /api/v1/health`
-pub async fn get_health(State(state): State<Arc<DaemonState>>) -> Json<serde_json::Value> {
+pub async fn get_health(State(state): State<Arc<DaemonState>>) -> Json<HealthResponse> {
     let ops = build_ops_status(&state).await;
-    Json(serde_json::json!({
-        "status": "ok",
-        "channel": ops.channel,
-        "version": ops.daemon_version,
-        "harnessId": ops.harness_id,
-        "bindAddr": ops.bind_addr,
-        "udsSocketPath": ops.uds_socket_path,
-        "acpPoolReady": ops.acp_pool_ready,
-        "activeSessions": ops.active_sessions,
-        "activeTasks": ops.active_tasks,
-        "pendingApprovals": ops.pending_approvals,
-        "relayConnected": ops.relay_connected,
-        "relayEpoch": ops.relay_epoch,
-        "uptimeSecs": ops.uptime_secs
-    }))
+    Json(HealthResponse {
+        status: "ok".to_string(),
+        channel: ops.channel,
+        version: ops.daemon_version,
+        harness_id: ops.harness_id,
+        bind_addr: ops.bind_addr,
+        uds_socket_path: ops.uds_socket_path,
+        acp_pool_ready: ops.acp_pool_ready,
+        active_sessions: ops.active_sessions,
+        active_tasks: ops.active_tasks,
+        pending_approvals: ops.pending_approvals,
+        relay_connected: ops.relay_connected,
+        relay_epoch: ops.relay_epoch,
+        uptime_secs: ops.uptime_secs,
+    })
 }
 
 /// Request payload for `POST /api/v1/sessions`.
@@ -191,8 +196,21 @@ pub async fn prompt_session(
                         if size > 0 {
                             sess.meter.context_window_tokens = size;
                         }
-                        sess.meter.rollover_recommended =
-                            input_tokens >= state.config.memory.rollover_fallback_tokens;
+                        if sess.meter.input_tokens > 0
+                            && sess.meter.cache_hit_ratio() < DEFAULT_LOW_CACHE_HIT_THRESHOLD
+                        {
+                            sess.consecutive_low_cache_turns =
+                                sess.consecutive_low_cache_turns.saturating_add(1);
+                        } else {
+                            sess.consecutive_low_cache_turns = 0;
+                        }
+                        sess.meter.rollover_recommended = sess
+                            .meter
+                            .evaluate_rollover(
+                                state.config.memory.rollover_fallback_tokens,
+                                sess.consecutive_low_cache_turns,
+                            )
+                            .is_some();
                         state.emit_event(DaemonStreamEvent::ContextMeterUpdated {
                             meter: sess.meter.clone(),
                         });
@@ -265,20 +283,12 @@ pub async fn set_session_genui_mode(
     })))
 }
 
-/// Request payload for `POST /api/v1/sessions/{id}/rollover`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionRolloverRequest {
-    #[serde(default, alias = "handoff_summary")]
-    pub handoff_summary: Option<String>,
-}
-
 /// `POST /api/v1/sessions/{id}/rollover`
 pub async fn rollover_session(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
-    body: Option<Json<SessionRolloverRequest>>,
-) -> Result<Json<serde_json::Value>, DaemonError> {
+    body: Option<Json<RolloverRequest>>,
+) -> Result<Json<RolloverResponse>, DaemonError> {
     let old = state
         .sessions
         .read()
@@ -306,12 +316,12 @@ pub async fn rollover_session(
         handoff_summary: summary.clone(),
     });
 
-    Ok(Json(serde_json::json!({
-        "oldSessionId": old.session_id,
-        "newSessionId": new_sess.session_id,
-        "handoffSummary": summary,
-        "session": new_sess
-    })))
+    Ok(Json(RolloverResponse {
+        old_session_id: old.session_id,
+        new_session_id: new_sess.session_id.clone(),
+        handoff_summary: summary,
+        session: Some(serde_json::to_value(new_sess)?),
+    }))
 }
 
 /// `GET /api/v1/events` — real-time Server-Sent Events stream of [`DaemonStreamEvent`].
@@ -367,22 +377,12 @@ pub async fn get_artifact(
     Ok((StatusCode::OK, headers, bytes).into_response())
 }
 
-/// Optional request payload for `POST /api/v1/artifacts/{id}/action` (Tier 2 widget bidirectional action).
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ArtifactActionRequest {
-    #[serde(default, alias = "action_id")]
-    pub action_id: Option<String>,
-    #[serde(default)]
-    pub payload: Option<serde_json::Value>,
-}
-
 /// `POST /api/v1/artifacts/{id}/action` — accepts host-validated interactive widget actions.
 pub async fn post_artifact_action(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
-    body: Option<Json<ArtifactActionRequest>>,
-) -> Result<Json<serde_json::Value>, DaemonError> {
+    body: Option<Json<WidgetActionRequest>>,
+) -> Result<Json<WidgetActionResponse>, DaemonError> {
     let (_meta, _bytes) = state.artifacts.get(&id)?;
     let req = body.map(|Json(v)| v).unwrap_or_default();
     tracing::debug!(
@@ -390,10 +390,10 @@ pub async fn post_artifact_action(
         action_id = ?req.action_id,
         "accepted Tier 2 widget action"
     );
-    Ok(Json(serde_json::json!({
-        "accepted": true,
-        "artifactId": id
-    })))
+    Ok(Json(WidgetActionResponse {
+        accepted: true,
+        artifact_id: id,
+    }))
 }
 
 /// Request payload for `POST /api/v1/approvals`.
@@ -408,23 +408,6 @@ pub struct CreateApprovalRequest {
     pub diff: String,
     #[serde(default)]
     pub ttl_secs: Option<i64>,
-}
-
-/// Request payload for `POST /api/v1/approvals/{id}/decide`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DecideApprovalRequest {
-    pub decision: String,
-    #[serde(alias = "diff_sha256")]
-    pub diff_sha256: String,
-    #[serde(default)]
-    pub nonce: Option<String>,
-    #[serde(default)]
-    pub approver: Option<String>,
-    #[serde(default)]
-    pub reason: Option<String>,
-    #[serde(default)]
-    pub attestation: Option<HubApprovalAttestation>,
 }
 
 /// `GET /api/v1/approvals`
@@ -455,7 +438,7 @@ pub async fn create_approval(
 pub async fn decide_approval(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
-    Json(req): Json<DecideApprovalRequest>,
+    Json(req): Json<ApprovalDecideRequest>,
 ) -> Result<Json<serde_json::Value>, DaemonError> {
     let rec = state
         .decide_approval(
@@ -467,6 +450,7 @@ pub async fn decide_approval(
                 approver: req.approver,
                 reason: req.reason,
                 attestation: req.attestation.as_ref(),
+                require_attestation: false,
             },
         )
         .await?;
@@ -509,7 +493,9 @@ pub async fn handle_hook(
             let _ = state.ensure_session(&conv_id).await;
             let meter = {
                 let mut sessions = state.sessions.write().await;
-                let sess = sessions.get_mut(&conv_id).expect("session ensured");
+                let sess = sessions.get_mut(&conv_id).ok_or_else(|| {
+                    DaemonError::Internal(format!("session '{conv_id}' missing after ensure"))
+                })?;
 
                 if let Some(transcript_path) = &payload.transcript_path {
                     if let Ok(summary) = TranscriptReader::read_file(transcript_path) {
@@ -546,7 +532,7 @@ pub async fn handle_hook(
                 "terminationBehavior": ""
             })
         }
-        HookEvent::PreToolUse => evaluate_pre_tool_use(&payload),
+        HookEvent::PreToolUse => evaluate_pre_tool_use(&payload).to_json_value(),
         HookEvent::PostToolUse => {
             // Strictly obey `hooks.md` empirical boundary: stdin has NO raw tool output.
             if let Some(tc) = &payload.tool_call {
@@ -555,7 +541,7 @@ pub async fn handle_hook(
                     let _ = state.mark_ui_emitted(Some(&conv_id)).await;
                 }
             }
-            evaluate_post_tool_use(&payload)
+            evaluate_post_tool_use(&payload).to_json_value()
         }
         HookEvent::PostInvocation => {
             if let Some(transcript_path) = &payload.transcript_path {
@@ -580,7 +566,7 @@ pub async fn handle_hook(
         }
         HookEvent::Stop => {
             let sess = state.ensure_session(&conv_id).await;
-            let decision = evaluate_stop_gate(
+            let decision = evaluate_stop(
                 sess.genui_mode,
                 state.config.genui.stop_hook_enforced,
                 sess.ui_emitted,
@@ -588,12 +574,12 @@ pub async fn handle_hook(
             );
 
             // Reset `ui_emitted` once the turn is allowed to conclude cleanly.
-            if decision["decision"] != "continue" {
+            if decision.decision != Some(HookDecision::Continue) {
                 if let Some(s) = state.sessions.write().await.get_mut(&conv_id) {
                     s.ui_emitted = false;
                 }
             }
-            decision
+            decision.to_json_value()
         }
     };
 
@@ -601,9 +587,7 @@ pub async fn handle_hook(
 }
 
 /// `GET /api/v1/ops/status`
-pub async fn get_ops_status(
-    State(state): State<Arc<DaemonState>>,
-) -> Json<crate::ops::OpsStatusResponse> {
+pub async fn get_ops_status(State(state): State<Arc<DaemonState>>) -> Json<OpsStatusResponse> {
     Json(build_ops_status(&state).await)
 }
 
@@ -611,13 +595,7 @@ pub async fn get_ops_status(
 pub async fn post_ops_action(
     State(state): State<Arc<DaemonState>>,
     Json(req): Json<OpsActionRequest>,
-) -> Result<Json<crate::ops::OpsActionResponse>, DaemonError> {
+) -> Result<Json<OpsActionResponse>, DaemonError> {
     let resp = execute_ops_action(&state, req).await?;
     Ok(Json(resp))
-}
-
-/// Simple serializable wrapper for health/ops channel responses.
-#[derive(Debug, Clone, Serialize)]
-pub struct ChannelInfo {
-    pub channel: Channel,
 }

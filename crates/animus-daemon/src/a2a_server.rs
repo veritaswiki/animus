@@ -19,9 +19,13 @@ use animus_protocol::a2a::{
     Part, PartContent, Role, SecurityRequirement, SecurityScheme, SendMessageRequest,
     SendMessageResponse, StreamResponse, StringList, Task, TaskArtifactUpdateEvent, TaskState,
     TaskStatus, TaskStatusUpdateEvent, A2A_HEADER_EXTENSIONS, A2A_HEADER_VERSION, A2A_MEDIA_TYPE,
-    A2A_WIRE_VERSION,
+    A2A_WIRE_VERSION, JSON_RPC_VERSION,
 };
-use animus_protocol::{ApprovalLane, CardBlock, CardSchema, KpiItem, KpiTone, Severity};
+use animus_protocol::security::sha256_hex;
+use animus_protocol::{
+    ApprovalLane, CardBlock, CardSchema, HubApprovalAttestation, KpiItem, KpiTone, Severity,
+    ANIMUS_VERSION,
+};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -34,7 +38,6 @@ use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
-use crate::crypto::{sha256_hex, HubApprovalAttestation};
 use crate::ops::{execute_ops_action, OpsActionRequest};
 use crate::state::{DaemonState, StoredA2aTask};
 
@@ -141,7 +144,7 @@ pub fn build_agent_card(
             organization: "Animus Open Source".to_string(),
             url: "https://animus.wiki".to_string(),
         }),
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: ANIMUS_VERSION.to_string(),
         documentation_url: Some("https://animus.wiki/docs/a2a".to_string()),
         icon_url: None,
         capabilities: AgentCapabilities {
@@ -841,9 +844,19 @@ async fn try_resume_approval_task(
         return Ok(None);
     };
 
-    let attestation: Option<HubApprovalAttestation> = dec
-        .get("attestation")
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let attestation: Option<HubApprovalAttestation> = match dec.get("attestation") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|err| {
+            a2a_error(
+                error_codes::APPROVAL_REQUIRED,
+                403,
+                "PERMISSION_DENIED",
+                &format!("malformed Hub approval attestation: {err}"),
+                "INVALID_ATTESTATION",
+                "animus.wiki",
+            )
+        })?),
+    };
     let approval_id = dec
         .get("approvalId")
         .and_then(serde_json::Value::as_str)
@@ -889,6 +902,7 @@ async fn try_resume_approval_task(
                 approver,
                 reason,
                 attestation: attestation.as_ref(),
+                require_attestation: state.config.a2a.enabled,
             },
         )
         .await
@@ -1214,6 +1228,7 @@ pub async fn get_agent_card(State(state): State<Arc<DaemonState>>, headers: Head
     };
     let body = serde_json::to_string(&card).unwrap_or_else(|_| "{}".to_string());
     let etag = format!("\"{}\"", &sha256_hex(body.as_bytes())[..16]);
+    let etag_header = HeaderValue::from_str(&etag).ok();
 
     if let Some(if_none_match) = headers
         .get(header::IF_NONE_MATCH)
@@ -1221,7 +1236,9 @@ pub async fn get_agent_card(State(state): State<Arc<DaemonState>>, headers: Head
     {
         if if_none_match.trim() == etag {
             let mut h = HeaderMap::new();
-            h.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+            if let Some(val) = etag_header {
+                h.insert(header::ETAG, val);
+            }
             h.insert(
                 A2A_HEADER_VERSION,
                 HeaderValue::from_static(A2A_WIRE_VERSION),
@@ -1239,7 +1256,9 @@ pub async fn get_agent_card(State(state): State<Arc<DaemonState>>, headers: Head
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=300"),
     );
-    resp_headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+    if let Some(val) = etag_header {
+        resp_headers.insert(header::ETAG, val);
+    }
     resp_headers.insert(
         A2A_HEADER_VERSION,
         HeaderValue::from_static(A2A_WIRE_VERSION),
@@ -1276,7 +1295,7 @@ pub async fn get_extended_agent_card_http(
                 header::CACHE_CONTROL,
                 HeaderValue::from_static("private, no-store"),
             );
-            (StatusCode::OK, h, serde_json::to_string(&result).unwrap()).into_response()
+            http_json_response(StatusCode::OK, h, &result)
         }
         Ok(A2aDispatchOutcome::Stream { .. }) => http_a2a_error_response(a2a_error(
             error_codes::INTERNAL_ERROR,
@@ -1298,7 +1317,7 @@ pub async fn post_a2a_jsonrpc(
     Json(rpc): Json<JsonRpcRequest>,
 ) -> Response {
     let id = rpc.id.clone().unwrap_or(JsonRpcId::Null);
-    if rpc.jsonrpc != "2.0" {
+    if rpc.jsonrpc != JSON_RPC_VERSION {
         return jsonrpc_error_response(
             id,
             a2a_error(
@@ -1338,7 +1357,7 @@ pub async fn post_a2a_jsonrpc(
             );
             apply_a2a_service_headers(&mut h, &activated_extensions);
             let resp = JsonRpcResponse::ok(id, result);
-            (StatusCode::OK, h, serde_json::to_string(&resp).unwrap()).into_response()
+            http_json_response(StatusCode::OK, h, &resp)
         }
         Ok(A2aDispatchOutcome::Stream {
             initial_events,
@@ -1378,12 +1397,11 @@ pub async fn post_message_send_http(
         Ok(A2aDispatchOutcome::Unary {
             result,
             activated_extensions,
-        }) => (
+        }) => http_json_response(
             StatusCode::OK,
             a2a_http_headers(&activated_extensions),
-            serde_json::to_string(&result).unwrap(),
-        )
-            .into_response(),
+            &result,
+        ),
         Ok(A2aDispatchOutcome::Stream { .. }) => http_a2a_error_response(a2a_error(
             error_codes::INTERNAL_ERROR,
             500,
@@ -1430,12 +1448,11 @@ pub async fn post_message_stream_http(
         Ok(A2aDispatchOutcome::Unary {
             result,
             activated_extensions,
-        }) => (
+        }) => http_json_response(
             StatusCode::OK,
             a2a_http_headers(&activated_extensions),
-            serde_json::to_string(&result).unwrap(),
-        )
-            .into_response(),
+            &result,
+        ),
         Err(err) => http_a2a_error_response(err),
     }
 }
@@ -1489,12 +1506,11 @@ pub async fn get_tasks_http(
         Ok(A2aDispatchOutcome::Unary {
             result,
             activated_extensions,
-        }) => (
+        }) => http_json_response(
             StatusCode::OK,
             a2a_http_headers(&activated_extensions),
-            serde_json::to_string(&result).unwrap(),
-        )
-            .into_response(),
+            &result,
+        ),
         Ok(A2aDispatchOutcome::Stream { .. }) => http_a2a_error_response(a2a_error(
             error_codes::INTERNAL_ERROR,
             500,
@@ -1543,12 +1559,11 @@ pub async fn get_task_or_subscribe_http(
         Ok(A2aDispatchOutcome::Unary {
             result,
             activated_extensions,
-        }) => (
+        }) => http_json_response(
             StatusCode::OK,
             a2a_http_headers(&activated_extensions),
-            serde_json::to_string(&result).unwrap(),
-        )
-            .into_response(),
+            &result,
+        ),
         Ok(A2aDispatchOutcome::Stream { .. }) => http_a2a_error_response(a2a_error(
             error_codes::INTERNAL_ERROR,
             500,
@@ -1591,12 +1606,11 @@ pub async fn post_task_action_http(
             Ok(A2aDispatchOutcome::Unary {
                 result,
                 activated_extensions,
-            }) => (
+            }) => http_json_response(
                 StatusCode::OK,
                 a2a_http_headers(&activated_extensions),
-                serde_json::to_string(&result).unwrap(),
-            )
-                .into_response(),
+                &result,
+            ),
             Ok(A2aDispatchOutcome::Stream { .. }) => http_a2a_error_response(a2a_error(
                 error_codes::INTERNAL_ERROR,
                 500,
@@ -1761,9 +1775,24 @@ fn apply_a2a_service_headers(headers: &mut HeaderMap, activated_extensions: &[St
     }
 }
 
+fn http_json_response<T: Serialize>(status: StatusCode, headers: HeaderMap, body: &T) -> Response {
+    match serde_json::to_string(body) {
+        Ok(encoded) => (status, headers, encoded).into_response(),
+        Err(err) => {
+            tracing::error!(error = %err, "failed to serialize A2A response payload");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                headers,
+                r#"{"error":{"code":500,"status":"INTERNAL","message":"JSON serialization failure"}}"#,
+            )
+                .into_response()
+        }
+    }
+}
+
 fn jsonrpc_error_response(id: JsonRpcId, err: A2aStructuredError) -> Response {
     let body = JsonRpcResponse {
-        jsonrpc: "2.0".to_string(),
+        jsonrpc: JSON_RPC_VERSION.to_string(),
         id,
         result: None,
         error: Some(JsonRpcError {
@@ -1785,7 +1814,7 @@ fn jsonrpc_error_response(id: JsonRpcId, err: A2aStructuredError) -> Response {
         A2A_HEADER_VERSION,
         HeaderValue::from_static(A2A_WIRE_VERSION),
     );
-    (StatusCode::OK, h, serde_json::to_string(&body).unwrap()).into_response()
+    http_json_response(StatusCode::OK, h, &body)
 }
 
 fn http_a2a_error_response(err: A2aStructuredError) -> Response {
@@ -1807,7 +1836,7 @@ fn http_a2a_error_response(err: A2aStructuredError) -> Response {
         A2A_HEADER_VERSION,
         HeaderValue::from_static(A2A_WIRE_VERSION),
     );
-    (status, h, serde_json::to_string(&body).unwrap()).into_response()
+    http_json_response(status, h, &body)
 }
 
 fn extract_version(headers: &HeaderMap, query: &BTreeMap<String, String>) -> Option<String> {

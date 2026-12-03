@@ -1,7 +1,10 @@
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::VecDeque;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Mutex as StdMutex;
 
 use async_trait::async_trait;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -203,10 +206,12 @@ impl AcpTransportFactory for StdioTransportFactory {
 ///
 /// Given an outbound JSON-RPC message sent by the client, returns zero or more inbound
 /// frames (e.g. streaming `session/update` notifications followed by the JSON-RPC response).
+#[cfg(any(test, feature = "test-support"))]
 pub type MockResponder =
     Arc<dyn Fn(&serde_json::Value) -> Vec<serde_json::Value> + Send + Sync + 'static>;
 
 /// Deterministic in-memory [`AcpTransport`] for unit and end-to-end tests.
+#[cfg(any(test, feature = "test-support"))]
 pub struct MockAcpTransport {
     sent: StdMutex<Vec<serde_json::Value>>,
     scripted_queue: StdMutex<VecDeque<Vec<serde_json::Value>>>,
@@ -216,12 +221,14 @@ pub struct MockAcpTransport {
     alive: AtomicBool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Default for MockAcpTransport {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl MockAcpTransport {
     /// Creates an empty deterministic mock transport.
     pub fn new() -> Self {
@@ -386,12 +393,15 @@ impl MockAcpTransport {
     where
         F: Fn(&serde_json::Value) -> Vec<serde_json::Value> + Send + Sync + 'static,
     {
-        *self.responder.lock().unwrap() = Some(Arc::new(f));
+        *self.responder.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
     }
 
     /// Enqueues a scripted batch of inbound messages emitted upon the next [`AcpTransport::send`].
     pub fn push_scripted_responses(&self, batch: Vec<serde_json::Value>) {
-        self.scripted_queue.lock().unwrap().push_back(batch);
+        self.scripted_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(batch);
     }
 
     /// Injects an unsolicited inbound frame immediately (e.g. an async notification).
@@ -401,22 +411,35 @@ impl MockAcpTransport {
 
     /// Returns a snapshot of all JSON-RPC frames sent by the client.
     pub fn sent_messages(&self) -> Vec<serde_json::Value> {
-        self.sent.lock().unwrap().clone()
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[async_trait]
 impl AcpTransport for MockAcpTransport {
     async fn send(&self, message: &serde_json::Value) -> Result<(), AcpError> {
         if !self.is_alive() {
             return Err(AcpError::Closed);
         }
-        self.sent.lock().unwrap().push(message.clone());
+        self.sent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(message.clone());
 
-        let scripted = self.scripted_queue.lock().unwrap().pop_front();
+        let scripted = self
+            .scripted_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front();
         let responses = if let Some(batch) = scripted {
             batch
-        } else if let Some(responder) = self.responder.lock().unwrap().clone() {
+        } else if let Some(responder) = self
+            .responder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             responder(message)
         } else {
             Vec::new()
@@ -444,16 +467,19 @@ impl AcpTransport for MockAcpTransport {
 }
 
 /// Deterministic [`AcpTransportFactory`] creating [`MockAcpTransport`] instances for pool tests.
+#[cfg(any(test, feature = "test-support"))]
 pub struct MockTransportFactory {
     spawn_count: std::sync::atomic::AtomicUsize,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Default for MockTransportFactory {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl MockTransportFactory {
     pub fn new() -> Self {
         Self {
@@ -466,6 +492,7 @@ impl MockTransportFactory {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[async_trait]
 impl AcpTransportFactory for MockTransportFactory {
     async fn create(&self, config: &AcpProcessConfig) -> Result<Arc<dyn AcpTransport>, AcpError> {

@@ -421,7 +421,8 @@ async fn cmd_doctor(spec: &ChannelSpec, strict: bool, json: bool) -> Result<()> 
     // 2. Profile config load & validation + strict `--agent` guardrail check.
     let loaded_config: Option<ProfileConfig> = if spec.config_file.exists() {
         let raw_text = std::fs::read_to_string(&spec.config_file).unwrap_or_default();
-        let has_agent_flag_literal = raw_text.contains("--agent ") || raw_text.contains("--agent=");
+        let has_agent_flag_literal =
+            animus_protocol::security::contains_forbidden_agent_flag_in_text(&raw_text).is_some();
         match load_profile_or_default(spec) {
             Ok(loaded) => {
                 checks.push(DoctorCheck {

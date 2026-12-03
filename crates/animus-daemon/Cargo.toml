@@ -12,8 +12,6 @@ authors.workspace = true
 [dependencies]
 animus-acp = { workspace = true }
 animus-core = { workspace = true }
-# Transitional edge: Wave 1A removes this once api.rs/mcp.rs consume `animus_protocol::hook`.
-animus-hook = { path = "../animus-hook" }
 animus-protocol = { workspace = true }
 anyhow = { workspace = true }
 axum = { version = "0.8", features = ["json", "macros", "tokio", "ws"] }
@@ -40,4 +38,5 @@ url = { workspace = true }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+animus-acp = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

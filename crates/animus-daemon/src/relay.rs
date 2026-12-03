@@ -17,6 +17,7 @@ use std::time::Duration;
 use animus_protocol::a2a::{
     error_codes, HarnessHealth, RelayEnvelope, RelayFrame, A2A_WIRE_VERSION,
 };
+use animus_protocol::ANIMUS_VERSION;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, watch};
@@ -87,18 +88,6 @@ pub fn compute_reconnect_backoff_ms(
     let factor = 1u64.checked_shl(shift).unwrap_or(u64::MAX);
     let exp = base_ms.saturating_mul(factor).min(max_ms);
     exp.saturating_add(jitter_ms % 1000)
-}
-
-/// Detects an outbound proxy URL from standard environment variables (`HTTPS_PROXY` / `ALL_PROXY`).
-pub fn detect_outbound_proxy_env() -> Option<String> {
-    for key in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
-        if let Ok(val) = std::env::var(key) {
-            if !val.trim().is_empty() {
-                return Some(val);
-            }
-        }
-    }
-    None
 }
 
 /// Outbound WebSocket connector bridging a NAT-private `animus-daemon` to `app.animus.wiki`.
@@ -331,7 +320,7 @@ impl RelayConnector {
             },
             active_tasks: self.state.a2a_tasks.read().await.len() as u32,
             revert_rate: Some(0.0),
-            daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+            daemon_version: ANIMUS_VERSION.to_string(),
         };
         let _ = send_relay_envelope(
             &mut ws_sink,
