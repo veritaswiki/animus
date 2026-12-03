@@ -519,16 +519,26 @@ impl DaemonState {
             }
         }
 
-        // If a Hub cryptographic attestation is attached, verify it against pinned Hub public key.
+        // If a Hub cryptographic attestation is attached, verify fields, alg, expiry, and signature.
         if let Some(att) = attestation {
-            if att.approval_id != approval_id
+            let att_decision_norm = match att.payload.decision.trim().to_ascii_lowercase().as_str()
+            {
+                "approve" | "approved" => "approve",
+                "reject" | "rejected" => "reject",
+                _ => "",
+            };
+            if att.alg != "EdDSA"
+                || att.payload.approval_id != approval_id
+                || att.payload.task_id != record.challenge.task_id
                 || !att
+                    .payload
                     .diff_sha256
                     .eq_ignore_ascii_case(&record.challenge.diff_sha256)
-                || att.nonce != record.challenge.nonce
+                || att.payload.nonce != record.challenge.nonce
+                || att_decision_norm != normalized_decision
             {
                 return Err(DaemonError::SecurityViolation(
-                    "Hub approval attestation fields do not match challenge".to_string(),
+                    "Hub approval attestation fields or alg do not match challenge".to_string(),
                 ));
             }
             let pinned_hub_key = self.relay_status.read().await.hub_pub_key_b64.clone();

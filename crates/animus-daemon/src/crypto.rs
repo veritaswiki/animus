@@ -294,41 +294,71 @@ pub fn verify_agent_card_signature(
     )
 }
 
-/// Cryptographically attested human approval envelope issued by the Hub (or local operator).
+/// Domain separation prefix matching `web/app/src/worker/security/crypto.ts`.
+pub const HUB_APPROVAL_ATTESTATION_DOMAIN: &str = "animus-approval-attestation-v1\n";
+
+/// Signed inner payload of a [`HubApprovalAttestation`].
+///
+/// `issued_at` and `expires_at` preserve exact RFC 3339 strings (e.g. JS `Date.toISOString()`
+/// `.000Z` precision) so RFC 8785 JCS canonicalization is byte-for-byte identical across Rust & TS.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HubApprovalAttestation {
+pub struct HubApprovalAttestationPayload {
     pub approval_id: String,
     pub task_id: String,
     pub diff_sha256: String,
     pub decision: String,
     pub approver_sub: String,
     pub nonce: String,
-    pub issued_at: i64,
-    pub expires_at: i64,
+    pub issued_at: String,
+    pub expires_at: String,
+}
+
+/// Cryptographically attested human approval envelope issued by the Hub (or local operator).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubApprovalAttestation {
+    pub payload: HubApprovalAttestationPayload,
+    pub key_id: String,
+    pub alg: String,
     pub signature: String,
 }
 
 impl HubApprovalAttestation {
-    /// Produces the JCS canonical byte payload covered by `signature`.
+    /// Produces the domain-separated JCS canonical byte payload covered by `signature`:
+    /// `animus-approval-attestation-v1\n<JCS(payload)>`
     pub fn canonical_signing_bytes(&self) -> Vec<u8> {
         let obj = serde_json::json!({
-            "approvalId": self.approval_id,
-            "taskId": self.task_id,
-            "diffSha256": self.diff_sha256,
-            "decision": self.decision,
-            "approverSub": self.approver_sub,
-            "nonce": self.nonce,
-            "issuedAt": self.issued_at,
-            "expiresAt": self.expires_at,
+            "approvalId": self.payload.approval_id,
+            "taskId": self.payload.task_id,
+            "diffSha256": self.payload.diff_sha256,
+            "decision": self.payload.decision,
+            "approverSub": self.payload.approver_sub,
+            "nonce": self.payload.nonce,
+            "issuedAt": self.payload.issued_at,
+            "expiresAt": self.payload.expires_at,
         });
-        canonicalize_json_jcs(&obj).into_bytes()
+        format!(
+            "{HUB_APPROVAL_ATTESTATION_DOMAIN}{}",
+            canonicalize_json_jcs(&obj)
+        )
+        .into_bytes()
     }
 
-    /// Verifies the Hub Ed25519 signature over this attestation.
+    /// Verifies `alg == "EdDSA"`, RFC 3339 expiry, and the Hub Ed25519 signature over `payload`.
     pub fn verify(&self, hub_key: &VerifyingKey) -> Result<bool, DaemonError> {
-        let now = chrono::Utc::now().timestamp();
-        if now > self.expires_at {
+        if self.alg != "EdDSA" {
+            return Ok(false);
+        }
+        let _issued =
+            chrono::DateTime::parse_from_rfc3339(&self.payload.issued_at).map_err(|e| {
+                DaemonError::Crypto(format!("invalid attestation issuedAt RFC3339: {e}"))
+            })?;
+        let expires =
+            chrono::DateTime::parse_from_rfc3339(&self.payload.expires_at).map_err(|e| {
+                DaemonError::Crypto(format!("invalid attestation expiresAt RFC3339: {e}"))
+            })?;
+        if chrono::Utc::now() > expires.with_timezone(&chrono::Utc) {
             return Ok(false);
         }
         verify_ed25519_b64url(hub_key, &self.canonical_signing_bytes(), &self.signature)
@@ -576,5 +606,61 @@ mod tests {
             &sig
         )
         .unwrap());
+    }
+
+    #[test]
+    fn hub_approval_attestation_preserves_js_millisecond_rfc3339_jcs_bytes() {
+        let hub_id = DeviceIdentity::ephemeral(Channel::Stable).unwrap();
+        let issued = (chrono::Utc::now() - chrono::Duration::seconds(5))
+            .format("%Y-%m-%dT%H:%M:%S.000Z")
+            .to_string();
+        let expires = (chrono::Utc::now() + chrono::Duration::seconds(300))
+            .format("%Y-%m-%dT%H:%M:%S.000Z")
+            .to_string();
+
+        let payload = HubApprovalAttestationPayload {
+            approval_id: "apr-cross-1".to_string(),
+            task_id: "task-cross-1".to_string(),
+            diff_sha256: sha256_hex(b"+allow = true"),
+            decision: "approve".to_string(),
+            approver_sub: "owner@animus.wiki".to_string(),
+            nonce: "nonce-000z-test".to_string(),
+            issued_at: issued.clone(),
+            expires_at: expires.clone(),
+        };
+
+        // Replicate exact JS `animus-approval-attestation-v1\n${canonicalizeJson(payload)}`
+        let js_payload_json = format!(
+            r#"{{"approvalId":"{}","approverSub":"{}","decision":"{}","diffSha256":"{}","expiresAt":"{}","issuedAt":"{}","nonce":"{}","taskId":"{}"}}"#,
+            payload.approval_id,
+            payload.approver_sub,
+            payload.decision,
+            payload.diff_sha256,
+            expires,
+            issued,
+            payload.nonce,
+            payload.task_id
+        );
+        let js_transcript = format!("animus-approval-attestation-v1\n{js_payload_json}");
+
+        let mut att = HubApprovalAttestation {
+            payload,
+            key_id: hub_id.key_id().to_string(),
+            alg: "EdDSA".to_string(),
+            signature: hub_id.sign_b64url(js_transcript.as_bytes()),
+        };
+
+        assert_eq!(att.canonical_signing_bytes(), js_transcript.as_bytes());
+        assert!(att.verify(&hub_id.verifying_key()).unwrap());
+
+        // Wrong algorithm must fail verification
+        att.alg = "ES256".to_string();
+        assert!(!att.verify(&hub_id.verifying_key()).unwrap());
+
+        // Expired timestamp must fail verification
+        att.alg = "EdDSA".to_string();
+        att.payload.expires_at = "2020-01-01T00:00:00.000Z".to_string();
+        att.signature = hub_id.sign_b64url(&att.canonical_signing_bytes());
+        assert!(!att.verify(&hub_id.verifying_key()).unwrap());
     }
 }

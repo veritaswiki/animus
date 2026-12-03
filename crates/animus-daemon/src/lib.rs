@@ -21,6 +21,7 @@ pub use a2a_server::{build_agent_card, dispatch_a2a_operation, validate_a2a_vers
 pub use crypto::{
     canonicalize_json_jcs, decode_verifying_key_b64url, verify_agent_card_signature,
     verify_relay_challenge_signature, DeviceIdentity, HubApprovalAttestation,
+    HubApprovalAttestationPayload,
 };
 pub use error::DaemonError;
 pub use mcp::{control_plane_tools, estimate_schema_tokens, MAX_CONTROL_PLANE_SCHEMA_TOKENS};

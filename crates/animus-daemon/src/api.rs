@@ -100,6 +100,8 @@ pub async fn get_session(
 #[serde(rename_all = "camelCase")]
 pub struct SessionPromptRequest {
     pub prompt: String,
+    #[serde(default, alias = "genui_mode")]
+    pub genui_mode: Option<GenUiMode>,
 }
 
 /// `POST /api/v1/sessions/{id}/prompt`
@@ -119,6 +121,9 @@ pub async fn prompt_session(
         let sess = sessions
             .get_mut(&id)
             .ok_or_else(|| DaemonError::NotFound(format!("session '{id}' not found")))?;
+        if let Some(mode) = req.genui_mode {
+            sess.genui_mode = mode;
+        }
         sess.turn = sess.turn.saturating_add(1);
         sess.ui_emitted = false;
         sess.updated_at = Utc::now();
@@ -360,6 +365,35 @@ pub async fn get_artifact(
         );
     }
     Ok((StatusCode::OK, headers, bytes).into_response())
+}
+
+/// Optional request payload for `POST /api/v1/artifacts/{id}/action` (Tier 2 widget bidirectional action).
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactActionRequest {
+    #[serde(default, alias = "action_id")]
+    pub action_id: Option<String>,
+    #[serde(default)]
+    pub payload: Option<serde_json::Value>,
+}
+
+/// `POST /api/v1/artifacts/{id}/action` — accepts host-validated interactive widget actions.
+pub async fn post_artifact_action(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+    body: Option<Json<ArtifactActionRequest>>,
+) -> Result<Json<serde_json::Value>, DaemonError> {
+    let (_meta, _bytes) = state.artifacts.get(&id)?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    tracing::debug!(
+        artifact_id = %id,
+        action_id = ?req.action_id,
+        "accepted Tier 2 widget action"
+    );
+    Ok(Json(serde_json::json!({
+        "accepted": true,
+        "artifactId": id
+    })))
 }
 
 /// Request payload for `POST /api/v1/approvals`.

@@ -114,12 +114,18 @@ pub fn build_agent_card(
         serde_json::json!(state.spec.channel.as_str()),
     );
 
+    let jsonrpc_url = if trimmed.contains("/a2a/") || trimmed.ends_with("/a2a") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/a2a")
+    };
+
     let mut card = AgentCard {
         name: format!("{} ({})", state.config.a2a.agent_name, state.spec.channel),
         description: state.config.a2a.agent_description.clone(),
         supported_interfaces: vec![
             AgentInterface {
-                url: format!("{trimmed}/a2a"),
+                url: jsonrpc_url,
                 protocol_binding: "JSONRPC".to_string(),
                 protocol_version: A2A_WIRE_VERSION.to_string(),
                 tenant: Some(state.harness_id.clone()),
@@ -835,17 +841,43 @@ async fn try_resume_approval_task(
         return Ok(None);
     };
 
-    let approval_id = dec["approvalId"].as_str().unwrap_or_default();
-    let decision = dec["decision"].as_str().unwrap_or_default();
-    let diff_sha256 = dec["diffSha256"].as_str().unwrap_or_default();
-    let nonce = dec.get("nonce").and_then(serde_json::Value::as_str);
+    let attestation: Option<HubApprovalAttestation> = dec
+        .get("attestation")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let approval_id = dec
+        .get("approvalId")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| attestation.as_ref().map(|a| a.payload.approval_id.as_str()))
+        .unwrap_or_default();
+    let decision = dec
+        .get("decision")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| attestation.as_ref().map(|a| a.payload.decision.as_str()))
+        .unwrap_or_default();
+    let diff_sha256 = dec
+        .get("diffSha256")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| attestation.as_ref().map(|a| a.payload.diff_sha256.as_str()))
+        .unwrap_or_default();
+    let nonce = dec
+        .get("nonce")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| attestation.as_ref().map(|a| a.payload.nonce.as_str()));
+    let approver = dec
+        .get("approverSub")
+        .or_else(|| dec.get("approver"))
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            attestation
+                .as_ref()
+                .map(|a| a.payload.approver_sub.as_str())
+        })
+        .map(ToString::to_string)
+        .or_else(|| Some("a2a-approver".to_string()));
     let reason = dec
         .get("reason")
         .and_then(serde_json::Value::as_str)
         .map(ToString::to_string);
-    let attestation: Option<HubApprovalAttestation> = dec
-        .get("attestation")
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
 
     let record = state
         .decide_approval(
@@ -854,7 +886,7 @@ async fn try_resume_approval_task(
                 decision,
                 diff_sha256,
                 nonce,
-                approver: Some("a2a-approver".to_string()),
+                approver,
                 reason,
                 attestation: attestation.as_ref(),
             },

@@ -44,7 +44,7 @@ pub struct OpsActionRequest {
     /// `"ops.status"` | `"ops.restart"` | `"ops.deploy"` | `"ops.rollback"`
     pub op: String,
     /// Optional explicit target channel; MUST match the running daemon's channel.
-    #[serde(default)]
+    #[serde(default, alias = "channel")]
     pub target_channel: Option<Channel>,
     /// Release tag for `ops.deploy` (on `stable`, MUST be strict SemVer `vX.Y.Z`).
     #[serde(default)]

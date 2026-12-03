@@ -21,8 +21,8 @@ use crate::a2a_server::{
 };
 use crate::api::{
     create_approval, create_session, decide_approval, get_artifact, get_health, get_ops_status,
-    get_session, handle_hook, list_approvals, list_sessions, post_ops_action, prompt_session,
-    rollover_session, set_session_genui_mode, stream_events,
+    get_session, handle_hook, list_approvals, list_sessions, post_artifact_action, post_ops_action,
+    prompt_session, rollover_session, set_session_genui_mode, stream_events,
 };
 use crate::crypto::{set_dir_mode_0700, set_file_mode_0600};
 use crate::error::DaemonError;
@@ -47,6 +47,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/api/v1/sessions/{id}/rollover", post(rollover_session))
         .route("/api/v1/events", get(stream_events))
         .route("/api/v1/artifacts/{id}", get(get_artifact))
+        .route("/api/v1/artifacts/{id}/action", post(post_artifact_action))
         .route(
             "/api/v1/approvals",
             get(list_approvals).post(create_approval),

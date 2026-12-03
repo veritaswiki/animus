@@ -58,12 +58,9 @@ impl A2aClient {
 
     /// Discovers an Agent Card at `{base_url}/.well-known/agent-card.json`.
     pub async fn fetch_agent_card(&self, base_url: &str) -> Result<AgentCard, DaemonError> {
-        let url = format!(
-            "{}{}",
-            base_url.trim_end_matches('/'),
-            AGENT_CARD_WELL_KNOWN_PATH
-        );
-        let headers = self.build_headers(&url, b"", None)?;
+        let audience = base_url.trim_end_matches('/');
+        let url = format!("{audience}{AGENT_CARD_WELL_KNOWN_PATH}");
+        let headers = self.build_headers(audience, b"", None)?;
         let resp = self
             .http
             .get(&url)
@@ -155,9 +152,10 @@ impl A2aClient {
         base_url: &str,
         req: &SendMessageRequest,
     ) -> Result<SendMessageResponse, DaemonError> {
-        let url = format!("{}/message:send", base_url.trim_end_matches('/'));
+        let audience = base_url.trim_end_matches('/');
+        let url = format!("{audience}/message:send");
         let body = serde_json::to_vec(req)?;
-        let headers = self.build_headers(&url, &body, Some(A2A_MEDIA_TYPE))?;
+        let headers = self.build_headers(audience, &body, Some(A2A_MEDIA_TYPE))?;
         let resp = self
             .http
             .post(&url)
@@ -186,9 +184,10 @@ impl A2aClient {
         base_url: &str,
         req: &SendMessageRequest,
     ) -> Result<Vec<StreamResponse>, DaemonError> {
-        let url = format!("{}/message:stream", base_url.trim_end_matches('/'));
+        let audience = base_url.trim_end_matches('/');
+        let url = format!("{audience}/message:stream");
         let body = serde_json::to_vec(req)?;
-        let headers = self.build_headers(&url, &body, Some(A2A_MEDIA_TYPE))?;
+        let headers = self.build_headers(audience, &body, Some(A2A_MEDIA_TYPE))?;
         let resp = self
             .http
             .post(&url)

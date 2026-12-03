@@ -9,7 +9,8 @@ use animus_daemon::crypto::{
 use animus_daemon::{
     compute_reconnect_backoff_ms, control_plane_tools, estimate_schema_tokens, start_dual_server,
     validate_relay_url, A2aClient, DaemonState, DeviceIdentity, HubApprovalAttestation,
-    RelayConnector, RelayConnectorConfig, MAX_CONTROL_PLANE_SCHEMA_TOKENS,
+    HubApprovalAttestationPayload, RelayConnector, RelayConnectorConfig,
+    MAX_CONTROL_PLANE_SCHEMA_TOKENS,
 };
 use animus_hook::{dispatch_hook, HookEvent};
 use animus_protocol::a2a::{
@@ -252,6 +253,35 @@ async fn control_plane_mcp_caps_tools_stores_html_out_of_band_and_broadcasts_eve
     assert!(csp.contains("connect-src 'none'"));
     assert_eq!(art_resp.text().await.unwrap(), raw_html);
 
+    // 4b. Submit Tier 2 widget action over `POST /api/v1/artifacts/{id}/action`
+    let action_resp: serde_json::Value = http
+        .post(format!(
+            "{base_url}/api/v1/artifacts/{}/action",
+            artifact_ref.ui_artifact_id
+        ))
+        .json(&serde_json::json!({
+            "actionId": "refresh-chart",
+            "payload": { "range": "5m" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(action_resp["accepted"], true);
+    assert_eq!(action_resp["artifactId"], artifact_ref.ui_artifact_id);
+
+    let missing_action = http
+        .post(format!(
+            "{base_url}/api/v1/artifacts/ui-does-not-exist/action"
+        ))
+        .json(&serde_json::json!({ "actionId": "noop" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_action.status(), 404);
+
     // 5. Reject unsafe Tier 2 HTML with 100vh or external links in MCP call.
     let bad_resp: serde_json::Value = http
         .post(format!("{base_url}/mcp"))
@@ -476,10 +506,13 @@ async fn end_to_end_hooks_over_live_0600_uds_and_genui_stop_gate() {
     .unwrap();
     assert_eq!(stop_plain["decision"], "allow");
 
-    // 7. Session prompt exercises mock ACP warm pool cleanly.
+    // 7. Session prompt exercises mock ACP warm pool and updates optional `genuiMode`.
     let prompt_resp: serde_json::Value = http
         .post(format!("{base_url}/api/v1/sessions/conv-e2e/prompt"))
-        .json(&serde_json::json!({ "prompt": "Check ACP warm pool" }))
+        .json(&serde_json::json!({
+            "prompt": "Check ACP warm pool",
+            "genuiMode": "compact"
+        }))
         .send()
         .await
         .unwrap()
@@ -487,6 +520,7 @@ async fn end_to_end_hooks_over_live_0600_uds_and_genui_stop_gate() {
         .await
         .unwrap();
     assert_eq!(prompt_resp["stopReason"], "end_turn");
+    assert_eq!(prompt_resp["session"]["genui_mode"], "compact");
     assert!(prompt_resp["response"]
         .as_str()
         .unwrap()
@@ -537,17 +571,24 @@ async fn approvals_diff_sha256_and_stable_ops_signed_release_guardrail() {
         .unwrap();
     assert_eq!(wrong_sha_resp.status(), 409);
 
-    // Valid diffSha256 + signed Hub attestation -> 200 OK
-    let now = Utc::now().timestamp();
+    // Valid diffSha256 + signed Hub attestation (nested Hub format with JS `.000Z` RFC3339) -> 200 OK
+    let issued = Utc::now().format("%Y-%m-%dT%H:%M:%S.000Z").to_string();
+    let expires = (Utc::now() + chrono::Duration::seconds(300))
+        .format("%Y-%m-%dT%H:%M:%S.000Z")
+        .to_string();
     let mut att = HubApprovalAttestation {
-        approval_id: approval_id.to_string(),
-        task_id: "task-1".to_string(),
-        diff_sha256: diff_sha.to_string(),
-        decision: "approve".to_string(),
-        approver_sub: "owner-sub".to_string(),
-        nonce: nonce.to_string(),
-        issued_at: now,
-        expires_at: now + 300,
+        payload: HubApprovalAttestationPayload {
+            approval_id: approval_id.to_string(),
+            task_id: "task-1".to_string(),
+            diff_sha256: diff_sha.to_string(),
+            decision: "approve".to_string(),
+            approver_sub: "owner-sub".to_string(),
+            nonce: nonce.to_string(),
+            issued_at: issued,
+            expires_at: expires,
+        },
+        key_id: hub_id.key_id().to_string(),
+        alg: "EdDSA".to_string(),
         signature: String::new(),
     };
     att.signature = hub_id.sign_b64url(&att.canonical_signing_bytes());
@@ -600,6 +641,14 @@ async fn approvals_diff_sha256_and_stable_ops_signed_release_guardrail() {
         serde_json::json!({
             "op": "ops.deploy",
             "targetChannel": "dev",
+            "releaseTag": "v0.2.0",
+            "signedRelease": true,
+            "releaseSignature": "valid-sig-placeholder-12345",
+            "sha256Sums": "a".repeat(64)
+        }),
+        serde_json::json!({
+            "op": "ops.deploy",
+            "channel": "dev",
             "releaseTag": "v0.2.0",
             "signedRelease": true,
             "releaseSignature": "valid-sig-placeholder-12345",
@@ -910,6 +959,28 @@ async fn google_a2a_v1_0_1_server_and_client_full_protocol_conformance() {
         _ => panic!("expected approval challenge data part"),
     };
 
+    // Pin a Hub key and verify resuming via nested `attestation.payload` (omitting top-level diffSha256/nonce)
+    let hub_signer = DeviceIdentity::ephemeral(Channel::Dev).unwrap();
+    state.relay_status.write().await.hub_pub_key_b64 = Some(hub_signer.public_key_b64url());
+    let mut hub_att = HubApprovalAttestation {
+        payload: HubApprovalAttestationPayload {
+            approval_id: challenge_json["approvalId"].as_str().unwrap().to_string(),
+            task_id: paused.id.clone(),
+            diff_sha256: challenge_json["diffSha256"].as_str().unwrap().to_string(),
+            decision: "approve".to_string(),
+            approver_sub: "hub-owner@animus.wiki".to_string(),
+            nonce: challenge_json["nonce"].as_str().unwrap().to_string(),
+            issued_at: Utc::now().format("%Y-%m-%dT%H:%M:%S.000Z").to_string(),
+            expires_at: (Utc::now() + chrono::Duration::seconds(300))
+                .format("%Y-%m-%dT%H:%M:%S.000Z")
+                .to_string(),
+        },
+        key_id: hub_signer.key_id().to_string(),
+        alg: "EdDSA".to_string(),
+        signature: String::new(),
+    };
+    hub_att.signature = hub_signer.sign_b64url(&hub_att.canonical_signing_bytes());
+
     let resume_req = SendMessageRequest {
         tenant: None,
         message: Message {
@@ -921,8 +992,7 @@ async fn google_a2a_v1_0_1_server_and_client_full_protocol_conformance() {
                 serde_json::json!({
                     "approvalId": challenge_json["approvalId"],
                     "decision": "approve",
-                    "diffSha256": challenge_json["diffSha256"],
-                    "nonce": challenge_json["nonce"]
+                    "attestation": hub_att
                 }),
                 "application/json",
             )],
@@ -1094,6 +1164,10 @@ async fn mock_cloudflare_hub_session(
                 verify_agent_card_signature(&agent_card, &expected_vk).unwrap(),
                 "AgentCard JWS signature must verify"
             );
+            // Relay AgentCard JSONRPC interface URL must NOT duplicate `/a2a`!
+            let expected_relay_iface = format!("{hub_origin}/a2a/{harness_id}");
+            assert_eq!(agent_card.supported_interfaces[0].url, expected_relay_iface);
+            assert_eq!(agent_card.supported_interfaces[1].url, expected_relay_iface);
             let _ = report_tx.send("auth_verified".to_string());
         }
         other => panic!("expected AuthVerify, got {other:?}"),
