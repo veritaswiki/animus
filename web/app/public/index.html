@@ -13,8 +13,8 @@
       <header class="topbar">
         <div class="brand">
           <img src="/favicon.svg" alt="Animus" />
-          <div>
-            <div class="brand-title">Animus Control Plane</div>
+          <div class="brand-copy">
+            <div class="brand-title">Animus <span class="hide-narrow">Control Plane</span></div>
             <div class="brand-sub">A2A v1.0.1 Relay · Zero-Port WebSocket Hibernation</div>
           </div>
         </div>
@@ -25,6 +25,8 @@
           <button id="theme-toggle-btn" type="button" class="btn btn-ghost btn-sm" aria-label="Toggle theme">Theme</button>
         </div>
       </header>
+
+      <div id="app-banner" class="app-banner hidden" role="alert" aria-live="polite"></div>
 
       <main class="workbench">
         <!-- Column 1: Fleet Overview -->
@@ -48,23 +50,46 @@
             </div>
             <div class="topbar-actions">
               <span id="active-channel-badge" class="pill hidden">DEV</span>
+              <button id="tablet-fleet-btn" type="button" class="btn btn-ghost btn-sm tablet-only-btn">Fleet</button>
               <button id="connect-ws-btn" type="button" class="btn btn-sm">Connect WS</button>
             </div>
           </div>
+
+          <!-- Multi-Host & Multi-ACP Agent Mesh Target Bar (390px single-thumb friendly) -->
+          <div class="mesh-target-bar" aria-label="Mesh host and ACP agent switcher">
+            <div class="mesh-host-row">
+              <label class="mesh-label" for="mesh-host-select">Host</label>
+              <select id="mesh-host-select" class="mesh-select" aria-label="Select Mesh host"></select>
+              <input
+                id="mesh-session-id"
+                class="mesh-session-input mono"
+                value="sess-mesh-001"
+                placeholder="sessionId"
+                aria-label="Active Mesh session ID"
+              />
+            </div>
+            <div id="mesh-agent-pills" class="agent-pills-row" role="group" aria-label="Discovered ACP Agents"></div>
+          </div>
+
           <div id="chat-stream" class="chat-stream"></div>
           <form id="chat-form" class="composer">
-            <div class="harness-meta">
-              <span class="pill pill-info">A2A-Version: 1.0</span>
-              <span class="pill">genui/v1</span>
-              <span class="pill">guarded-approval/v1</span>
+            <div class="mesh-control-bar" role="toolbar" aria-label="Remote ACP Agent controls">
+              <div class="mesh-seg-group" role="group" aria-label="Session control mode and actions">
+                <button id="mesh-action-prompt" type="button" class="btn btn-sm mesh-seg-btn active" data-mesh-mode="prompt" aria-pressed="true">Prompt</button>
+                <button id="mesh-action-steer" type="button" class="btn btn-sm mesh-seg-btn" data-mesh-mode="steer" aria-pressed="false">Steer</button>
+                <button id="mesh-action-interrupt" type="button" class="btn btn-danger btn-sm mesh-seg-btn" data-mesh-action="interrupt" title="Immediately interrupt the active remote turn">Interrupt</button>
+                <button id="mesh-action-fork" type="button" class="btn btn-sm mesh-seg-btn" data-mesh-action="fork" title="Fork the active remote ACP session">Fork</button>
+              </div>
+              <span class="pill pill-info hide-mobile">A2A 1.0</span>
+              <span class="pill hide-mobile">mesh-control/v1</span>
             </div>
             <div class="composer-row">
               <textarea
                 id="chat-input"
-                placeholder="Send A2A SendStreamingMessage prompt to selected harness..."
+                placeholder="Send prompt to selected remote ACP agent..."
                 rows="2"
               ></textarea>
-              <button type="submit" class="btn btn-primary">Send</button>
+              <button id="composer-send-btn" type="submit" class="btn btn-primary composer-send-btn">Send</button>
             </div>
           </form>
         </section>
@@ -83,7 +108,10 @@
             <button id="refresh-btn" type="button" class="btn btn-ghost btn-sm">Refresh</button>
           </div>
 
-          <div id="inspector-approvals" class="pane-scroll"></div>
+          <div id="inspector-approvals" class="pane-scroll">
+            <div id="inspector-self-pr-list" class="stack-col"></div>
+            <div id="inspector-challenge-list" class="stack-col"></div>
+          </div>
 
           <div id="inspector-a2a" class="pane-scroll hidden">
             <div class="card">
@@ -92,7 +120,7 @@
               <select id="a2a-source"></select>
               <label class="muted" for="a2a-target">Target Harness</label>
               <select id="a2a-target"></select>
-              <label class="muted" for="a2a-prompt">Task Prompt (`SendStreamingMessage`)</label>
+              <label class="muted" for="a2a-prompt">Task Prompt (<code>SendStreamingMessage</code>)</label>
               <textarea id="a2a-prompt" rows="2" placeholder="Delegate task from Harness A to Harness B..."></textarea>
               <button id="a2a-dispatch-btn" type="button" class="btn btn-primary">
                 Dispatch A2A v1.0 Stream
@@ -101,7 +129,7 @@
             </div>
 
             <div class="card">
-              <h3>Selected AgentCard (`/.well-known/agent-card.json`)</h3>
+              <h3>Selected AgentCard (<code>/.well-known/agent-card.json</code>)</h3>
               <div id="agent-card-view" class="muted">Select a harness to inspect its signed A2A v1.0.1 AgentCard.</div>
             </div>
 
@@ -142,7 +170,13 @@
         <input id="pair-suggested-id" class="input" placeholder="e.g. workstation-dev or laptop-stable" />
         <button id="pair-generate-btn" type="button" class="btn btn-primary">Generate 5-Min Token</button>
         <div id="pair-result" class="hidden">
-          <pre id="pair-command" class="code-pre"></pre>
+          <div class="code-block">
+            <div class="code-head">
+              <span class="mono">Enrollment CLI Command</span>
+              <button id="pair-copy-btn" type="button" class="btn btn-ghost btn-sm">Copy</button>
+            </div>
+            <pre id="pair-command" class="code-pre pair-command-pre"></pre>
+          </div>
         </div>
       </div>
     </div>

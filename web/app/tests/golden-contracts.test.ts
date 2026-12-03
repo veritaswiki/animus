@@ -45,6 +45,33 @@ import {
   type CardSchema,
   type Tier2Widget,
 } from "../src/shared/genui.ts";
+import {
+  ACP_PROVIDER_KINDS,
+  DEFAULT_ACP_CAPABILITIES,
+  MESH_CONTROL_ACTIONS,
+  normalizeMeshAgents,
+  validateAiMemoryFrame,
+  validateSelfPrApprovalReadiness,
+  type AcpProviderCapabilities,
+  type AcpProviderKind,
+  type AiMemoryFrame,
+  type CausalMemoryEdge,
+  type HotReloadReport,
+  type HotReloadRequest,
+  type MemoryDecayReport,
+  type MemoryDecayRequest,
+  type MemoryGraphResponse,
+  type MeshAgentsResponse,
+  type MeshDispatchRequest,
+  type MeshDispatchResponse,
+  type MeshHostSummary,
+  type MeshHostsResponse,
+  type MeshSessionControlRequest,
+  type SelfImproveRequest,
+  type SelfImproveResponse,
+  type SelfPrRun,
+  type SkillIndexEntry,
+} from "../src/shared/mesh.ts";
 import { extractApprovalChallenge } from "../src/worker/do/session/approval.ts";
 import {
   APPROVAL_ATTESTATION_DOMAIN,
@@ -466,4 +493,112 @@ test("Golden Contract [5/5]: approval-attestation-vector.json byte-exact RFC 878
     await verifyApprovalAttestationWithPublicKey(vec.attestation, pubKeyRaw, "wrong-kid"),
     false,
   );
+});
+
+test("Golden Contract [6/6]: v02-mesh-memory-evolve.json locks Multi-ACP Mesh, AI Memory Frame, Causal Graph, Self-PR 4-Layer Gates & Hot-Reload", () => {
+  interface V02Golden {
+    schemaVersion: string;
+    sourceOfTruth: string;
+    acpProviders: Array<{
+      provider: AcpProviderKind;
+      wireName: string;
+      forbidCustomAgentFlag: boolean;
+      defaultCapabilities: AcpProviderCapabilities;
+    }>;
+    meshControlActions: string[];
+    meshAgentsResponse: MeshAgentsResponse;
+    meshHostSummary: MeshHostSummary;
+    meshHostsResponse: MeshHostsResponse;
+    meshDispatchRequest: MeshDispatchRequest;
+    meshDispatchResponse: MeshDispatchResponse;
+    meshSessionControlRequest: MeshSessionControlRequest;
+    aiMemoryFrame: AiMemoryFrame;
+    aiMemoryFrameInvalidCases: AiMemoryFrame[];
+    causalMemoryEdge: CausalMemoryEdge;
+    skillIndexEntry: SkillIndexEntry;
+    memoryGraphResponse: MemoryGraphResponse;
+    memoryDecayRequest: MemoryDecayRequest;
+    memoryDecayReport: MemoryDecayReport;
+    selfImproveRequest: SelfImproveRequest;
+    selfImproveResponse: SelfImproveResponse;
+    selfPrRun: SelfPrRun;
+    selfPrRunInvalidCases: SelfPrRun[];
+    hotReloadRequest: HotReloadRequest;
+    hotReloadReport: HotReloadReport;
+  }
+
+  const golden = loadGolden<V02Golden>("v02-mesh-memory-evolve.json");
+  assert.equal(golden.schemaVersion, "1.0");
+  assert.ok(golden.sourceOfTruth.includes("animus-protocol"));
+
+  // 1. All 6 ACP Providers & exact capability matrices (Antigravity forbids --agent, Codex forkSession=false)
+  assert.deepEqual(
+    golden.acpProviders.map((p) => p.provider),
+    [...ACP_PROVIDER_KINDS],
+  );
+  for (const p of golden.acpProviders) {
+    assert.equal(p.wireName, p.provider);
+    assert.deepEqual(p.defaultCapabilities, DEFAULT_ACP_CAPABILITIES[p.provider]);
+    assert.equal(
+      p.forbidCustomAgentFlag,
+      DEFAULT_ACP_CAPABILITIES[p.provider].forbidCustomAgentFlag,
+    );
+  }
+  assert.equal(DEFAULT_ACP_CAPABILITIES.antigravity.forbidCustomAgentFlag, true);
+  assert.equal(DEFAULT_ACP_CAPABILITIES.codex.forkSession, false);
+
+  // 2. All 6 Mesh control actions
+  assert.deepEqual(golden.meshControlActions, [...MESH_CONTROL_ACTIONS]);
+
+  // 3. Mesh Hosts, Agents & Dispatch structures + normalization parity
+  assert.equal(golden.meshHostSummary.version, ANIMUS_VERSION);
+  assert.equal(golden.meshHostsResponse.onlineHosts, 1);
+  assert.equal(golden.meshHostsResponse.totalAgents, golden.meshAgentsResponse.agents.length);
+  const normalizedAgents = normalizeMeshAgents(
+    golden.meshAgentsResponse.hostId,
+    golden.meshAgentsResponse.agents,
+  );
+  assert.deepEqual(normalizedAgents, golden.meshAgentsResponse.agents);
+  assert.equal(golden.meshDispatchRequest.action, "prompt");
+  assert.equal(golden.meshDispatchResponse.status, "completed");
+  assert.equal(golden.meshDispatchResponse.genuiCards.length, 1);
+  assert.equal(golden.meshDispatchResponse.genuiCards[0]?.schema_version, "1.0");
+  assert.equal(typeof golden.meshSessionControlRequest.prompt, "string");
+
+  // 4. AI Memory Frame invariants (budget <= 3072B + KV-cache stable prefix ordering)
+  assert.equal(validateAiMemoryFrame(golden.aiMemoryFrame).ok, true);
+  assert.equal(golden.aiMemoryFrameInvalidCases.length, 2);
+  for (const invalidFrame of golden.aiMemoryFrameInvalidCases) {
+    assert.equal(
+      validateAiMemoryFrame(invalidFrame).ok,
+      false,
+      `Expected invalid AiMemoryFrame '${invalidFrame.frameId}' to be rejected`,
+    );
+  }
+
+  // 5. Causal Memory Graph, Progressive Skill Index & Utility Decay contracts
+  assert.equal(golden.causalMemoryEdge.attributionVerdict, "attributed");
+  assert.equal(golden.memoryGraphResponse.totalEdges, golden.memoryGraphResponse.edges.length);
+  assert.equal(golden.skillIndexEntry.tierLoaded, 1);
+  assert.ok(golden.skillIndexEntry.l2Uri?.includes("example.com"));
+  assert.equal(golden.memoryDecayRequest.halfLifeDays, 14.0);
+  assert.equal(golden.memoryDecayReport.dryRun, true);
+
+  // 6. Self-PR 4-Layer Verification Gate & Causal Attribution invariants
+  assert.equal(validateSelfPrApprovalReadiness(golden.selfPrRun).ok, true);
+  assert.equal(golden.selfImproveResponse.runs.length, 1);
+  assert.equal(validateSelfPrApprovalReadiness(golden.selfImproveResponse.runs[0]!).ok, true);
+  assert.equal(golden.selfPrRunInvalidCases.length, 3);
+  for (const badRun of golden.selfPrRunInvalidCases) {
+    assert.equal(
+      validateSelfPrApprovalReadiness(badRun).ok,
+      false,
+      `Expected invalid SelfPrRun '${badRun.runId}' to be rejected`,
+    );
+  }
+
+  // 7. Zero-downtime Hot Reload request/report contract
+  assert.equal(golden.hotReloadRequest.reloadConfig, true);
+  assert.equal(golden.hotReloadReport.agentCardRebuilt, true);
+  assert.deepEqual(golden.hotReloadReport.reloadedComponents, ["config", "harness", "memory"]);
 });

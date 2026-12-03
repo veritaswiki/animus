@@ -7,9 +7,9 @@ import {
   consumeSseResponse,
   fetchFleetAndAcl,
   fetchHarnessApprovals,
+  fetchHostAgents,
   openHarnessWebSocket,
   postA2aFederate,
-  postA2aStreamingMessage,
   postApprovalDecision,
   postCreateEnrollment,
   postOpsControl,
@@ -23,6 +23,7 @@ import {
   decodeStreamResponsePayload,
   renderChatStream,
 } from "./views/chat.js";
+import { copyTextWithFallback, hideAppBanner, showAppBanner } from "./views/feedback.js";
 import { renderFleet, setConnStatus } from "./views/fleet.js";
 import {
   applyInspectorTab,
@@ -31,6 +32,8 @@ import {
   renderAgentCardInspector,
   renderApprovals,
 } from "./views/inspector.js";
+import { createMeshActions } from "./views/mesh-actions.js";
+import { getSelectedAgentDescriptor, renderMeshTargetBar } from "./views/mesh.js";
 
 let cachedDemoTier2 = null;
 
@@ -38,12 +41,41 @@ function appendMessage(entry) {
   appendChatMessage(entry, handleGenUiAction);
 }
 
+function getSelfPrHandlers() {
+  return {
+    onApprove: (run) => void handleSelfPrDecision(run, "approve"),
+    onReject: (run) => void handleSelfPrDecision(run, "reject"),
+    onHotReload: (run) => void handleHotReload(run),
+  };
+}
+
+function refreshApprovalsView() {
+  renderApprovals(decideApproval, getSelfPrHandlers());
+}
+
+function refreshMeshBar() {
+  renderMeshTargetBar({
+    onSelectHost: (hostId) => void selectHarness(hostId),
+    onSelectAgent: (agent) => {
+      state.selectedAgentId = agent.agentId;
+      state.selectedProvider = agent.provider;
+      refreshFleetView();
+    },
+  });
+}
+
 function refreshFleetView() {
   renderFleet({
-    onSelectHarness: selectHarness,
+    onSelectHarness: (hostId) => void selectHarness(hostId),
+    onSelectAgent: (hostId, agent) => {
+      state.selectedAgentId = agent.agentId;
+      state.selectedProvider = agent.provider;
+      void selectHarness(hostId, agent);
+    },
     onTriggerOps: triggerOpsControl,
     onMobileOpenChat: () => applyMobileView("chat"),
   });
+  refreshMeshBar();
 }
 
 function handleStreamPayload(harnessId, payload) {
@@ -69,6 +101,26 @@ async function handleGenUiAction(evt) {
     });
     return;
   }
+  if (evt.actionId.startsWith("selfpr.inspect:")) {
+    document.querySelector(".workbench")?.classList.remove("tablet-show-fleet");
+    if (window.innerWidth <= 768) {
+      applyMobileView("approvals");
+    } else {
+      applyInspectorTab("approvals");
+    }
+    $("inspector-self-pr-list")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    return;
+  }
+  if (evt.actionId.startsWith("selfpr.approve:") || evt.actionId.startsWith("selfpr.reject:")) {
+    const decision = evt.actionId.startsWith("selfpr.approve:") ? "approve" : "reject";
+    const run = evt.payload?.run;
+    if (run) await handleSelfPrDecision(run, decision);
+    return;
+  }
+  if (evt.actionId.startsWith("selfpr.hot_reload:")) {
+    await handleHotReload(evt.payload?.run || null);
+    return;
+  }
   if (evt.actionId.startsWith("approve:") || evt.actionId.startsWith("reject:")) {
     const [decision, id] = evt.actionId.split(":");
     await decideApproval(id, decision === "approve" ? "approve" : "reject", "");
@@ -92,15 +144,36 @@ async function refreshApprovals(harnessId) {
     const approvals = await fetchHarnessApprovals(harnessId);
     if (approvals) {
       state.approvals = approvals;
-      renderApprovals(decideApproval);
+      refreshApprovalsView();
     }
   } catch {
     // Ignore transient network errors
   }
 }
 
-async function selectHarness(harnessId) {
+async function refreshHostAgents(harnessId) {
+  if (!harnessId || state.demoMode) return;
+  try {
+    const agents = await fetchHostAgents(harnessId);
+    if (agents) {
+      state.hostAgents[harnessId] = agents;
+      refreshFleetView();
+    }
+  } catch {
+    // Ignore transient network errors
+  }
+}
+
+async function selectHarness(harnessId, explicitAgent = null) {
   state.selectedHarnessId = harnessId;
+  if (explicitAgent) {
+    state.selectedAgentId = explicitAgent.agentId;
+    state.selectedProvider = explicitAgent.provider;
+  } else {
+    const selected = getSelectedAgentDescriptor();
+    state.selectedAgentId = selected?.agentId || null;
+    state.selectedProvider = selected?.provider || "antigravity";
+  }
   const h = state.harnesses.find((x) => x.harnessId === harnessId);
   $("active-harness-title").textContent = h ? `${h.displayName} (${h.harnessId})` : harnessId;
   const badge = $("active-channel-badge");
@@ -112,15 +185,23 @@ async function selectHarness(harnessId) {
   refreshFleetView();
   renderAgentCardInspector();
   if (!state.demoMode && harnessId) {
-    await refreshApprovals(harnessId);
+    await Promise.all([refreshApprovals(harnessId), refreshHostAgents(harnessId)]);
   }
 }
+
+const { handleSelfPrDecision, handleHotReload, executeMeshAction } = createMeshActions({
+  appendMessage,
+  decideApproval,
+  refreshApprovalsView,
+  onRetryLive: () => void loadLiveFleet(),
+  onOpenDemo: () => void enableDemoMode(true),
+});
 
 async function decideApproval(approvalId, decision, reason) {
   if (state.demoMode) {
     const target = state.approvals.find((a) => a.approvalId === approvalId);
     if (target) target.status = decision === "approve" ? "approved" : "rejected";
-    renderApprovals(decideApproval);
+    refreshApprovalsView();
     appendMessage({
       role: "ROLE_AGENT",
       harnessId: state.selectedHarnessId || "cloud-dev",
@@ -202,8 +283,17 @@ async function connectHarnessWebSocket() {
     onFrame: (id, frame) => {
       if (state.selectedHarnessId !== id) return;
       if (frame.type === "session.snapshot") {
+        if (Array.isArray(frame.agents)) {
+          state.hostAgents[id] = frame.agents;
+          refreshFleetView();
+        }
         state.approvals = frame.pendingApprovals || [];
-        renderApprovals(decideApproval);
+        refreshApprovalsView();
+      } else if (frame.type === "presence.update" || frame.type === "card.update") {
+        if (Array.isArray(frame.agents)) {
+          state.hostAgents[id] = frame.agents;
+          refreshFleetView();
+        }
       } else if (frame.type === "a2a.stream_event") {
         handleStreamPayload(id, frame.payload);
       } else if (frame.type === "approval.requested") {
@@ -213,25 +303,123 @@ async function connectHarnessWebSocket() {
   });
 }
 
+function setComposerMode(mode) {
+  const next = mode === "steer" ? "steer" : "prompt";
+  state.composerMode = next;
+  document.querySelectorAll("[data-mesh-mode]").forEach((btn) => {
+    const isActive = btn.dataset.meshMode === next;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-pressed", String(isActive));
+  });
+  const input = $("chat-input");
+  if (input) {
+    input.placeholder =
+      next === "steer"
+        ? "Send mid-turn Steer guidance to active remote session..."
+        : "Send prompt to selected remote ACP agent...";
+  }
+}
+
+function resetLiveState() {
+  if (state.sessionWsHandle) {
+    state.sessionWsHandle.close();
+    state.sessionWsHandle = null;
+  }
+  state.harnesses = [];
+  state.hostAgents = {};
+  state.selectedHarnessId = null;
+  state.selectedAgentId = null;
+  state.selectedProvider = "antigravity";
+  state.approvals = [];
+  state.selfPrRuns = [];
+  state.aclRules = [];
+  setComposerMode("prompt");
+  const titleEl = $("active-harness-title");
+  if (titleEl) titleEl.textContent = "Select a Harness";
+  const badge = $("active-channel-badge");
+  if (badge) badge.classList.add("hidden");
+  const sseLog = $("a2a-sse-log");
+  if (sseLog) sseLog.textContent = "";
+  clearChatStream(handleGenUiAction);
+  refreshFleetView();
+  refreshApprovalsView();
+  renderAgentCardInspector();
+  renderAclList();
+}
+
 async function loadLiveFleet() {
   try {
     const result = await fetchFleetAndAcl();
     if (!result.ok) {
-      setConnStatus("Demo Ready (Sign In)", false);
-      await enableDemoMode(true);
+      state.demoMode = false;
+      $("demo-toggle-btn").textContent = "Demo Preview";
+      resetLiveState();
+      const isAuth = result.status === 401 || result.status === 403;
+      setConnStatus(isAuth ? "Sign In Required" : `HTTP ${result.status}`, false);
+      showAppBanner({
+        severity: isAuth ? "warn" : "error",
+        title: isAuth
+          ? `HTTP ${result.status} — Sign In Required`
+          : `HTTP ${result.status} — Relay Hub Error`,
+        detail: result.error || "Unable to reach /api/v1/harnesses.",
+        onRetry: () => void loadLiveFleet(),
+        onOpenDemo: () => void enableDemoMode(true),
+      });
       return;
     }
+
+    hideAppBanner();
     state.demoMode = false;
+    $("demo-toggle-btn").textContent = "Demo Preview";
     state.harnesses = result.harnesses;
+    state.hostAgents = {};
+    for (const h of result.harnesses) {
+      if (Array.isArray(h.agents)) state.hostAgents[h.harnessId] = h.agents;
+    }
     state.aclRules = result.aclRules;
     setConnStatus("Live Hub", true);
+
+    if (state.harnesses.length === 0) {
+      state.selectedHarnessId = null;
+      state.selectedAgentId = null;
+      state.selectedProvider = "antigravity";
+      state.approvals = [];
+      state.selfPrRuns = [];
+      const titleEl = $("active-harness-title");
+      if (titleEl) titleEl.textContent = "Select a Harness";
+      $("active-channel-badge")?.classList.add("hidden");
+      refreshFleetView();
+      refreshApprovalsView();
+      renderAgentCardInspector();
+      renderAclList();
+      renderChatStream(handleGenUiAction);
+      return;
+    }
+
     refreshFleetView();
     renderAclList();
-    if (state.harnesses.length > 0 && !state.selectedHarnessId) {
+    if (
+      !state.selectedHarnessId ||
+      !state.harnesses.some((h) => h.harnessId === state.selectedHarnessId)
+    ) {
       await selectHarness(state.harnesses[0].harnessId);
+    } else {
+      refreshApprovalsView();
+      renderAgentCardInspector();
     }
-  } catch {
-    await enableDemoMode(true);
+    renderChatStream(handleGenUiAction);
+  } catch (err) {
+    state.demoMode = false;
+    $("demo-toggle-btn").textContent = "Demo Preview";
+    resetLiveState();
+    setConnStatus("Network Error", false);
+    showAppBanner({
+      severity: "error",
+      title: "Network Error — Relay Hub Unreachable",
+      detail: err instanceof Error ? err.message : "Failed to fetch live fleet.",
+      onRetry: () => void loadLiveFleet(),
+      onOpenDemo: () => void enableDemoMode(true),
+    });
   }
 }
 
@@ -239,20 +427,27 @@ async function enableDemoMode(on) {
   state.demoMode = on;
   $("demo-toggle-btn").textContent = on ? "Exit Demo" : "Demo Preview";
   if (on) {
+    hideAppBanner();
     const { createDemoFixtures } = await import("./demo-fixtures.js");
     const fixtures = createDemoFixtures(location.origin);
     cachedDemoTier2 = fixtures.tier2Widget;
     state.harnesses = fixtures.harnesses;
+    state.hostAgents = {};
+    for (const h of fixtures.harnesses) {
+      if (Array.isArray(h.agents)) state.hostAgents[h.harnessId] = h.agents;
+    }
     state.approvals = fixtures.approvals;
+    state.selfPrRuns = fixtures.selfPrRuns || [];
     state.aclRules = fixtures.aclRules;
     state.messages = fixtures.messages;
     setConnStatus("Demo Preview", true);
     await selectHarness("cloud-dev");
-    renderApprovals(decideApproval);
+    refreshApprovalsView();
     renderAclList();
     renderChatStream(handleGenUiAction);
   } else {
-    clearChatStream(handleGenUiAction);
+    hideAppBanner();
+    resetLiveState();
     await loadLiveFleet();
   }
 }
@@ -283,6 +478,13 @@ $("refresh-btn").addEventListener("click", () => {
   if (!state.demoMode) void loadLiveFleet();
 });
 $("connect-ws-btn").addEventListener("click", () => void connectHarnessWebSocket());
+$("tablet-fleet-btn")?.addEventListener("click", () => {
+  const wb = document.querySelector(".workbench");
+  if (!wb) return;
+  const showingFleet = wb.classList.toggle("tablet-show-fleet");
+  const btn = $("tablet-fleet-btn");
+  if (btn) btn.textContent = showingFleet ? "Inspector" : "Fleet";
+});
 
 $("chat-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -290,33 +492,26 @@ $("chat-form").addEventListener("submit", async (ev) => {
   const text = input.value.trim();
   if (!text) return;
   input.value = "";
-  const harnessId = state.selectedHarnessId || "cloud-dev";
-  appendMessage({ role: "ROLE_USER", harnessId, text, ts: Date.now() });
+  await executeMeshAction(state.composerMode || "prompt", text);
+});
 
-  if (state.demoMode) {
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId,
-      state: "TASK_STATE_COMPLETED",
-      text: `[Demo A2A v1.0] Executed '${text}' on ${harnessId} via outbound Hibernation relay.`,
-      ts: Date.now(),
-    });
-    return;
-  }
+document.querySelectorAll("[data-mesh-mode]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const mode = btn.dataset.meshMode;
+    if (!mode) return;
+    setComposerMode(mode);
+    $("chat-input")?.focus();
+  });
+});
 
-  const res = await postA2aStreamingMessage(harnessId, text);
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId,
-      state: "TASK_STATE_FAILED",
-      text: err.error?.message || `HTTP ${res.status}`,
-      ts: Date.now(),
-    });
-    return;
-  }
-  await consumeSseResponse(res, (frame) => handleStreamPayload(harnessId, frame));
+document.querySelectorAll("[data-mesh-action]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const action = btn.dataset.meshAction;
+    if (!action) return;
+    const input = $("chat-input");
+    const text = input ? input.value.trim() : "";
+    await executeMeshAction(action, text);
+  });
 });
 
 $("a2a-dispatch-btn").addEventListener("click", async () => {
@@ -361,6 +556,18 @@ $("pair-open-btn").addEventListener("click", () => {
   $("pair-result").classList.add("hidden");
 });
 $("pair-close-btn").addEventListener("click", () => $("pair-modal").classList.add("hidden"));
+$("pair-copy-btn")?.addEventListener("click", async () => {
+  const cmdEl = $("pair-command");
+  const cmd = cmdEl?.textContent || "";
+  if (!cmd) return;
+  const outcome = await copyTextWithFallback(cmd, cmdEl);
+  const btn = $("pair-copy-btn");
+  if (!btn || outcome === "empty") return;
+  btn.textContent = outcome === "copied" ? "Copied" : "Selected — Press Ctrl/Cmd+C";
+  setTimeout(() => {
+    btn.textContent = "Copy";
+  }, outcome === "copied" ? 1400 : 2200);
+});
 $("pair-generate-btn").addEventListener("click", async () => {
   const channel = $("pair-channel").value;
   const suggestedId = $("pair-suggested-id").value.trim() || undefined;

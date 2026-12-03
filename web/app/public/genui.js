@@ -13,6 +13,7 @@ import {
   buildSandboxedTier2Srcdoc,
   validateTier2Html,
 } from "./genui-policy.js";
+import { copyTextWithFallback } from "./views/feedback.js";
 
 /**
  * Single global delegated `window.message` dispatcher for all Tier 2 sandboxed iframes.
@@ -233,25 +234,25 @@ function renderCardBlock(block, onAction) {
       const head = el("div", "code-head");
       const label = [block.filename, block.language].filter(Boolean).join(" · ") || "code";
       head.appendChild(el("span", "mono", label));
-      const copyBtn = el("button", "btn btn-ghost btn-sm", "Copy");
-      copyBtn.type = "button";
-      copyBtn.addEventListener("click", () => {
-        navigator.clipboard?.writeText(block.code || "").then(() => {
-          copyBtn.textContent = "Copied";
-          setTimeout(() => {
-            copyBtn.textContent = "Copy";
-          }, 1200);
-        });
-      });
-      head.appendChild(copyBtn);
-      box.appendChild(head);
-
       const pre = el("pre", "code-pre");
       const code = el("code", "", block.code || "");
       if (block.max_lines) {
         pre.style.maxHeight = `${Math.max(4, Number(block.max_lines)) * 18}px`;
       }
       pre.appendChild(code);
+
+      const copyBtn = el("button", "btn btn-ghost btn-sm", "Copy");
+      copyBtn.type = "button";
+      copyBtn.addEventListener("click", async () => {
+        const outcome = await copyTextWithFallback(block.code || "", code);
+        if (outcome === "empty") return;
+        copyBtn.textContent = outcome === "copied" ? "Copied" : "Selected — Press Ctrl/Cmd+C";
+        setTimeout(() => {
+          copyBtn.textContent = "Copy";
+        }, outcome === "copied" ? 1400 : 2200);
+      });
+      head.appendChild(copyBtn);
+      box.appendChild(head);
       box.appendChild(pre);
       return box;
     }
@@ -342,7 +343,7 @@ export function renderTier2Widget(widget, onAction) {
   // HARD SECURITY INVARIANT: NEVER add allow-same-origin, allow-top-navigation, allow-forms, or allow-popups!
   iframe.setAttribute("sandbox", TIER2_IFRAME_SANDBOX);
   iframe.setAttribute("referrerpolicy", "no-referrer");
-  iframe.style.height = `${Math.min(Math.max(Number(widget.max_height_px || 260), 120), 600)}px`;
+  iframe.style.height = `${Math.min(Math.max(Number(widget.max_height_px || 260) + 24, 144), 624)}px`;
   iframe.srcdoc = buildSandboxedTier2Srcdoc(widget.html, widgetId);
 
   ensureTier2DelegatedListener();

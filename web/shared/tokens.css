@@ -30,27 +30,27 @@
   --sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   --mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* Brand & Accents (Ice Cyan + Jade) */
-  --accent: light-dark(#0284c7, #38bdf8);
-  --accent-strong: light-dark(#0369a1, #7dd3fc);
-  --accent-2: light-dark(#059669, #34d399);
-  --accent-soft: light-dark(rgba(2, 132, 199, 0.10), rgba(56, 189, 248, 0.14));
-  --accent-ring: light-dark(rgba(2, 132, 199, 0.34), rgba(56, 189, 248, 0.42));
+  /* Brand & Accents (Ice Cyan + Jade, WCAG AA >= 4.5:1 across Light & Dark) */
+  --accent: light-dark(#0369a1, #38bdf8);
+  --accent-strong: light-dark(#075985, #7dd3fc);
+  --accent-2: light-dark(#047857, #34d399);
+  --accent-soft: light-dark(rgba(3, 105, 161, 0.11), rgba(56, 189, 248, 0.14));
+  --accent-ring: light-dark(rgba(3, 105, 161, 0.36), rgba(56, 189, 248, 0.42));
   --on-accent: light-dark(#ffffff, #04101c);
 
-  /* Dual-Channel Semantic Tokens (dev = Amber, stable = Emerald) */
-  --dev-fg: light-dark(#b45309, #fbbf24);
-  --dev-bg: light-dark(rgba(245, 158, 11, 0.13), rgba(245, 158, 11, 0.16));
-  --stable-fg: light-dark(#047857, #34d399);
-  --stable-bg: light-dark(rgba(16, 185, 129, 0.13), rgba(16, 185, 129, 0.16));
+  /* Dual-Channel Semantic Tokens (dev = Amber, stable = Emerald, WCAG AA >= 5.7:1) */
+  --dev-fg: light-dark(#92400e, #fbbf24);
+  --dev-bg: light-dark(rgba(245, 158, 11, 0.14), rgba(245, 158, 11, 0.16));
+  --stable-fg: light-dark(#065f46, #34d399);
+  --stable-bg: light-dark(rgba(16, 185, 129, 0.14), rgba(16, 185, 129, 0.16));
 
-  /* Status Semantics */
-  --danger-fg: light-dark(#be123c, #fb7185);
-  --danger-bg: light-dark(rgba(225, 29, 72, 0.11), rgba(244, 63, 94, 0.16));
-  --warn-fg: light-dark(#a16207, #facc15);
-  --warn-bg: light-dark(rgba(234, 179, 8, 0.13), rgba(234, 179, 8, 0.16));
-  --ok-fg: light-dark(#15803d, #4ade80);
-  --ok-bg: light-dark(rgba(34, 197, 94, 0.12), rgba(34, 197, 94, 0.15));
+  /* Status Semantics (WCAG AA >= 5.7:1 on tinted badges) */
+  --danger-fg: light-dark(#9f1239, #fb7185);
+  --danger-bg: light-dark(rgba(225, 29, 72, 0.12), rgba(244, 63, 94, 0.16));
+  --warn-fg: light-dark(#854d0e, #facc15);
+  --warn-bg: light-dark(rgba(234, 179, 8, 0.15), rgba(234, 179, 8, 0.16));
+  --ok-fg: light-dark(#166534, #4ade80);
+  --ok-bg: light-dark(rgba(34, 197, 94, 0.13), rgba(34, 197, 94, 0.15));
   --status-online: #10b981;
   --status-online-ring: rgba(16, 185, 129, 0.28);
   --status-offline: #64748b;

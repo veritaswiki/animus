@@ -39,6 +39,60 @@ export function jsonResponse(
   });
 }
 
+const HTTP_STATUS_TITLES: Record<number, string> = {
+  400: "Bad Request",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "Not Found",
+  405: "Method Not Allowed",
+  409: "Conflict",
+  410: "Gone",
+  415: "Unsupported Media Type",
+  422: "Unprocessable Entity",
+  429: "Too Many Requests",
+  500: "Internal Server Error",
+  502: "Bad Gateway",
+  503: "Service Unavailable",
+  504: "Gateway Timeout",
+};
+
+/**
+ * RFC 9457 Problem Details (`application/problem+json`) with backwards-compatible `error` envelope
+ * and W3C Trace Context `traceparent`, aligned with `contracts/openapi/animus-daemon.openapi.yaml`.
+ */
+export function problemJsonResponse(params: {
+  status: number;
+  code: string;
+  detail: string;
+  title?: string;
+  traceparent?: string;
+  extraHeaders?: Record<string, string>;
+}): Response {
+  const slug = params.code.toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+  const body: Record<string, unknown> = {
+    type: `https://animus.wiki/problems/${slug}`,
+    title: params.title ?? HTTP_STATUS_TITLES[params.status] ?? "Error",
+    status: params.status,
+    detail: params.detail,
+    error: {
+      code: params.code,
+      message: params.detail,
+    },
+  };
+  if (params.traceparent) {
+    body.traceparent = params.traceparent;
+  }
+  return new Response(JSON.stringify(body), {
+    status: params.status,
+    headers: {
+      "content-type": "application/problem+json; charset=utf-8",
+      "cache-control": "no-store",
+      ...(params.traceparent ? { traceparent: params.traceparent } : {}),
+      ...params.extraHeaders,
+    },
+  });
+}
+
 export function formatA2aError(
   binding: A2aBinding,
   rpcId: JsonRpcId,

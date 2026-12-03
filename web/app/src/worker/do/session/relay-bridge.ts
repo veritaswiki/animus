@@ -492,6 +492,78 @@ export class RelayBridge {
     }
   }
 
+  async invokeHarnessSync(params: {
+    active: { ws: WebSocket; meta: HarnessWsAttachment };
+    caller: RelayCaller;
+    method: string;
+    requestParams: Record<string, unknown>;
+    a2aExtensions: string[];
+    traceparent?: string;
+    streaming?: boolean;
+  }): Promise<{
+    streamId: string;
+    result?: unknown;
+    error?: A2aStructuredError;
+    activatedExtensions?: string[];
+  }> {
+    const streamId = crypto.randomUUID();
+    const now = Date.now();
+    this.store.insertInflightCall({
+      streamId,
+      callerKind: params.caller.kind === "harness" ? "a2a_peer" : "http_sync",
+      callerId: params.caller.id,
+      a2aMethod: params.method,
+      taskId: typeof params.requestParams.id === "string" ? params.requestParams.id : null,
+      now,
+    });
+    await this.scheduleGc(now);
+
+    const envelope: RelayEnvelope = {
+      v: 1,
+      type: "a2a.request",
+      streamId,
+      traceparent: params.traceparent,
+      caller: params.caller,
+      a2aVersion: A2A_WIRE_VERSION,
+      a2aExtensions: params.a2aExtensions,
+      method: params.method,
+      params: params.requestParams,
+      streaming: Boolean(params.streaming),
+    };
+
+    if (params.streaming) {
+      this.sendFrameToHarness(params.active.ws, envelope);
+      return { streamId };
+    }
+
+    const timeoutMs = Math.max(1000, Number(this.env.ANIMUS_SYNC_TIMEOUT_MS || 120_000));
+    const waitPromise = new Promise<{
+      result?: unknown;
+      error?: A2aStructuredError;
+      activatedExtensions?: string[];
+    }>((resolve) => {
+      const timer = setTimeout(() => {
+        this.syncWaiters.delete(streamId);
+        this.store.deleteInflightCall(streamId);
+        resolve({
+          error: makeA2aError({
+            code: A2A_ERROR_CODES.INTERNAL_ERROR,
+            httpStatus: 504,
+            status: "DEADLINE_EXCEEDED",
+            reason: "DEADLINE_EXCEEDED",
+            domain: "animus.wiki",
+            message: "Timed out waiting for remote Animus daemon response.",
+          }),
+        });
+      }, timeoutMs);
+      this.syncWaiters.set(streamId, { resolve, timer });
+    });
+
+    this.sendFrameToHarness(params.active.ws, envelope);
+    const outcome = await waitPromise;
+    return { streamId, ...outcome };
+  }
+
   failAllInflightOnDisconnect(): void {
     const offlineErr = makeA2aError({
       code: A2A_ERROR_CODES.HARNESS_OFFLINE,

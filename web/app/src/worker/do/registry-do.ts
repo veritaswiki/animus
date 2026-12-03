@@ -9,6 +9,7 @@
  */
 
 import type { HarnessHealth } from "../../shared/a2a.ts";
+import type { MeshAgentDescriptor } from "../../shared/mesh.ts";
 import { jsonResponse, safeJsonParse } from "../lib/http.ts";
 import { logSecure } from "../security/logger.ts";
 import type { Env, FleetWsAttachment } from "../types.ts";
@@ -89,7 +90,7 @@ export class RegistryDO {
         return jsonResponse({ harnesses: this.store.listAllHarnesses() });
       }
 
-      const harnessMatch = path.match(/^\/internal\/harnesses\/([^/]+)(?:\/(presence|revoke))?$/);
+      const harnessMatch = path.match(/^\/internal\/harnesses\/([^/]+)(?:\/(presence|revoke|agents))?$/);
       if (harnessMatch) {
         const harnessId = decodeURIComponent(harnessMatch[1]!);
         const subAction = harnessMatch[2];
@@ -100,6 +101,25 @@ export class RegistryDO {
           return jsonResponse({ harness });
         }
 
+        if (method === "GET" && subAction === "agents") {
+          const harness = this.store.getHarness(harnessId);
+          if (!harness) return jsonResponse({ error: "Harness not found" }, 404);
+          const agents =
+            harness.status === "online"
+              ? harness.agents
+              : harness.agents.map((a) => ({
+                  ...a,
+                  available: false,
+                  status: "offline" as const,
+                }));
+          return jsonResponse({
+            hostId: harness.harnessId,
+            status: harness.status,
+            activeEpoch: harness.activeEpoch,
+            agents,
+          });
+        }
+
         if (method === "POST" && subAction === "presence") {
           const body = (await request.json()) as {
             status: "online" | "offline" | "draining";
@@ -107,6 +127,7 @@ export class RegistryDO {
             agentCardJson?: string;
             cardEtag?: string;
             health?: HarnessHealth;
+            agents?: MeshAgentDescriptor[];
           };
           const now = Date.now();
           const res = this.store.updatePresence(harnessId, body, now);
@@ -119,8 +140,9 @@ export class RegistryDO {
             epoch: res.nextEpoch,
             lastSeenAt: now,
             health: body.health ?? null,
+            ...(res.agents !== undefined ? { agents: res.agents } : {}),
           });
-          return jsonResponse({ ok: true });
+          return jsonResponse({ ok: true, agentsCount: res.agents?.length });
         }
 
         if (method === "POST" && subAction === "revoke") {

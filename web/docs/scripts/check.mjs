@@ -20,12 +20,12 @@ execFileSync(process.execPath, [resolve("scripts/build.mjs")], { stdio: "inherit
 
 // 3. Verify all built pages exist, contain expected content, zero external CDNs, and zero inline styles
 const expectedTopics = [
-  { file: "index.html", mustContain: ["<title>Animus", "Harness²", "FreeHand", "MyGo", "A2A v1.0.1", `v${WORKSPACE_VERSION}`] },
-  { file: "docs/architecture/index.html", mustContain: ["Harness²", "FreeHand", "MyGo", "process-per-session", "UiArtifactRef"] },
+  { file: "index.html", mustContain: ["<title>Animus", "Multi-ACP", "Cognitive Memory", "Self-PR", "MyGo", "A2A v1.0.1", "zstd", `v${WORKSPACE_VERSION}`] },
+  { file: "docs/architecture/index.html", mustContain: ["Harness²", "FreeHand", "MyGo", "process-per-session", "UiArtifactRef", "AiMemoryFrame", "CausalMemoryEdge", "SelfPrRun", "hot-reload"] },
   { file: "docs/channels/index.html", mustContain: ["17421", "17420", ".animus-dev", "wiki.veritas.animus", "dev-ctyun.sh"] },
-  { file: "docs/a2a/index.html", mustContain: ["A2A-Version: 1.0", "/.well-known/agent-card.json", "SendStreamingMessage", "deploy-cf.mjs", "Cloudflare"] },
-  { file: "docs/security/index.html", mustContain: ["Varlock", "@secret:", "SCRUB_ENV", "allow-scripts", "privacy-scan.sh"] },
-  { file: "docs/releases/index.html", mustContain: ["https://github.com/veritaswiki/animus/releases", "SHA256SUMS", "install-stable-macos.sh", "--rollback", `v${WORKSPACE_VERSION}`] },
+  { file: "docs/a2a/index.html", mustContain: ["A2A-Version: 1.0", "/.well-known/agent-card.json", "SendStreamingMessage", "/api/mesh/dispatch", "/api/hosts/:hostId/agents", "deploy-cf.mjs", "Cloudflare"] },
+  { file: "docs/security/index.html", mustContain: ["Varlock", "@secret:", "SCRUB_ENV", "allow-scripts", "privacy-scan.sh", "forbid(unsafe_code)", "Gate 11"] },
+  { file: "docs/releases/index.html", mustContain: ["https://github.com/veritaswiki/animus/releases", "SHA256SUMS", "install-stable-macos.sh", "--rollback", "tar.zst", "sbom.cdx.json", "Route A", `v${WORKSPACE_VERSION}`] },
   { file: "404.html", mustContain: ["404", "Return Home"] },
 ];
 

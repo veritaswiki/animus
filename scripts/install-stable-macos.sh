@@ -3,7 +3,12 @@
 # Animus macOS Stable Channel Installer & Atomic Rollback Tool
 #
 # Strict guarantees:
-#   - Installs ONLY official GitHub Release artifacts (verifies SHA256SUMS).
+#   - Installs ONLY official GitHub Release artifacts (verifies SHA256SUMS & codesign).
+#   - Prefers ultra-compact `.tar.zst` archives when `zstd` is installed and listed
+#     in Release `SHA256SUMS`, seamlessly falling back to `.tar.gz`.
+#   - Supports Route A Multicall package layout (`animus`, standalone `<2ms` `animus-hook`,
+#     and symlink `animus-daemon -> animus` for 100% LaunchAgent & CLI compatibility)
+#     as well as legacy dual-binary releases.
 #   - Targets ONLY the `stable` channel:
 #       App:      /Applications/Animus.app (wiki.veritas.animus)
 #       Profile:  $HOME/.animus/
@@ -91,6 +96,39 @@ atomic_install_binary() {
   mv -f "${stage}" "${dst}"
 }
 
+atomic_install_symlink() {
+  local link_target="$1"
+  local dst="$2"
+  local dst_dir
+  dst_dir="$(dirname "${dst}")"
+  local base
+  base="$(basename "${dst}")"
+  local stage="${dst_dir}/.${base}.symlink.$$"
+  rm -f "${stage}"
+  ln -s "${link_target}" "${stage}"
+  mv -f "${stage}" "${dst}"
+}
+
+extract_archive() {
+  local archive="$1"
+  local dest="$2"
+  if [[ "${archive}" == *.tar.zst ]]; then
+    zstd -dc "${archive}" | tar -xf - -C "${dest}"
+  else
+    tar -xzf "${archive}" -C "${dest}"
+  fi
+}
+
+select_archive_format() {
+  local base_name="$1"
+  local sums_path="$2"
+  if command -v zstd >/dev/null 2>&1 && grep -qE "[[:space:]]${base_name}\.tar\.zst$" "${sums_path}"; then
+    printf '%s.tar.zst\n' "${base_name}"
+  else
+    printf '%s.tar.gz\n' "${base_name}"
+  fi
+}
+
 resolve_rollback_bin_backup() {
   if [[ -f "${PREV_VERSION_FILE}" ]]; then
     local prev_ver
@@ -145,7 +183,13 @@ EOF
     mkdir -p "${BIN_DIR}"
     local restored_count=0
     for bin_name in "${BINARIES[@]}"; do
-      if [[ -f "${latest_bin_backup}/${bin_name}" ]]; then
+      if [[ -L "${latest_bin_backup}/${bin_name}" ]]; then
+        local target_link
+        target_link="$(readlink "${latest_bin_backup}/${bin_name}")"
+        echo "[install-stable] Restoring symlink ${BIN_DIR}/${bin_name} -> ${target_link}"
+        atomic_install_symlink "${target_link}" "${BIN_DIR}/${bin_name}"
+        restored_count=$((restored_count + 1))
+      elif [[ -f "${latest_bin_backup}/${bin_name}" ]]; then
         echo "[install-stable] Restoring binary ${BIN_DIR}/${bin_name} <- ${latest_bin_backup}/${bin_name}"
         atomic_install_binary "${latest_bin_backup}/${bin_name}" "${BIN_DIR}/${bin_name}"
         restored_count=$((restored_count + 1))
@@ -205,8 +249,8 @@ if [[ "${ARCH}" != "arm64" && "${DRY_RUN}" != "true" ]]; then
 fi
 
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
-APP_ARCHIVE="Animus-${VERSION}-darwin-arm64.tar.gz"
-RUST_ARCHIVE="animus-${VERSION}-aarch64-apple-darwin.tar.gz"
+APP_BASE="Animus-${VERSION}-darwin-arm64"
+RUST_BASE="animus-${VERSION}-aarch64-apple-darwin"
 SUMS_FILE="SHA256SUMS"
 
 PREV_VER="initial"
@@ -216,14 +260,20 @@ if [[ -f "${VERSION_FILE}" ]]; then
 fi
 
 if [[ "${DRY_RUN}" == "true" ]]; then
+  PREFERRED_EXT="tar.gz"
+  if command -v zstd >/dev/null 2>&1; then
+    PREFERRED_EXT="tar.zst (fallback: tar.gz)"
+  fi
   cat <<EOF
 [dry-run] Channel:       stable (ANIMUS_CHANNEL=stable)
 [dry-run] Release:       ${REPO} @ ${VERSION}
+[dry-run] Archive mode:  ${PREFERRED_EXT}
 [dry-run] Downloads:     ${BASE_URL}/${SUMS_FILE}
-                         ${BASE_URL}/${APP_ARCHIVE}
-                         ${BASE_URL}/${RUST_ARCHIVE}
+                         ${BASE_URL}/${APP_BASE}.tar.{zst|gz}
+                         ${BASE_URL}/${RUST_BASE}.tar.{zst|gz}
+[dry-run] Verification:  shasum -a 256 -c SHA256SUMS + codesign --verify --deep --strict Animus.app
 [dry-run] App target:    ${APP_TARGET} (previous saved to ${APP_PREV})
-[dry-run] Bin target:    ${BIN_DIR}/{animus,animus-daemon,animus-hook} (previous backed up to ${BACKUP_ROOT}/bin-${PREV_VER}/)
+[dry-run] Bin target:    ${BIN_DIR}/{animus,animus-daemon,animus-hook} (Route A multicall symlink supported; backup: ${BACKUP_ROOT}/bin-${PREV_VER}/)
 [dry-run] Profile dir:   ${PROFILE_DIR} (config backed up under ${BACKUP_ROOT}/config-${PREV_VER}-<stamp>/)
 EOF
   exit 0
@@ -232,15 +282,20 @@ fi
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "${WORKDIR}"' EXIT
 
-echo "[install-stable] Downloading ${VERSION} artifacts from ${REPO}..."
+echo "[install-stable] Downloading ${VERSION} checksums from ${REPO}..."
 curl -fsSL "${BASE_URL}/${SUMS_FILE}" -o "${WORKDIR}/${SUMS_FILE}"
+
+APP_ARCHIVE="$(select_archive_format "${APP_BASE}" "${WORKDIR}/${SUMS_FILE}")"
+RUST_ARCHIVE="$(select_archive_format "${RUST_BASE}" "${WORKDIR}/${SUMS_FILE}")"
+
+echo "[install-stable] Downloading ${APP_ARCHIVE} and ${RUST_ARCHIVE}..."
 curl -fsSL "${BASE_URL}/${APP_ARCHIVE}" -o "${WORKDIR}/${APP_ARCHIVE}"
 curl -fsSL "${BASE_URL}/${RUST_ARCHIVE}" -o "${WORKDIR}/${RUST_ARCHIVE}"
 
 echo "[install-stable] Verifying SHA256SUMS..."
 (
   cd "${WORKDIR}"
-  grep -E "(${APP_ARCHIVE}|${RUST_ARCHIVE})$" "${SUMS_FILE}" > SHA256SUMS.filtered
+  grep -E "[[:space:]](${APP_ARCHIVE}|${RUST_ARCHIVE})$" "${SUMS_FILE}" > SHA256SUMS.filtered
   if [[ "$(wc -l < SHA256SUMS.filtered | tr -d ' ')" -ne 2 ]]; then
     echo "[install-stable] ERROR: expected release archives missing from SHA256SUMS." >&2
     exit 1
@@ -259,33 +314,39 @@ if [[ -f "${PROFILE_DIR}/config.toml" ]]; then
   echo "[install-stable] Backed up config.toml to ${BACKUP_DIR}/"
 fi
 
-# Atomically back up existing CLI/Daemon/Hook binaries before overwriting
+# Atomically back up existing CLI/Daemon/Hook binaries & symlinks before overwriting
 BIN_BACKUP_DIR="${BACKUP_ROOT}/bin-${PREV_VER}"
 BIN_BACKUP_STAGE="${BACKUP_ROOT}/.bin-${PREV_VER}.staging.$$"
 rm -rf "${BIN_BACKUP_STAGE}"
 mkdir -p "${BIN_BACKUP_STAGE}"
 backed_up_bins=0
 for bin_name in "${BINARIES[@]}"; do
-  if [[ -f "${BIN_DIR}/${bin_name}" ]]; then
-    cp -p "${BIN_DIR}/${bin_name}" "${BIN_BACKUP_STAGE}/${bin_name}"
+  if [[ -L "${BIN_DIR}/${bin_name}" || -f "${BIN_DIR}/${bin_name}" ]]; then
+    cp -Pp "${BIN_DIR}/${bin_name}" "${BIN_BACKUP_STAGE}/${bin_name}"
     backed_up_bins=$((backed_up_bins + 1))
   fi
 done
 if [[ "${backed_up_bins}" -gt 0 ]]; then
   rm -rf "${BIN_BACKUP_DIR}"
   mv "${BIN_BACKUP_STAGE}" "${BIN_BACKUP_DIR}"
-  echo "[install-stable] Backed up ${backed_up_bins} binary(ies) to ${BIN_BACKUP_DIR}/"
+  echo "[install-stable] Backed up ${backed_up_bins} binary/symlink entry(ies) to ${BIN_BACKUP_DIR}/"
 else
   rm -rf "${BIN_BACKUP_STAGE}"
 fi
 
 echo "[install-stable] Extracting verified archives..."
 mkdir -p "${WORKDIR}/app" "${WORKDIR}/bin"
-tar -xzf "${WORKDIR}/${APP_ARCHIVE}" -C "${WORKDIR}/app"
-tar -xzf "${WORKDIR}/${RUST_ARCHIVE}" -C "${WORKDIR}/bin"
+extract_archive "${WORKDIR}/${APP_ARCHIVE}" "${WORKDIR}/app"
+extract_archive "${WORKDIR}/${RUST_ARCHIVE}" "${WORKDIR}/bin"
 
 if [[ ! -d "${WORKDIR}/app/Animus.app" ]]; then
   echo "[install-stable] ERROR: archive ${APP_ARCHIVE} did not contain Animus.app." >&2
+  exit 1
+fi
+
+echo "[install-stable] Verifying Animus.app bundle signature (codesign --verify --deep --strict)..."
+if ! codesign --verify --deep --strict "${WORKDIR}/app/Animus.app"; then
+  echo "[install-stable] ERROR: codesign verification failed for Animus.app; aborting upgrade." >&2
   exit 1
 fi
 
@@ -300,13 +361,24 @@ if [[ -d "${APP_TARGET}" ]]; then
 fi
 mv "${STAGE_APP}" "${APP_TARGET}"
 
-for bin_name in "${BINARIES[@]}"; do
-  if [[ -f "${WORKDIR}/bin/${bin_name}" ]]; then
-    atomic_install_binary "${WORKDIR}/bin/${bin_name}" "${BIN_DIR}/${bin_name}"
-  fi
-done
+# Install Route A Multicall (`animus` + symlink `animus-daemon -> animus` + standalone `animus-hook`)
+# or legacy dual-binary layout transparently so LaunchAgent `wiki.veritas.animus.daemon` always works.
+if [[ -f "${WORKDIR}/bin/animus" ]]; then
+  atomic_install_binary "${WORKDIR}/bin/animus" "${BIN_DIR}/animus"
+fi
+if [[ -f "${WORKDIR}/bin/animus-hook" ]]; then
+  atomic_install_binary "${WORKDIR}/bin/animus-hook" "${BIN_DIR}/animus-hook"
+fi
+if [[ -L "${WORKDIR}/bin/animus-daemon" ]]; then
+  daemon_link_target="$(readlink "${WORKDIR}/bin/animus-daemon")"
+  atomic_install_symlink "${daemon_link_target}" "${BIN_DIR}/animus-daemon"
+elif [[ -f "${WORKDIR}/bin/animus-daemon" ]]; then
+  atomic_install_binary "${WORKDIR}/bin/animus-daemon" "${BIN_DIR}/animus-daemon"
+elif [[ -f "${BIN_DIR}/animus" ]]; then
+  atomic_install_symlink "animus" "${BIN_DIR}/animus-daemon"
+fi
 
 printf '%s\n' "${PREV_VER}" > "${PREV_VERSION_FILE}"
 printf '%s\n' "${VERSION}" > "${VERSION_FILE}"
-echo "[install-stable] Installed Animus ${VERSION} to ${APP_TARGET} and ${BIN_DIR}."
+echo "[install-stable] Installed Animus ${VERSION} (${APP_ARCHIVE}, ${RUST_ARCHIVE}) to ${APP_TARGET} and ${BIN_DIR}."
 echo "[install-stable] Previous version preserved at ${APP_PREV} and ${BIN_BACKUP_DIR} (run '$0 --rollback' to revert)."

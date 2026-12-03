@@ -18,7 +18,14 @@ const WS_PING_INTERVAL_MS = 25_000;
 export async function fetchFleetAndAcl() {
   const [hRes, aclRes] = await Promise.all([fetch("/api/v1/harnesses"), fetch("/api/v1/acl")]);
   if (!hRes.ok) {
-    return { ok: false, status: hRes.status };
+    const errBody = await hRes.json().catch(() => ({}));
+    const detail =
+      errBody.detail ||
+      errBody.error?.message ||
+      (typeof errBody.error === "string" ? errBody.error : "") ||
+      hRes.statusText ||
+      "Failed to load fleet";
+    return { ok: false, status: hRes.status, error: detail };
   }
   const hData = await hRes.json();
   const aclData = aclRes.ok ? await aclRes.json() : { rules: [] };
@@ -89,6 +96,46 @@ export async function postCreateEnrollment(channel, suggestedId) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ channel, suggestedId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+export async function fetchHostAgents(hostId) {
+  const res = await fetch(`/api/hosts/${encodeURIComponent(hostId)}/agents`);
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => ({}));
+  return Array.isArray(data.agents) ? data.agents : [];
+}
+
+export async function postMeshDispatch(payload) {
+  const res = await fetch("/api/mesh/dispatch", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+export async function postMeshSessionAction(hostId, sessionId, action, payload = {}) {
+  const res = await fetch(
+    `/api/mesh/sessions/${encodeURIComponent(hostId)}/${encodeURIComponent(sessionId)}/${encodeURIComponent(action)}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+export async function postMeshHotReload(hostId, payload = {}) {
+  const res = await fetch(`/api/mesh/hosts/${encodeURIComponent(hostId)}/hot-reload`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data };

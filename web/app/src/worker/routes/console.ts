@@ -166,6 +166,7 @@ export async function handleConsoleApiRoute(
       createdAt: h.createdAt,
       revokedAt: h.revokedAt,
       health: h.health ?? null,
+      agents: h.agents ?? [],
       agentCard: safeJsonParse<AgentCard | null>(h.agentCardJson, null),
     }));
     return jsonResponse({ harnesses: enriched });

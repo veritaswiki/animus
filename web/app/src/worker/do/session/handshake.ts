@@ -4,6 +4,7 @@
  */
 
 import type { AgentCard, HarnessHealth, RelayEnvelope } from "../../../shared/a2a.ts";
+import { normalizeMeshAgents, type MeshAgentDescriptor } from "../../../shared/mesh.ts";
 import { computeEntityTag, getRegistry } from "../../lib/http.ts";
 import {
   base64UrlDecode,
@@ -34,6 +35,25 @@ export interface HandshakeDeps {
   getAttachment: (ws: WebSocket) => SessionWsAttachment | null;
   broadcastToConsoles: (event: Record<string, unknown>) => void;
   scheduleGc: (now: number) => Promise<void>;
+}
+
+function extractReportedAgents(
+  harnessId: string,
+  msg: Record<string, unknown>,
+  fallbackVersion?: string,
+): MeshAgentDescriptor[] | undefined {
+  const rawTop = msg.agents;
+  if (Array.isArray(rawTop)) {
+    return normalizeMeshAgents(harnessId, rawTop, fallbackVersion);
+  }
+  const healthObj =
+    msg.health && typeof msg.health === "object" && !Array.isArray(msg.health)
+      ? (msg.health as Record<string, unknown>)
+      : null;
+  if (healthObj && Array.isArray(healthObj.agents)) {
+    return normalizeMeshAgents(harnessId, healthObj.agents, fallbackVersion);
+  }
+  return undefined;
 }
 
 export async function handleHarnessAuthVerify(
@@ -152,6 +172,18 @@ export async function handleHarnessAuthVerify(
 
   const cardJson = JSON.stringify(agentCard);
   const cardEtag = await computeEntityTag(cardJson);
+  const health =
+    msg.health && typeof msg.health === "object" && !Array.isArray(msg.health)
+      ? (msg.health as HarnessHealth)
+      : undefined;
+  const reportedAgents = extractReportedAgents(
+    harnessId,
+    msg,
+    health?.daemonVersion ?? agentCard.version,
+  );
+  if (reportedAgents !== undefined) {
+    deps.store.setMeta("discovered_agents", JSON.stringify(reportedAgents));
+  }
   await getRegistry(deps.env).fetch(
     `https://registry.internal/internal/harnesses/${encodeURIComponent(harnessId)}/presence`,
     {
@@ -162,6 +194,8 @@ export async function handleHarnessAuthVerify(
         epoch: nextEpoch,
         agentCardJson: cardJson,
         cardEtag,
+        ...(health ? { health } : {}),
+        ...(reportedAgents !== undefined ? { agents: reportedAgents } : {}),
       }),
     },
   );
@@ -187,6 +221,7 @@ export async function handleHarnessAuthVerify(
     channel,
     epoch: nextEpoch,
     agentCard,
+    ...(reportedAgents !== undefined ? { agents: reportedAgents } : {}),
   });
 }
 
@@ -212,6 +247,14 @@ export async function handleHarnessCardUpdate(
 
   const cardJson = JSON.stringify(agentCard);
   const cardEtag = await computeEntityTag(cardJson);
+  const reportedAgents = extractReportedAgents(
+    meta.harnessId,
+    msg,
+    health?.daemonVersion ?? agentCard.version,
+  );
+  if (reportedAgents !== undefined) {
+    deps.store.setMeta("discovered_agents", JSON.stringify(reportedAgents));
+  }
   await getRegistry(deps.env).fetch(
     `https://registry.internal/internal/harnesses/${encodeURIComponent(meta.harnessId)}/presence`,
     {
@@ -223,6 +266,7 @@ export async function handleHarnessCardUpdate(
         agentCardJson: cardJson,
         cardEtag,
         health,
+        ...(reportedAgents !== undefined ? { agents: reportedAgents } : {}),
       }),
     },
   );
@@ -231,5 +275,47 @@ export async function handleHarnessCardUpdate(
     harnessId: meta.harnessId,
     agentCard,
     health: health ?? null,
+    ...(reportedAgents !== undefined ? { agents: reportedAgents } : {}),
+  });
+}
+
+/**
+ * Handles lightweight heartbeat presence/agent updates (`presence.update` / `agents.update`)
+ * from an already Ed25519-authenticated, epoch-fenced daemon socket.
+ */
+export async function handleHarnessPresenceUpdate(
+  meta: HarnessWsAttachment,
+  msg: Record<string, unknown>,
+  deps: Pick<HandshakeDeps, "env" | "store" | "broadcastToConsoles">,
+): Promise<void> {
+  const health =
+    msg.health && typeof msg.health === "object" && !Array.isArray(msg.health)
+      ? (msg.health as HarnessHealth)
+      : undefined;
+  const status = msg.status === "draining" ? "draining" : "online";
+  const reportedAgents = extractReportedAgents(meta.harnessId, msg, health?.daemonVersion);
+  if (reportedAgents !== undefined) {
+    deps.store.setMeta("discovered_agents", JSON.stringify(reportedAgents));
+  }
+  await getRegistry(deps.env).fetch(
+    `https://registry.internal/internal/harnesses/${encodeURIComponent(meta.harnessId)}/presence`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        status,
+        epoch: meta.epoch,
+        ...(health ? { health } : {}),
+        ...(reportedAgents !== undefined ? { agents: reportedAgents } : {}),
+      }),
+    },
+  );
+  deps.broadcastToConsoles({
+    type: "presence.update",
+    harnessId: meta.harnessId,
+    epoch: meta.epoch,
+    status,
+    health: health ?? null,
+    ...(reportedAgents !== undefined ? { agents: reportedAgents } : {}),
   });
 }

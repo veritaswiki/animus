@@ -12,8 +12,9 @@ body {
   line-height: 1.65;
   -webkit-font-smoothing: antialiased;
 }
-a { color: var(--accent); text-decoration: none; }
+a { color: var(--accent-strong); text-decoration: none; }
 a:hover { text-decoration: underline; }
+.nowrap { white-space: nowrap; }
 code, pre { font-family: var(--mono); }
 p code, li code, td code {
   background: var(--surface-2);
@@ -62,12 +63,12 @@ p code, li code, td code {
 }
 .nav-link:hover, .nav-link.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-strong);
   text-decoration: none;
 }
 
-.nav-actions { display: flex; align-items: center; gap: 8px; }
-.menu-btn { display: none; }
+.nav-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.nav-actions .btn { white-space: nowrap; flex-shrink: 0; }
 
 .btn {
   display: inline-flex;
@@ -82,8 +83,10 @@ p code, li code, td code {
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
   transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease;
 }
+.btn.menu-btn { display: none; }
 .btn:hover { background: var(--surface-2); text-decoration: none; }
 .btn-primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 .btn-primary:hover { filter: brightness(0.95); background: var(--accent); color: var(--on-accent); }
@@ -108,7 +111,7 @@ p code, li code, td code {
   padding: 4px 12px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-strong);
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.03em;
@@ -131,7 +134,12 @@ p code, li code, td code {
 .hero-centered { text-align: center; }
 .hero-lead-centered { margin: 0 auto 24px; }
 .hero-cta-centered { justify-content: center; }
-.hero-badges { display: flex; flex-wrap: wrap; gap: 8px; }
+.hero-badges {
+  display: grid;
+  grid-template-columns: repeat(3, max-content);
+  justify-items: start;
+  gap: 8px;
+}
 
 .pill {
   display: inline-flex;
@@ -143,10 +151,11 @@ p code, li code, td code {
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text-muted);
+  white-space: nowrap;
 }
 .pill-dev { color: var(--dev-fg); background: var(--dev-bg); border-color: transparent; }
 .pill-stable { color: var(--stable-fg); background: var(--stable-bg); border-color: transparent; }
-.pill-info { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.pill-info { color: var(--accent-strong); background: var(--accent-soft); border-color: transparent; }
 
 /* Grid & Cards */
 .section { margin-top: 34px; }
@@ -200,7 +209,7 @@ p code, li code, td code {
 }
 .sidebar a:hover, .sidebar a.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-strong);
   text-decoration: none;
 }
 
@@ -275,6 +284,7 @@ table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { padding: 10px 13px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
 th { background: var(--surface-2); font-weight: 700; white-space: nowrap; }
 tr:last-child td { border-bottom: none; }
+.table-nowrap-first td:first-child { white-space: nowrap; }
 
 /* Topology SVG card */
 .diagram-box {
@@ -308,7 +318,11 @@ footer {
   .sidebar { position: static; }
   .article { padding: 20px 18px; }
   .hero { padding: 26px 20px; }
-  .menu-btn { display: inline-flex; }
+  .hero-badges { display: flex; flex-wrap: wrap; }
+  .nav-inner { padding: 10px 14px; gap: 8px; }
+  .nav-actions { gap: 6px; }
+  .nav-actions .btn-sm { padding: 6px 9px; font-size: 12px; }
+  .btn.menu-btn { display: inline-flex; }
   .nav-links {
     display: none;
     position: absolute;
