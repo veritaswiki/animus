@@ -12,6 +12,7 @@ pub mod config;
 pub mod error;
 pub mod headless;
 pub mod protocol;
+pub mod providers;
 pub mod transcript;
 pub mod transport;
 
@@ -30,6 +31,11 @@ pub use protocol::{
     AcpMcpServerSpec, AcpPermissionDecision, AcpSessionNewResult, AcpSessionPromptResult,
     AcpSessionUpdate, AcpSessionUpdateEvent, AntigravityMetaCapabilities,
     AntigravitySystemPromptCapability, SessionNewRequest, DEFAULT_SYSTEM_PROMPT_APPEND,
+};
+pub use providers::{
+    discover_local_agents, discover_local_agents_with_path, sanitize_version_output,
+    validate_provider_args, AcpProviderRegistry, AcpProviderSpec, ProviderRouteDecision,
+    ENV_ANIMUS_ACP_PROVIDER,
 };
 pub use transcript::{TranscriptEntry, TranscriptReader, TranscriptSummary, TranscriptToolCall};
 pub use transport::{AcpTransport, AcpTransportFactory, StdioAcpTransport, StdioTransportFactory};

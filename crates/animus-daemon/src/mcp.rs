@@ -136,7 +136,7 @@ pub async fn handle_mcp_post(
     headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
 ) -> Response {
-    if !state.config.mcp.control_plane_enabled {
+    if !state.current_config().mcp.control_plane_enabled {
         let id = req.id.unwrap_or(JsonRpcId::Null);
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -312,7 +312,7 @@ async fn execute_render_ui(
             // Canonical validation enforces `ui://`, height bounds, `MAX_TIER2_HTML_BYTES`,
             // and offline Tier 2 HTML hygiene in a single place (`animus_protocol::genui`).
             widget
-                .validate(state.config.genui.max_inline_height_px)
+                .validate(state.current_config().genui.max_inline_height_px)
                 .map_err(|err| {
                     (
                         INVALID_PARAMS,
@@ -408,7 +408,7 @@ async fn execute_control(
             let child = state
                 .create_session(
                     None,
-                    Some(state.config.genui.mode),
+                    Some(state.current_config().genui.mode),
                     None,
                     parent_id.clone(),
                     None,

@@ -9,18 +9,82 @@
 //! 4. **Distributed Observability** — propagates valid W3C `traceparent` (`00-<32hex>-<16hex>-<2hex>`)
 //!    or mints a fresh one on every request/response.
 
-use axum::extract::Request;
-use axum::http::{header, HeaderName, HeaderValue, StatusCode};
+use std::sync::Arc;
+
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
+
+use crate::state::DaemonState;
 
 pub const HEADER_TRACEPARENT: HeaderName = HeaderName::from_static("traceparent");
 const HEADER_SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 const HEADER_PERMISSIONS_POLICY: HeaderName = HeaderName::from_static("permissions-policy");
 
+/// Environment variable opting into mandatory per-boot Bearer token auth on TCP HTTP requests.
+pub const ENV_ANIMUS_LOCAL_AUTH_REQUIRED: &str = "ANIMUS_LOCAL_AUTH_REQUIRED";
+
 /// Maximum allowed HTTP request body size (2 MiB) to prevent memory-exhaustion DoS.
 pub const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Request extension attached exclusively by the Unix Domain Socket listener after verifying
+/// OS kernel `peer_cred()` UID ownership.
+#[derive(Debug, Clone, Copy)]
+pub struct UdsTransportVerified;
+
+/// Parses an environment variable value for `ANIMUS_LOCAL_AUTH_REQUIRED` (`1`/`true`/`yes`).
+pub fn parse_local_auth_required_value(raw: Option<&str>) -> bool {
+    raw.map(str::trim).is_some_and(|v| {
+        v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+    })
+}
+
+/// Reads `ANIMUS_LOCAL_AUTH_REQUIRED` from the current process environment.
+pub fn is_local_auth_required_env() -> bool {
+    let val = std::env::var(ENV_ANIMUS_LOCAL_AUTH_REQUIRED).ok();
+    parse_local_auth_required_value(val.as_deref())
+}
+
+/// Returns `true` when `path` is exempt from local TCP Bearer token enforcement.
+pub fn is_local_auth_exempt_path(path: &str) -> bool {
+    path == "/healthz" || path == "/.well-known/agent-card.json"
+}
+
+/// Constant-time equality comparison for equal-length secrets (zero `unsafe`).
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Verifies `Authorization: Bearer <token>` against `expected_token` in constant time.
+pub fn verify_bearer_token(headers: &HeaderMap, expected_token: &str) -> bool {
+    if expected_token.is_empty() {
+        return false;
+    }
+    let Some(raw) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let mut parts = raw.trim().splitn(2, char::is_whitespace);
+    let Some(scheme) = parts.next() else {
+        return false;
+    };
+    let Some(token) = parts.next().map(str::trim) else {
+        return false;
+    };
+    scheme.eq_ignore_ascii_case("bearer")
+        && constant_time_eq(token.as_bytes(), expected_token.as_bytes())
+}
 
 /// Returns `true` if `host` (optional `:port`) refers strictly to a loopback host or UDS pseudo-host.
 pub fn is_loopback_host(host: &str) -> bool {
@@ -132,6 +196,31 @@ fn forbidden_problem(code: &str, detail: &str, traceparent: &str) -> Response {
     resp
 }
 
+fn unauthorized_problem(detail: &str, traceparent: &str) -> Response {
+    let body = serde_json::json!({
+        "type": "https://animus.wiki/problems/unauthorized",
+        "title": "Unauthorized",
+        "status": 401,
+        "detail": detail,
+        "traceparent": traceparent,
+        "error": {
+            "code": "unauthorized",
+            "message": detail,
+        }
+    });
+    let mut resp = (StatusCode::UNAUTHORIZED, axum::Json(body)).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/problem+json"),
+    );
+    resp.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static("Bearer realm=\"animus-daemon\""),
+    );
+    attach_standard_headers(resp.headers_mut(), traceparent);
+    resp
+}
+
 fn attach_standard_headers(headers: &mut axum::http::HeaderMap, traceparent: &str) {
     headers
         .entry(header::X_CONTENT_TYPE_OPTIONS)
@@ -150,8 +239,13 @@ fn attach_standard_headers(headers: &mut axum::http::HeaderMap, traceparent: &st
     }
 }
 
-/// Axum middleware enforcing DNS-rebinding & CSRF defenses plus W3C `traceparent` propagation.
-pub async fn security_and_trace_middleware(mut req: Request, next: Next) -> Response {
+/// Axum middleware enforcing DNS-rebinding, CSRF, optional per-boot TCP Bearer token auth,
+/// and W3C `traceparent` propagation.
+pub async fn security_and_trace_middleware(
+    State(state): State<Arc<DaemonState>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let traceparent = req
         .headers()
         .get(&HEADER_TRACEPARENT)
@@ -197,6 +291,20 @@ pub async fn security_and_trace_middleware(mut req: Request, next: Next) -> Resp
                 &traceparent,
             );
         }
+    }
+
+    // 4. Optional per-boot 0600 local Bearer token enforcement for TCP HTTP requests
+    //    (UDS connections are already authenticated by OS kernel `peer_cred()`).
+    let is_uds = req.extensions().get::<UdsTransportVerified>().is_some();
+    if !is_uds
+        && state.is_local_auth_required()
+        && !is_local_auth_exempt_path(req.uri().path())
+        && !verify_bearer_token(req.headers(), &state.local_auth_token)
+    {
+        return unauthorized_problem(
+            "missing or invalid per-boot Bearer token (read from <profile>/run/daemon.token)",
+            &traceparent,
+        );
     }
 
     if let Ok(val) = HeaderValue::from_str(&traceparent) {
@@ -247,5 +355,28 @@ mod tests {
             "00-00000000000000000000000000000000-00f067aa0ba902b7-01"
         ));
         assert!(!is_valid_traceparent("invalid"));
+    }
+
+    #[test]
+    fn bearer_token_verification_and_exempt_paths_work_in_constant_time() {
+        assert!(is_local_auth_exempt_path("/healthz"));
+        assert!(is_local_auth_exempt_path("/.well-known/agent-card.json"));
+        assert!(!is_local_auth_exempt_path("/api/v1/health"));
+        assert!(!is_local_auth_exempt_path("/api/v1/mesh/hosts"));
+
+        assert!(constant_time_eq(b"abcdef", b"abcdef"));
+        assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+
+        let secret = "0123456789abcdef".repeat(4);
+        let mut headers = HeaderMap::new();
+        assert!(!verify_bearer_token(&headers, &secret));
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {secret}")).unwrap(),
+        );
+        assert!(verify_bearer_token(&headers, &secret));
+        assert!(!verify_bearer_token(&headers, &"f".repeat(64)));
     }
 }

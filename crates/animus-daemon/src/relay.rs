@@ -63,13 +63,14 @@ impl RelayConnectorConfig {
     /// Builds a connector configuration from [`DaemonState`], loading optional Cloudflare Access
     /// Service Token headers from environment variables (never hardcoded in repo).
     pub fn from_state(state: &DaemonState) -> Self {
+        let cfg = state.current_config();
         Self {
-            relay_url: state.config.a2a.relay_url.clone(),
+            relay_url: cfg.a2a.relay_url,
             harness_id: state.harness_id.clone(),
             cf_access_client_id: std::env::var("ANIMUS_CF_ACCESS_CLIENT_ID").ok(),
             cf_access_client_secret: std::env::var("ANIMUS_CF_ACCESS_CLIENT_SECRET").ok(),
             handshake_timeout_ms: 10_000,
-            initial_backoff_ms: state.config.a2a.reconnect_backoff_ms.max(100),
+            initial_backoff_ms: cfg.a2a.reconnect_backoff_ms.max(100),
             max_backoff_ms: MAX_RECONNECT_BACKOFF_MS,
             heartbeat_override_ms: None,
         }
@@ -252,6 +253,7 @@ impl RelayConnector {
         let card = build_agent_card(&self.state, &public_base, false)
             .map_err(|e| DaemonError::Internal(e.message))?;
 
+        let local_agents = self.state.mesh.local_agents_snapshot(&self.state).await;
         let verify_env = RelayEnvelope::v1(RelayFrame::AuthVerify {
             harness_id: self.config.harness_id.clone(),
             channel: self.state.spec.channel,
@@ -260,7 +262,7 @@ impl RelayConnector {
             sig,
             agent_card: Box::new(card.clone()),
         });
-        send_relay_envelope(&mut ws_sink, &verify_env).await?;
+        send_relay_envelope_with_agents(&mut ws_sink, &verify_env, &local_agents).await?;
 
         // Step 3: Receive `auth.ok` and apply Epoch Fencing.
         let ok_msg = tokio::time::timeout(handshake_timeout, ws_source.next())
@@ -322,12 +324,14 @@ impl RelayConnector {
             revert_rate: Some(self.state.current_revert_rate()),
             daemon_version: ANIMUS_VERSION.to_string(),
         };
-        let _ = send_relay_envelope(
+        let latest_agents = self.state.mesh.local_agents_snapshot(&self.state).await;
+        let _ = send_relay_envelope_with_agents(
             &mut ws_sink,
             &RelayEnvelope::v1(RelayFrame::CardUpdate {
                 agent_card: Box::new(card),
                 health,
             }),
+            &latest_agents,
         )
         .await;
 
@@ -341,26 +345,30 @@ impl RelayConnector {
         // Skip the immediate first tick so first ping fires after one interval.
         heartbeat.tick().await;
 
-        // Channel allowing async A2A worker tasks to write responses back onto the single WS sink.
+        // Channel allowing async A2A/Mesh worker tasks to write responses back onto the single WS sink.
         let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<WsMessage>();
+        self.state
+            .mesh
+            .attach_relay_sender(outbound_tx.clone())
+            .await;
 
-        loop {
+        let disconnect_reason = loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
                         let _ = ws_sink.send(WsMessage::Close(None)).await;
-                        return Ok(DisconnectReason::Shutdown);
+                        break Ok(DisconnectReason::Shutdown);
                     }
                 }
                 _ = heartbeat.tick() => {
                     // Cloudflare DO WebSocket Hibernation raw text `"ping"` -> `"pong"` (zero DO wakeup).
                     if ws_sink.send(WsMessage::Text("ping".into())).await.is_err() {
-                        return Ok(DisconnectReason::RemoteClosed);
+                        break Ok(DisconnectReason::RemoteClosed);
                     }
                 }
                 Some(msg) = outbound_rx.recv() => {
                     if ws_sink.send(msg).await.is_err() {
-                        return Ok(DisconnectReason::RemoteClosed);
+                        break Ok(DisconnectReason::RemoteClosed);
                     }
                 }
                 incoming = ws_source.next() => {
@@ -374,12 +382,28 @@ impl RelayConnector {
                                 let _ = outbound_tx.send(WsMessage::Text("pong".into()));
                                 continue;
                             }
-                            match serde_json::from_str::<RelayEnvelope>(s) {
-                                Ok(env) => {
-                                    self.handle_inbound_frame(env.frame, &public_base, outbound_tx.clone()).await;
+                            match serde_json::from_str::<serde_json::Value>(s) {
+                                Ok(val) => {
+                                    if crate::mesh::try_handle_relay_mesh_frame(
+                                        &self.state,
+                                        &val,
+                                        &outbound_tx,
+                                    )
+                                    .await
+                                    {
+                                        continue;
+                                    }
+                                    match serde_json::from_value::<RelayEnvelope>(val) {
+                                        Ok(env) => {
+                                            self.handle_inbound_frame(env.frame, &public_base, outbound_tx.clone()).await;
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(error = %err, "ignoring malformed RelayEnvelope text frame");
+                                        }
+                                    }
                                 }
                                 Err(err) => {
-                                    tracing::warn!(error = %err, "ignoring malformed RelayEnvelope text frame");
+                                    tracing::warn!(error = %err, "ignoring malformed JSON relay text frame");
                                 }
                             }
                         }
@@ -388,22 +412,25 @@ impl RelayConnector {
                                 .as_ref()
                                 .is_some_and(|c| u16::from(c.code) == CLOSE_CODE_SUPERSEDED_EPOCH);
                             if superseded {
-                                return Ok(DisconnectReason::SupersededEpoch);
+                                break Ok(DisconnectReason::SupersededEpoch);
                             }
-                            return Ok(DisconnectReason::RemoteClosed);
+                            break Ok(DisconnectReason::RemoteClosed);
                         }
                         Some(Ok(WsMessage::Ping(payload))) => {
                             let _ = outbound_tx.send(WsMessage::Pong(payload));
                         }
                         Some(Ok(_)) => {}
                         Some(Err(err)) => {
-                            return Err(DaemonError::Internal(format!("relay stream read error: {err}")));
+                            break Err(DaemonError::Internal(format!("relay stream read error: {err}")));
                         }
-                        None => return Ok(DisconnectReason::RemoteClosed),
+                        None => break Ok(DisconnectReason::RemoteClosed),
                     }
                 }
             }
-        }
+        };
+
+        self.state.mesh.detach_relay_sender().await;
+        disconnect_reason
     }
 
     async fn handle_inbound_frame(
@@ -546,11 +573,19 @@ pub enum DisconnectReason {
     RemoteClosed,
 }
 
-async fn send_relay_envelope<S>(sink: &mut S, env: &RelayEnvelope) -> Result<(), DaemonError>
+async fn send_relay_envelope_with_agents<S>(
+    sink: &mut S,
+    env: &RelayEnvelope,
+    agents: &[animus_protocol::MeshAgentDescriptor],
+) -> Result<(), DaemonError>
 where
     S: futures_util::Sink<WsMessage, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    let text = serde_json::to_string(env)?;
+    let mut val = serde_json::to_value(env)?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("agents".to_string(), serde_json::to_value(agents)?);
+    }
+    let text = serde_json::to_string(&val)?;
     if text.len() > MAX_RELAY_FRAME_BYTES {
         return Err(DaemonError::BadRequest(format!(
             "relay frame exceeds {} byte cap (got {} bytes)",

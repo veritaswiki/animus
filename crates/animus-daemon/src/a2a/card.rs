@@ -87,7 +87,12 @@ pub fn build_agent_card(
         "channel".to_string(),
         serde_json::json!(state.spec.channel.as_str()),
     );
+    ops_params.insert(
+        "generation".to_string(),
+        serde_json::json!(state.hot_reload_generation()),
+    );
 
+    let live_cfg = state.current_config();
     let jsonrpc_url = if trimmed.contains("/a2a/") || trimmed.ends_with("/a2a") {
         trimmed.to_string()
     } else {
@@ -95,8 +100,8 @@ pub fn build_agent_card(
     };
 
     let mut card = AgentCard {
-        name: format!("{} ({})", state.config.a2a.agent_name, state.spec.channel),
-        description: state.config.a2a.agent_description.clone(),
+        name: format!("{} ({})", live_cfg.a2a.agent_name, state.spec.channel),
+        description: live_cfg.a2a.agent_description,
         supported_interfaces: vec![
             AgentInterface {
                 url: jsonrpc_url,
