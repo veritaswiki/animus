@@ -74,6 +74,7 @@ EOF
   check)
     cd "${REPO_ROOT}"
     "${REPO_ROOT}/scripts/privacy-scan.sh" --all
+    "${REPO_ROOT}/scripts/arch-check.sh"
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace

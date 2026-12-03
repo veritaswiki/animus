@@ -14,18 +14,22 @@ permissions:
   contents: read
 
 jobs:
-  privacy-gate:
-    name: Privacy & Secret Gate
+  arch-check:
+    name: Privacy & Architecture Gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Run privacy & secret scanner
         run: bash scripts/privacy-scan.sh --all
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run enforceable architecture gate
+        run: bash scripts/arch-check.sh
 
   rust:
     name: Rust (fmt, clippy, test)
     runs-on: ubuntu-latest
-    needs: [privacy-gate]
+    needs: [arch-check]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -40,9 +44,9 @@ jobs:
         run: cargo test --workspace
 
   desktop-go:
-    name: Desktop Go (vet, test, darwin/arm64 cross-build)
+    name: Desktop Go (vet, mygo vet, test, race, darwin/arm64 cross-build)
     runs-on: ubuntu-latest
-    needs: [privacy-gate]
+    needs: [arch-check]
     defaults:
       run:
         working-directory: desktop
@@ -52,10 +56,24 @@ jobs:
         with:
           go-version-file: desktop/go.mod
           cache-dependency-path: desktop/go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install MyGo CLI (v0.9.1)
+        working-directory: .
+        run: |
+          go install github.com/egoist/mygo/cmd/mygo@v0.9.1
+          echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
       - name: Go vet
         run: go vet ./...
-      - name: Go test
-        run: go test -v ./...
+      - name: MyGo vet
+        run: env -u DISPLAY -u WAYLAND_DISPLAY mygo vet .
+      - name: Go test (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        run: env -u DISPLAY -u WAYLAND_DISPLAY go test -count=1 ./...
+      - name: Go test (-race)
+        run: env -u DISPLAY -u WAYLAND_DISPLAY go test -race -count=1 ./...
       - name: Cross-compile darwin/arm64 (CGO_ENABLED=0)
         env:
           GOOS: darwin
@@ -64,17 +82,24 @@ jobs:
         run: go build -o /tmp/animus-desktop-darwin-arm64 ./cmd/animus-desktop
 
   web:
-    name: Web (docs & app checks)
+    name: Web (docs, strict tsc, app tests & Wrangler dry-run)
     runs-on: ubuntu-latest
-    needs: [privacy-gate]
+    needs: [arch-check]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Install web/app devDependencies
+        working-directory: web/app
+        run: npm install --no-audit --no-fund
       - name: Check web/docs (animus.wiki)
         working-directory: web/docs
         run: npm run check
-      - name: Check web/app (app.animus.wiki)
+      - name: Typecheck, build & test web/app (app.animus.wiki)
         working-directory: web/app
+        env:
+          CI: "true"
         run: npm run check
+      - name: Wrangler offline dry-run (docs & app)
+        run: node scripts/deploy-cf.mjs --target all --dry-run
