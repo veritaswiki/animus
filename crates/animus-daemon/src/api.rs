@@ -16,7 +16,7 @@ use animus_protocol::hook::{
 };
 use animus_protocol::security::truncate_utf8_bytes;
 use animus_protocol::{
-    ApprovalLane, DaemonStreamEvent, GenUiMode, RolloverReason, UiArtifactKind,
+    AcpProviderKind, ApprovalLane, DaemonStreamEvent, GenUiMode, RolloverReason, UiArtifactKind,
     DEFAULT_LOW_CACHE_HIT_THRESHOLD,
 };
 use axum::extract::{Path, State};
@@ -36,6 +36,11 @@ use crate::state::{DaemonState, SessionMessage};
 
 /// Strict Content-Security-Policy applied when serving Tier 2 HTML artifacts over `/api/v1/artifacts/{id}`.
 pub const TIER2_ARTIFACT_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-ancestors 'none';";
+
+/// `GET /healthz` — lightweight liveness probe (exempt from local TCP Bearer auth).
+pub async fn get_healthz() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "status": "ok" }))
+}
 
 /// `GET /api/v1/health`
 pub async fn get_health(State(state): State<Arc<DaemonState>>) -> Json<HealthResponse> {
@@ -221,7 +226,7 @@ pub async fn prompt_session(
                         sess.meter.rollover_recommended = sess
                             .meter
                             .evaluate_rollover(
-                                state.config.memory.rollover_fallback_tokens,
+                                state.current_config().memory.rollover_fallback_tokens,
                                 sess.consecutive_low_cache_turns,
                             )
                             .is_some();
@@ -464,10 +469,16 @@ pub async fn decide_approval(
 pub async fn handle_hook(
     State(state): State<Arc<DaemonState>>,
     Path(raw_event): Path<String>,
+    headers: HeaderMap,
     Json(payload): Json<HookPayload>,
 ) -> Result<Json<serde_json::Value>, DaemonError> {
     let event = HookEvent::parse(&raw_event)
         .ok_or_else(|| DaemonError::BadRequest(format!("unknown hook event '{raw_event}'")))?;
+    let hook_provider = headers
+        .get("x-animus-acp-provider")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| AcpProviderKind::parse(raw).ok());
+    let live_cfg = state.current_config();
 
     let conv_id = payload
         .conversation_id
@@ -477,15 +488,22 @@ pub async fn handle_hook(
     let response = match event {
         HookEvent::SessionStart => {
             let sess = state
-                .create_session(Some(conv_id), None, payload.cwd.clone(), None, None)
+                .create_session_with_provider(
+                    Some(conv_id),
+                    None,
+                    payload.cwd.clone(),
+                    None,
+                    None,
+                    hook_provider,
+                )
                 .await;
             serde_json::json!({
                 "injectSteps": [
                     {
                         "systemMessage": {
                             "systemMessage": format!(
-                                "[animus-session] channel={} session={} genui_mode={:?}",
-                                sess.channel, sess.session_id, sess.genui_mode
+                                "[animus-session] channel={} provider={} session={} genui_mode={:?}",
+                                sess.channel, sess.provider, sess.session_id, sess.genui_mode
                             )
                         }
                     }
@@ -499,13 +517,16 @@ pub async fn handle_hook(
                 let sess = sessions.get_mut(&conv_id).ok_or_else(|| {
                     DaemonError::Internal(format!("session '{conv_id}' missing after ensure"))
                 })?;
+                if let Some(p) = hook_provider {
+                    sess.provider = p;
+                }
 
                 if let Some(transcript_path) = &payload.transcript_path {
                     if let Ok(summary) = TranscriptReader::read_file(transcript_path) {
                         sess.meter = summary.to_context_meter(
                             &sess.session_id,
                             sess.meter.context_window_tokens,
-                            state.config.memory.rollover_fallback_tokens,
+                            live_cfg.memory.rollover_fallback_tokens,
                         );
                     }
                 }
@@ -554,7 +575,7 @@ pub async fn handle_hook(
                         sess.meter = summary.to_context_meter(
                             &sess.session_id,
                             sess.meter.context_window_tokens,
-                            state.config.memory.rollover_fallback_tokens,
+                            live_cfg.memory.rollover_fallback_tokens,
                         );
                         state.emit_event(DaemonStreamEvent::ContextMeterUpdated {
                             meter: sess.meter.clone(),
@@ -571,7 +592,7 @@ pub async fn handle_hook(
             let sess = state.ensure_session(&conv_id).await;
             let decision = evaluate_stop(
                 sess.genui_mode,
-                state.config.genui.stop_hook_enforced,
+                live_cfg.genui.stop_hook_enforced,
                 sess.ui_emitted,
                 &payload,
             );

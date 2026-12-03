@@ -15,10 +15,31 @@ use std::path::Path;
 use std::time::Duration;
 
 use animus_protocol::hook::{fail_safe_local_response, HookEvent, HookInput};
-use animus_protocol::{ensure_path_outside_repo, ChannelSpec, ProfileConfig};
+use animus_protocol::{ensure_path_outside_repo, AcpProviderKind, ChannelSpec, ProfileConfig};
 
 /// Default short UDS IPC timeout so a dead/stalled daemon never hangs ACP.
 pub const DEFAULT_UDS_TIMEOUT_MS: u64 = 250;
+
+/// Environment variable identifying the calling ACP engine provider (e.g. `antigravity`, `claude-code`).
+pub const ENV_ANIMUS_ACP_PROVIDER: &str = "ANIMUS_ACP_PROVIDER";
+
+/// HTTP header forwarded over `0600` UDS to inform `animus-daemon` of the calling ACP provider.
+pub const HEADER_ANIMUS_ACP_PROVIDER: &str = "X-Animus-Acp-Provider";
+
+/// Parses an optional `ANIMUS_ACP_PROVIDER` context string fail-safely (returns `None` on empty/unknown).
+pub fn parse_acp_provider_hint(raw: Option<&str>) -> Option<AcpProviderKind> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    AcpProviderKind::parse(trimmed).ok()
+}
+
+/// Reads the optional `ANIMUS_ACP_PROVIDER` context variable from the current process environment.
+pub fn resolve_acp_provider_from_env() -> Option<AcpProviderKind> {
+    let raw = std::env::var(ENV_ANIMUS_ACP_PROVIDER).ok();
+    parse_acp_provider_hint(raw.as_deref())
+}
 
 /// Validates that a resolved [`ChannelSpec`] obeys out-of-repo isolation (including symlink
 /// escape protection) and, if `config.toml` exists on disk, enforces strict
@@ -88,12 +109,25 @@ pub fn dispatch_hook(
     fail_safe_local_response(event, &input).to_json_value()
 }
 
-/// Sends a lightweight HTTP/1.1 `POST /api/v1/hooks/{event}` request directly over a Unix Domain Socket.
+/// Sends a lightweight HTTP/1.1 `POST /api/v1/hooks/{event}` request directly over a Unix Domain Socket,
+/// forwarding `X-Animus-Acp-Provider` whenever `ANIMUS_ACP_PROVIDER` is set in the environment.
 pub fn post_hook_over_uds(
     socket_path: &Path,
     event: HookEvent,
     body: &serde_json::Value,
     timeout: Duration,
+) -> Result<serde_json::Value, String> {
+    let provider = resolve_acp_provider_from_env();
+    post_hook_over_uds_with_provider(socket_path, event, body, timeout, provider)
+}
+
+/// Deterministic variant of [`post_hook_over_uds`] accepting an explicit optional [`AcpProviderKind`].
+pub fn post_hook_over_uds_with_provider(
+    socket_path: &Path,
+    event: HookEvent,
+    body: &serde_json::Value,
+    timeout: Duration,
+    provider: Option<AcpProviderKind>,
 ) -> Result<serde_json::Value, String> {
     let mut stream = UnixStream::connect(socket_path).map_err(|e| format!("uds connect: {e}"))?;
     stream
@@ -105,8 +139,11 @@ pub fn post_hook_over_uds(
 
     let body_bytes = serde_json::to_vec(body).map_err(|e| format!("encode body: {e}"))?;
     let path = format!("/api/v1/hooks/{}", event.as_kebab());
+    let provider_header = provider
+        .map(|p| format!("{HEADER_ANIMUS_ACP_PROVIDER}: {}\r\n", p.as_str()))
+        .unwrap_or_default();
     let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n{provider_header}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body_bytes.len()
     );
 
@@ -338,5 +375,58 @@ mod tests {
             ok_spec.uds_socket_path,
             dev_dir.join("run").join("animus-daemon.sock")
         );
+    }
+
+    #[test]
+    fn acp_provider_context_hint_parses_and_forwards_over_uds() {
+        assert_eq!(
+            parse_acp_provider_hint(Some("antigravity")),
+            Some(AcpProviderKind::Antigravity)
+        );
+        assert_eq!(
+            parse_acp_provider_hint(Some("claude-code")),
+            Some(AcpProviderKind::ClaudeCode)
+        );
+        assert_eq!(
+            parse_acp_provider_hint(Some("codex")),
+            Some(AcpProviderKind::Codex)
+        );
+        assert_eq!(parse_acp_provider_hint(Some("unknown-engine")), None);
+        assert_eq!(parse_acp_provider_hint(None), None);
+
+        let dir = tempfile::Builder::new()
+            .prefix("ah-prov-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock_path = dir.path().join("provider-test.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let handle = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.contains("X-Animus-Acp-Provider: claude-code\r\n"),
+                "expected provider header in UDS request: {req}"
+            );
+            let body = r#"{"decision":"allow"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            conn.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let out = post_hook_over_uds_with_provider(
+            &sock_path,
+            HookEvent::PreToolUse,
+            &serde_json::json!({"conversationId": "c-prov"}),
+            Duration::from_millis(500),
+            Some(AcpProviderKind::ClaudeCode),
+        )
+        .expect("UDS hook with provider header should succeed");
+        handle.join().unwrap();
+        assert_eq!(out["decision"], "allow");
     }
 }

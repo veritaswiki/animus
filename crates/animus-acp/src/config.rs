@@ -84,6 +84,12 @@ impl AcpProcessConfig {
             animus_protocol::ENV_ANIMUS_PROFILE_DIR.to_string(),
             spec.profile_dir.display().to_string(),
         );
+        extra_env.insert(
+            crate::providers::ENV_ANIMUS_ACP_PROVIDER.to_string(),
+            animus_protocol::AcpProviderKind::Antigravity
+                .as_str()
+                .to_string(),
+        );
 
         let process_cfg = Self {
             binary: cfg.binary.clone(),

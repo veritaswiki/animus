@@ -14,13 +14,15 @@ mod artifacts;
 mod sessions;
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::AtomicU64;
-use std::sync::Arc;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock as StdRwLock};
 
 use animus_acp::AcpWarmPool;
 use animus_core::context::OutOfBandTraceStore;
 use animus_core::evolution::EvolutionEngine;
-use animus_core::fs_util::ensure_private_dir;
+use animus_core::fs_util::{ensure_private_dir, write_private_file};
 use animus_core::gene_store::GeneStore;
 use animus_core::profile::list_config_backups;
 use animus_core::CoreRuntime;
@@ -34,6 +36,12 @@ use tokio::sync::{broadcast, RwLock};
 
 use crate::crypto::DeviceIdentity;
 use crate::error::DaemonError;
+use crate::mesh::MeshRegistry;
+use crate::security_mw::is_local_auth_required_env;
+use crate::v02_routes::{
+    CognitiveMemoryBackend, CoreRuntimeMemoryAdapter, CoreRuntimeSelfImproveAdapter,
+    SelfImproveBackend,
+};
 
 pub use approvals::{ApprovalDecisionInput, ApprovalRecord, ApprovalStatus, BoundedNonceSet};
 pub use artifacts::{ArtifactStore, StoredArtifactMeta};
@@ -120,6 +128,8 @@ pub struct DaemonState {
     pub core: CoreRuntime,
     pub spec: ChannelSpec,
     pub config: ProfileConfig,
+    pub live_config: StdRwLock<ProfileConfig>,
+    pub hot_reload_generation: AtomicU64,
     pub bind_addr: String,
     pub harness_id: String,
     pub started_at: DateTime<Utc>,
@@ -128,6 +138,12 @@ pub struct DaemonState {
     pub trace_store: OutOfBandTraceStore,
     pub evolution: EvolutionEngine,
     pub gene_store: GeneStore,
+    pub mesh: MeshRegistry,
+    pub v02_memory: Arc<dyn CognitiveMemoryBackend>,
+    pub v02_self_improve: Arc<dyn SelfImproveBackend>,
+    pub local_auth_token: String,
+    pub local_auth_token_path: PathBuf,
+    pub local_auth_required: AtomicBool,
     pub sessions: RwLock<HashMap<String, SessionState>>,
     pub approvals: RwLock<HashMap<String, ApprovalRecord>>,
     pub consumed_nonces: RwLock<BoundedNonceSet>,
@@ -179,6 +195,11 @@ impl DaemonState {
         let spec = core.spec.clone();
         let config = core.config.clone();
         let harness_id = format!("{}-{}", config.a2a.agent_name, spec.channel.as_str());
+        let mesh = MeshRegistry::new(harness_id.clone(), &config.acp, acp_pool.is_some());
+        let local_auth_token = generate_per_boot_bearer_token()?;
+        let local_auth_token_path = spec.run_dir.join("daemon.token");
+        write_private_file(&local_auth_token_path, &format!("{local_auth_token}\n"))?;
+        let local_auth_required = is_local_auth_required_env();
         let relay_status = RelayRuntimeStatus {
             enabled: config.a2a.enabled,
             connected: false,
@@ -195,7 +216,9 @@ impl DaemonState {
         Ok(Arc::new(Self {
             core,
             spec,
+            live_config: StdRwLock::new(config.clone()),
             config,
+            hot_reload_generation: AtomicU64::new(0),
             bind_addr,
             harness_id,
             started_at: Utc::now(),
@@ -204,6 +227,12 @@ impl DaemonState {
             trace_store,
             evolution,
             gene_store,
+            mesh,
+            v02_memory: Arc::new(CoreRuntimeMemoryAdapter::new()),
+            v02_self_improve: Arc::new(CoreRuntimeSelfImproveAdapter::new()),
+            local_auth_token,
+            local_auth_token_path,
+            local_auth_required: AtomicBool::new(local_auth_required),
             sessions: RwLock::new(HashMap::new()),
             approvals: RwLock::new(HashMap::new()),
             consumed_nonces: RwLock::new(BoundedNonceSet::new(MAX_CONSUMED_NONCES)),
@@ -216,6 +245,34 @@ impl DaemonState {
             mcp_sessions: RwLock::new(HashMap::new()),
             agent_card_cache: RwLock::new(HashMap::new()),
         }))
+    }
+
+    /// Returns a snapshot of the live (hot-reloadable) [`ProfileConfig`].
+    pub fn current_config(&self) -> ProfileConfig {
+        self.live_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Atomically swaps the live [`ProfileConfig`] during zero-restart hot reload.
+    pub fn replace_live_config(&self, next: ProfileConfig) {
+        *self.live_config.write().unwrap_or_else(|e| e.into_inner()) = next;
+    }
+
+    /// Returns the monotonic hot-reload generation counter (`0` on initial boot).
+    pub fn hot_reload_generation(&self) -> u64 {
+        self.hot_reload_generation.load(Ordering::SeqCst)
+    }
+
+    /// Returns `true` when TCP HTTP requests require the per-boot local Bearer token.
+    pub fn is_local_auth_required(&self) -> bool {
+        self.local_auth_required.load(Ordering::SeqCst)
+    }
+
+    /// Updates whether TCP HTTP requests require the per-boot local Bearer token.
+    pub fn set_local_auth_required(&self, required: bool) {
+        self.local_auth_required.store(required, Ordering::SeqCst);
     }
 
     /// Computes the rolling revert rate (`0.0..=1.0`) from the persistent [`EvolutionEngine`].
@@ -297,4 +354,16 @@ impl DaemonState {
     pub fn rollback_backups(&self) -> Vec<String> {
         list_config_backups(&self.spec)
     }
+}
+
+/// Generates a cryptographically secure 32-byte (64-hex-char) per-boot local Bearer token.
+pub fn generate_per_boot_bearer_token() -> Result<String, DaemonError> {
+    let mut raw = [0u8; 32];
+    getrandom::getrandom(&mut raw)
+        .map_err(|e| DaemonError::Crypto(format!("failed to generate per-boot token: {e}")))?;
+    let mut hex = String::with_capacity(64);
+    for byte in raw {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
 }

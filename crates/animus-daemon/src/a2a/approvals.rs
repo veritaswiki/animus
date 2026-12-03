@@ -202,7 +202,7 @@ pub(crate) async fn try_resume_approval_task(
                 approver,
                 reason,
                 attestation: attestation.as_ref(),
-                require_attestation: state.config.a2a.enabled,
+                require_attestation: state.current_config().a2a.enabled,
             },
         )
         .await

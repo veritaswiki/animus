@@ -10,7 +10,8 @@ use animus_core::context::{
 use animus_core::fs_util::{canonical_or_lexical, sanitize_identifier};
 use animus_protocol::security::truncate_utf8_bytes;
 use animus_protocol::{
-    Channel, ContextMeter, DaemonStreamEvent, GenUiMode, RolloverReason, UiArtifactRef,
+    AcpProviderKind, Channel, ContextMeter, DaemonStreamEvent, GenUiMode, RolloverReason,
+    UiArtifactRef,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,8 @@ pub struct SessionState {
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp_session_id: Option<String>,
+    #[serde(default)]
+    pub provider: AcpProviderKind,
     pub channel: Channel,
     pub cwd: String,
     pub genui_mode: GenUiMode,
@@ -115,8 +118,31 @@ impl DaemonState {
         rolled_over_from: Option<String>,
         handoff_summary: Option<String>,
     ) -> SessionState {
+        self.create_session_with_provider(
+            session_id,
+            genui_mode,
+            cwd,
+            rolled_over_from,
+            handoff_summary,
+            None,
+        )
+        .await
+    }
+
+    /// Creates and registers a new session bound to an explicit or default [`AcpProviderKind`].
+    pub async fn create_session_with_provider(
+        &self,
+        session_id: Option<String>,
+        genui_mode: Option<GenUiMode>,
+        cwd: Option<String>,
+        rolled_over_from: Option<String>,
+        handoff_summary: Option<String>,
+        provider: Option<AcpProviderKind>,
+    ) -> SessionState {
+        let cfg = self.current_config();
         let id = session_id.unwrap_or_else(|| format!("sess-{}", uuid::Uuid::new_v4().simple()));
-        let mode = genui_mode.unwrap_or(self.config.genui.mode);
+        let mode = genui_mode.unwrap_or(cfg.genui.mode);
+        let active_provider = provider.unwrap_or(cfg.acp.default_provider);
         let now = Utc::now();
         let meter = ContextMeter {
             session_id: id.clone(),
@@ -130,6 +156,7 @@ impl DaemonState {
         let state = SessionState {
             session_id: id.clone(),
             acp_session_id: None,
+            provider: active_provider,
             channel: self.spec.channel,
             cwd: cwd.unwrap_or_else(|| ".".to_string()),
             genui_mode: mode,

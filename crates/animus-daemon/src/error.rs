@@ -18,6 +18,12 @@ pub enum DaemonError {
     #[error("forbidden: {0}")]
     Forbidden(String),
 
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
+
+    #[error("service unavailable: {0}")]
+    ServiceUnavailable(String),
+
     #[error("gone: {0}")]
     Gone(String),
 
@@ -75,6 +81,12 @@ impl IntoResponse for DaemonError {
             Self::Forbidden(_) | Self::SecurityViolation(_) => {
                 (StatusCode::FORBIDDEN, "forbidden", "Forbidden")
             }
+            Self::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "unauthorized", "Unauthorized"),
+            Self::ServiceUnavailable(_) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service_unavailable",
+                "Service Unavailable",
+            ),
             Self::Gone(_) => (StatusCode::GONE, "gone", "Gone"),
             Self::Crypto(_) => (
                 StatusCode::BAD_REQUEST,
@@ -82,6 +94,10 @@ impl IntoResponse for DaemonError {
                 "Cryptographic Error",
             ),
             Self::Protocol(_) => (StatusCode::BAD_REQUEST, "protocol_error", "Protocol Error"),
+            Self::Acp(
+                animus_acp::AcpError::ForbiddenAgentFlag(_)
+                | animus_acp::AcpError::InvalidConfig(_),
+            ) => (StatusCode::BAD_REQUEST, "bad_request", "Bad Request"),
             Self::Acp(_) => (StatusCode::BAD_GATEWAY, "acp_error", "ACP Runtime Error"),
             Self::Core(_) | Self::Io(_) | Self::Json(_) | Self::Internal(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
