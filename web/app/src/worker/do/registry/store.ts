@@ -6,8 +6,31 @@
 
 import type { HarnessHealth } from "../../../shared/a2a.ts";
 import { normalizeMeshAgents, type MeshAgentDescriptor } from "../../../shared/mesh.ts";
+import {
+  NOEMA_CIPHER_PROTOCOL,
+  NOEMA_ENTITY_SPECIES,
+  isLocusRoleActive,
+  isLocusRoleSovereign,
+  normalizeNoemaHostSnapshot,
+  type LocusRole,
+  type MitosisUpgradeRun,
+  type NoemaHostSnapshot,
+  type NoemaLocusDescriptor,
+  type NoemaTopologyResponse,
+  type SovereigntyLease,
+} from "../../../shared/noema.ts";
 import { safeJsonParse } from "../../lib/http.ts";
 import type { AuditEntry, HarnessRecord } from "../../types.ts";
+
+const ROLE_SORT_WEIGHT: Record<LocusRole, number> = {
+  prime: 0,
+  acting_prime: 1,
+  shadow: 2,
+  standby: 3,
+  fork: 4,
+  draining: 5,
+  retired: 6,
+};
 
 export interface AuditInput {
   actorType: string;
@@ -41,6 +64,7 @@ export class RegistryStore {
         card_etag          TEXT,
         health_json        TEXT,
         agents_json        TEXT,
+        noema_json         TEXT,
         status             TEXT NOT NULL DEFAULT 'offline' CHECK (status IN ('online', 'offline', 'draining')),
         last_seen_at       INTEGER,
         active_epoch       INTEGER NOT NULL DEFAULT 0,
@@ -103,13 +127,19 @@ export class RegistryStore {
     this.sql.exec(`
       CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(ts DESC);
     `);
-    // Safe zero-downtime migration for pre-v0.2.0 RegistryDO SQLite databases
+    // Safe zero-downtime migration for pre-v0.2.0 / pre-v0.3.0 RegistryDO SQLite databases
     const cols = this.sql.exec(`PRAGMA table_info(harnesses)`).toArray();
     const hasAgentsCol = cols.some(
       (c) => String((c as Record<string, unknown>).name) === "agents_json",
     );
     if (!hasAgentsCol) {
       this.sql.exec(`ALTER TABLE harnesses ADD COLUMN agents_json TEXT`);
+    }
+    const hasNoemaCol = cols.some(
+      (c) => String((c as Record<string, unknown>).name) === "noema_json",
+    );
+    if (!hasNoemaCol) {
+      this.sql.exec(`ALTER TABLE harnesses ADD COLUMN noema_json TEXT`);
     }
     this.initialized = true;
   }
@@ -167,6 +197,14 @@ export class RegistryStore {
     const agentsJson = typeof row.agents_json === "string" ? row.agents_json : null;
     const rawAgents = safeJsonParse<unknown[]>(agentsJson, []);
     const agents = normalizeMeshAgents(harnessId, rawAgents, health?.daemonVersion ?? "0.2.0");
+    const noemaJson = typeof row.noema_json === "string" ? row.noema_json : null;
+    const rawNoema = safeJsonParse<unknown>(noemaJson, null);
+    const noema = normalizeNoemaHostSnapshot(
+      harnessId,
+      rawNoema,
+      health?.daemonVersion ?? "0.2.0",
+      typeof row.last_seen_at === "number" ? row.last_seen_at : Date.now(),
+    );
     return {
       harnessId,
       displayName: String(row.display_name),
@@ -179,6 +217,8 @@ export class RegistryStore {
       health,
       agentsJson,
       agents,
+      noemaJson,
+      noema,
       status: row.status === "online" || row.status === "draining" ? row.status : "offline",
       lastSeenAt: typeof row.last_seen_at === "number" ? row.last_seen_at : null,
       activeEpoch: typeof row.active_epoch === "number" ? row.active_epoch : 0,
@@ -211,9 +251,18 @@ export class RegistryStore {
       cardEtag?: string;
       health?: HarnessHealth;
       agents?: MeshAgentDescriptor[];
+      noema?: unknown;
     },
     now: number,
-  ): { found: false } | { found: true; ignoredStaleEpoch: boolean; nextEpoch: number; agents?: MeshAgentDescriptor[] } {
+  ):
+    | { found: false }
+    | {
+        found: true;
+        ignoredStaleEpoch: boolean;
+        nextEpoch: number;
+        agents?: MeshAgentDescriptor[];
+        noema?: NoemaHostSnapshot | null;
+      } {
     const rows = this.sql
       .exec(`SELECT active_epoch FROM harnesses WHERE harness_id = ?`, harnessId)
       .toArray();
@@ -230,6 +279,10 @@ export class RegistryStore {
       body.agents !== undefined
         ? normalizeMeshAgents(harnessId, body.agents, body.health?.daemonVersion ?? "0.2.0")
         : undefined;
+    const normalizedNoema =
+      body.noema !== undefined
+        ? normalizeNoemaHostSnapshot(harnessId, body.noema, body.health?.daemonVersion ?? "0.2.0", now)
+        : undefined;
 
     this.sql.exec(
       `UPDATE harnesses SET
@@ -239,7 +292,8 @@ export class RegistryStore {
          agent_card_json = COALESCE(?, agent_card_json),
          card_etag = COALESCE(?, card_etag),
          health_json = COALESCE(?, health_json),
-         agents_json = COALESCE(?, agents_json)
+         agents_json = COALESCE(?, agents_json),
+         noema_json = COALESCE(?, noema_json)
        WHERE harness_id = ?`,
       body.status,
       now,
@@ -248,9 +302,137 @@ export class RegistryStore {
       body.cardEtag ?? null,
       body.health ? JSON.stringify(body.health) : null,
       normalizedAgents !== undefined ? JSON.stringify(normalizedAgents) : null,
+      normalizedNoema ? JSON.stringify(normalizedNoema) : null,
       harnessId,
     );
-    return { found: true, ignoredStaleEpoch: false, nextEpoch, agents: normalizedAgents };
+    return {
+      found: true,
+      ignoredStaleEpoch: false,
+      nextEpoch,
+      agents: normalizedAgents,
+      ...(normalizedNoema !== undefined ? { noema: normalizedNoema } : {}),
+    };
+  }
+
+  updateNoemaSnapshot(
+    harnessId: string,
+    rawNoema: unknown,
+    epoch: number | undefined,
+    now: number,
+  ): { found: false } | { found: true; ignoredStaleEpoch: boolean; noema: NoemaHostSnapshot | null } {
+    const rec = this.getHarness(harnessId);
+    if (!rec) return { found: false };
+    if (typeof epoch === "number" && epoch < rec.activeEpoch) {
+      return { found: true, ignoredStaleEpoch: true, noema: rec.noema ?? null };
+    }
+    const normalized = normalizeNoemaHostSnapshot(
+      harnessId,
+      rawNoema,
+      rec.health?.daemonVersion ?? "0.2.0",
+      now,
+    );
+    if (!normalized) {
+      return { found: true, ignoredStaleEpoch: false, noema: rec.noema ?? null };
+    }
+    this.sql.exec(
+      `UPDATE harnesses SET noema_json = ?, last_seen_at = ? WHERE harness_id = ?`,
+      JSON.stringify(normalized),
+      now,
+      harnessId,
+    );
+    return { found: true, ignoredStaleEpoch: false, noema: normalized };
+  }
+
+  /**
+   * Aggregates the polycentric NOEMA topology across all online, non-revoked hosts.
+   */
+  aggregateNoemaTopology(): {
+    topology: NoemaTopologyResponse;
+    locusOwners: Record<string, string>;
+    onlineHostIds: string[];
+  } {
+    const onlineHarnesses = this.listAllHarnesses().filter(
+      (h) => h.status === "online" && h.revokedAt === null,
+    );
+    const onlineHostIds = onlineHarnesses.map((h) => h.harnessId);
+    const locusById = new Map<string, NoemaLocusDescriptor>();
+    const locusOwners: Record<string, string> = {};
+    const mitosisById = new Map<string, MitosisUpgradeRun>();
+
+    let fieldRootId = "";
+    let entityName: string = NOEMA_ENTITY_SPECIES;
+    let maxEpoch = 0;
+    let bestLease: SovereigntyLease | undefined;
+
+    for (const h of onlineHarnesses) {
+      if (h.activeEpoch > maxEpoch) maxEpoch = h.activeEpoch;
+      const snap = h.noema;
+      if (!snap) continue;
+      if (!fieldRootId && snap.fieldRootId) fieldRootId = snap.fieldRootId;
+      if (snap.entityName) entityName = snap.entityName;
+      if (snap.currentFencingEpoch > maxEpoch) maxEpoch = snap.currentFencingEpoch;
+      if (snap.activeLease && (!bestLease || snap.activeLease.fencingEpoch > bestLease.fencingEpoch)) {
+        bestLease = snap.activeLease;
+        fieldRootId = snap.activeLease.fieldRootId || fieldRootId;
+      }
+      for (const locus of snap.loci) {
+        const existing = locusById.get(locus.locusId);
+        if (!existing || locus.fencingEpoch >= existing.fencingEpoch) {
+          locusById.set(locus.locusId, { ...locus, hostId: locus.hostId || h.harnessId });
+          locusOwners[locus.locusId] = h.harnessId;
+        }
+      }
+      for (const run of snap.mitosisRuns) {
+        const existing = mitosisById.get(run.runId);
+        if (!existing || run.updatedAt >= existing.updatedAt) {
+          mitosisById.set(run.runId, run);
+        }
+      }
+    }
+
+    const loci = Array.from(locusById.values()).sort((a, b) => {
+      const rw = ROLE_SORT_WEIGHT[a.role] - ROLE_SORT_WEIGHT[b.role];
+      if (rw !== 0) return rw;
+      if (a.lineageDepth !== b.lineageDepth) return a.lineageDepth - b.lineageDepth;
+      return a.locusId.localeCompare(b.locusId);
+    });
+    const mitosisRuns = Array.from(mitosisById.values()).sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt),
+    );
+    const activeLoci = loci.filter((l) => isLocusRoleActive(l.role));
+    const primeLocus =
+      (bestLease ? loci.find((l) => l.locusId === bestLease.holderLocusId) : undefined) ??
+      loci.find((l) => isLocusRoleSovereign(l.role)) ??
+      activeLoci[0] ??
+      loci[0];
+    const maxLineageDepth = loci.reduce((acc, l) => Math.max(acc, l.lineageDepth), 0);
+
+    const topology: NoemaTopologyResponse = {
+      entityName,
+      fieldRootId: fieldRootId || "field-noema-hub",
+      protocol: NOEMA_CIPHER_PROTOCOL,
+      currentFencingEpoch: maxEpoch,
+      primeLocusId: primeLocus?.locusId ?? "unassigned",
+      loci,
+      ...(bestLease ? { activeLease: bestLease } : {}),
+      mitosisRuns,
+      totalParallelLoci: activeLoci.length,
+      maxLineageDepth,
+    };
+    return { topology, locusOwners, onlineHostIds };
+  }
+
+  resolveLocusHost(locusId: string): string | null {
+    const { locusOwners } = this.aggregateNoemaTopology();
+    if (locusOwners[locusId]) return locusOwners[locusId]!;
+    // Also check offline non-revoked harnesses so callers get 503 HARNESS_OFFLINE rather than 404
+    for (const h of this.listAllHarnesses()) {
+      if (h.revokedAt !== null || !h.noema) continue;
+      if (h.noema.loci.some((l) => l.locusId === locusId)) {
+        return h.harnessId;
+      }
+    }
+    return null;
   }
 
   revokeHarness(harnessId: string, now: number): void {

@@ -17,6 +17,7 @@ import {
 import { handleConsoleApiRoute } from "./routes/console.ts";
 import { handleHealthz, handleHubAgentCard, handleWellKnownJwks } from "./routes/health.ts";
 import { handleMeshRoute } from "./routes/mesh.ts";
+import { handleNoemaRoute } from "./routes/noema.ts";
 import { handleRelayConnect } from "./routes/relay.ts";
 import { applySecurityHeaders, resolveTraceparent } from "./security/headers.ts";
 import { logSecure } from "./security/logger.ts";
@@ -76,6 +77,11 @@ async function routeRequest(
   ) {
     const meshRes = await handleMeshRoute(request, env, url, traceparent);
     if (meshRes) return { response: meshRes };
+  }
+
+  if (path.startsWith("/api/noema/") || path.startsWith("/api/v1/noema/")) {
+    const noemaRes = await handleNoemaRoute(request, env, url, traceparent);
+    if (noemaRes) return { response: noemaRes };
   }
 
   if (path.startsWith("/api/v1/")) {

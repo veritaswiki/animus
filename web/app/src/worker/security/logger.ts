@@ -3,7 +3,7 @@
  */
 
 const SENSITIVE_KEY_PATTERN =
-  /^(authorization|cf-access-client-secret|cf-access-jwt-assertion|cookie|set-cookie|ws-ticket|ticket|token|secret|password|credentials|privatekey|private_key|pkcs8|prompt|sig|signature|popsignature|pop_signature|apikey|api_key|access_token|accesstoken|client_secret|clientsecret|signing_key|signingkey|hubkey|hub_key)$/i;
+  /^(authorization|cf-access-client-secret|cf-access-jwt-assertion|cookie|set-cookie|ws-ticket|ticket|token|secret|password|credentials|privatekey|private_key|pkcs8|prompt|sig|signature|popsignature|pop_signature|apikey|api_key|access_token|accesstoken|client_secret|clientsecret|signing_key|signingkey|hubkey|hub_key|ciphertext|ciphertextb64|ciphertext_b64|nonceb64|nonce_b64|plaintext)$/i;
 
 export function redactSensitiveData(value: unknown, depth = 0): unknown {
   if (depth > 8) return "[TRUNCATED]";

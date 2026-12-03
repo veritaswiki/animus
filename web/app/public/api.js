@@ -141,6 +141,56 @@ export async function postMeshHotReload(hostId, payload = {}) {
   return { ok: res.ok, status: res.status, data };
 }
 
+export async function fetchNoemaTopology() {
+  const res = await fetch("/api/noema/topology");
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    return { ok: false, status: res.status, data };
+  }
+  const data = await res.json().catch(() => null);
+  return { ok: true, status: res.status, data };
+}
+
+export async function postNoemaSpawn(payload = {}) {
+  const res = await fetch("/api/noema/loci/spawn", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+export async function postNoemaPromote(locusId, payload = {}) {
+  const res = await fetch(`/api/noema/loci/${encodeURIComponent(locusId)}/promote`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+export async function postNoemaRetire(locusId, payload = {}) {
+  const res = await fetch(`/api/noema/loci/${encodeURIComponent(locusId)}/retire`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+export async function postNoemaMitosis(payload = {}) {
+  const res = await fetch("/api/noema/mitosis", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
 export async function consumeSseResponse(response, onFrame, onRawJson) {
   const reader = response.body?.getReader();
   if (!reader) return;

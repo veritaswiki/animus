@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createNoemaPage } from "./noema-page.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -35,11 +36,12 @@ function codeBlock(label, code) {
 
 export const NAV_ITEMS = [
   { href: "/", label: "Overview" },
+  { href: "/docs/noema/", label: "NOEMA" },
   { href: "/docs/architecture/", label: "Architecture" },
   { href: "/docs/channels/", label: "Dual-Channel" },
-  { href: "/docs/a2a/", label: "A2A & Self-Host" },
-  { href: "/docs/security/", label: "Security & Varlock" },
-  { href: "/docs/releases/", label: "Releases & Install" },
+  { href: "/docs/a2a/", label: "A2A Relay" },
+  { href: "/docs/security/", label: "Security" },
+  { href: "/docs/releases/", label: "Releases" },
 ];
 
 export function renderLayout({ title, description, activeHref, content, isDocsPage = false }) {
@@ -187,9 +189,9 @@ export const PAGES = [
         </p>
         <div class="hero-cta">
           <a class="btn btn-primary" href="/docs/releases/">Install Latest Release</a>
-          <a class="btn" href="/docs/architecture/">Explore v0.2.0 Architecture</a>
+          <a class="btn" href="/docs/noema/">Project NOEMA</a>
+          <a class="btn" href="/docs/architecture/">Explore Architecture</a>
           <a class="btn" href="https://app.animus.wiki">Open Mesh Console</a>
-          <a class="btn" href="https://github.com/veritaswiki/animus/releases">GitHub Releases</a>
         </div>
         <div class="hero-badges">
           <span class="pill pill-info">Multi-ACP · 6 Providers</span>
@@ -261,6 +263,8 @@ node scripts/deploy-cf.mjs --target all`)}
       </section>
     `,
   },
+
+  createNoemaPage(codeBlock),
 
   {
     outPath: "docs/architecture/index.html",
@@ -622,7 +626,8 @@ systemctl --user restart animus-daemon.service`)}
         </p>
         <div class="hero-cta hero-cta-centered">
           <a class="btn btn-primary" href="/">Return Home</a>
-          <a class="btn" href="/docs/architecture/">Architecture</a>
+          <a class="btn" href="/docs/noema/">NOEMA Architecture</a>
+          <a class="btn" href="/docs/architecture/">System Architecture</a>
           <a class="btn" href="/docs/a2a/">A2A v1.0.1 Guide</a>
           <a class="btn" href="/docs/releases/">Releases &amp; Install</a>
         </div>

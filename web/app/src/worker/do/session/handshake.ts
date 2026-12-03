@@ -5,6 +5,7 @@
 
 import type { AgentCard, HarnessHealth, RelayEnvelope } from "../../../shared/a2a.ts";
 import { normalizeMeshAgents, type MeshAgentDescriptor } from "../../../shared/mesh.ts";
+import { normalizeNoemaHostSnapshot, type NoemaHostSnapshot } from "../../../shared/noema.ts";
 import { computeEntityTag, getRegistry } from "../../lib/http.ts";
 import {
   base64UrlDecode,
@@ -52,6 +53,20 @@ function extractReportedAgents(
       : null;
   if (healthObj && Array.isArray(healthObj.agents)) {
     return normalizeMeshAgents(harnessId, healthObj.agents, fallbackVersion);
+  }
+  return undefined;
+}
+
+function extractReportedNoema(
+  harnessId: string,
+  msg: Record<string, unknown>,
+  fallbackVersion?: string,
+): NoemaHostSnapshot | null | undefined {
+  if (msg.noema !== undefined) {
+    return normalizeNoemaHostSnapshot(harnessId, msg.noema, fallbackVersion);
+  }
+  if (msg.noemaTopology !== undefined) {
+    return normalizeNoemaHostSnapshot(harnessId, msg.noemaTopology, fallbackVersion);
   }
   return undefined;
 }
@@ -184,6 +199,14 @@ export async function handleHarnessAuthVerify(
   if (reportedAgents !== undefined) {
     deps.store.setMeta("discovered_agents", JSON.stringify(reportedAgents));
   }
+  const reportedNoema = extractReportedNoema(
+    harnessId,
+    msg,
+    health?.daemonVersion ?? agentCard.version,
+  );
+  if (reportedNoema) {
+    deps.store.setMeta("noema_topology", JSON.stringify(reportedNoema));
+  }
   await getRegistry(deps.env).fetch(
     `https://registry.internal/internal/harnesses/${encodeURIComponent(harnessId)}/presence`,
     {
@@ -196,6 +219,7 @@ export async function handleHarnessAuthVerify(
         cardEtag,
         ...(health ? { health } : {}),
         ...(reportedAgents !== undefined ? { agents: reportedAgents } : {}),
+        ...(reportedNoema ? { noema: reportedNoema } : {}),
       }),
     },
   );
@@ -255,6 +279,14 @@ export async function handleHarnessCardUpdate(
   if (reportedAgents !== undefined) {
     deps.store.setMeta("discovered_agents", JSON.stringify(reportedAgents));
   }
+  const reportedNoema = extractReportedNoema(
+    meta.harnessId,
+    msg,
+    health?.daemonVersion ?? agentCard.version,
+  );
+  if (reportedNoema) {
+    deps.store.setMeta("noema_topology", JSON.stringify(reportedNoema));
+  }
   await getRegistry(deps.env).fetch(
     `https://registry.internal/internal/harnesses/${encodeURIComponent(meta.harnessId)}/presence`,
     {
@@ -267,6 +299,7 @@ export async function handleHarnessCardUpdate(
         cardEtag,
         health,
         ...(reportedAgents !== undefined ? { agents: reportedAgents } : {}),
+        ...(reportedNoema ? { noema: reportedNoema } : {}),
       }),
     },
   );
@@ -276,6 +309,7 @@ export async function handleHarnessCardUpdate(
     agentCard,
     health: health ?? null,
     ...(reportedAgents !== undefined ? { agents: reportedAgents } : {}),
+    ...(reportedNoema ? { noema: reportedNoema } : {}),
   });
 }
 
@@ -297,6 +331,10 @@ export async function handleHarnessPresenceUpdate(
   if (reportedAgents !== undefined) {
     deps.store.setMeta("discovered_agents", JSON.stringify(reportedAgents));
   }
+  const reportedNoema = extractReportedNoema(meta.harnessId, msg, health?.daemonVersion);
+  if (reportedNoema) {
+    deps.store.setMeta("noema_topology", JSON.stringify(reportedNoema));
+  }
   await getRegistry(deps.env).fetch(
     `https://registry.internal/internal/harnesses/${encodeURIComponent(meta.harnessId)}/presence`,
     {
@@ -307,6 +345,7 @@ export async function handleHarnessPresenceUpdate(
         epoch: meta.epoch,
         ...(health ? { health } : {}),
         ...(reportedAgents !== undefined ? { agents: reportedAgents } : {}),
+        ...(reportedNoema ? { noema: reportedNoema } : {}),
       }),
     },
   );
@@ -317,5 +356,36 @@ export async function handleHarnessPresenceUpdate(
     status,
     health: health ?? null,
     ...(reportedAgents !== undefined ? { agents: reportedAgents } : {}),
+    ...(reportedNoema ? { noema: reportedNoema } : {}),
+  });
+}
+
+/**
+ * Handles dedicated `noema.update` topology sync frames from an authenticated daemon socket.
+ */
+export async function handleHarnessNoemaUpdate(
+  meta: HarnessWsAttachment,
+  msg: Record<string, unknown>,
+  deps: Pick<HandshakeDeps, "env" | "store" | "broadcastToConsoles">,
+): Promise<void> {
+  const reportedNoema =
+    extractReportedNoema(meta.harnessId, msg) ??
+    normalizeNoemaHostSnapshot(meta.harnessId, msg.topology);
+  if (!reportedNoema) return;
+
+  deps.store.setMeta("noema_topology", JSON.stringify(reportedNoema));
+  await getRegistry(deps.env).fetch(
+    `https://registry.internal/internal/harnesses/${encodeURIComponent(meta.harnessId)}/noema`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ epoch: meta.epoch, noema: reportedNoema }),
+    },
+  );
+  deps.broadcastToConsoles({
+    type: "noema.topology",
+    harnessId: meta.harnessId,
+    epoch: meta.epoch,
+    noema: reportedNoema,
   });
 }

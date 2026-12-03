@@ -10,8 +10,10 @@ import { renderSelfPrCard } from "./self-pr.js";
 export function applyInspectorTab(tab) {
   state.inspectorTab = tab;
   $("ins-tab-approvals")?.classList.toggle("active", tab === "approvals");
+  $("ins-tab-noema")?.classList.toggle("active", tab === "noema");
   $("ins-tab-a2a")?.classList.toggle("active", tab === "a2a");
   $("inspector-approvals")?.classList.toggle("hidden", tab !== "approvals");
+  $("inspector-noema")?.classList.toggle("hidden", tab !== "noema");
   $("inspector-a2a")?.classList.toggle("hidden", tab !== "a2a");
 }
 
@@ -22,8 +24,9 @@ export function applyMobileView(view) {
   });
   $("pane-fleet")?.classList.toggle("mobile-active", view === "fleet");
   $("pane-chat")?.classList.toggle("mobile-active", view === "chat");
-  $("pane-inspector")?.classList.toggle("mobile-active", view === "approvals" || view === "a2a");
-  if (view === "approvals" || view === "a2a") {
+  const isInspector = view === "approvals" || view === "noema" || view === "a2a";
+  $("pane-inspector")?.classList.toggle("mobile-active", isInspector);
+  if (isInspector) {
     applyInspectorTab(view);
   }
 }
