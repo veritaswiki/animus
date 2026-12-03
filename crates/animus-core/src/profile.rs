@@ -76,21 +76,19 @@ pub fn resolve_channel_spec(
     home_dir: impl AsRef<Path>,
     opts: &ProfileResolveOptions,
 ) -> Result<ChannelSpec, CoreError> {
-    let channel = match opts.channel_override {
-        Some(ch) => ch,
-        None => Channel::from_env()?,
-    };
-    let env_profile = std::env::var_os(ENV_ANIMUS_PROFILE_DIR)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
-    resolve_channel_spec_with_env(
-        home_dir.as_ref(),
-        Some(channel),
-        opts.profile_dir_override.as_deref(),
-        None,
-        env_profile.as_deref(),
-        opts.repo_root_guard.as_deref(),
-    )
+    let normalized_home = normalize_lexical_path(home_dir.as_ref());
+    let channel_override = opts.channel_override.map(Channel::as_str);
+    let profile_override = opts
+        .profile_dir_override
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+    let spec = ChannelSpec::resolve_isolated(
+        &normalized_home,
+        channel_override,
+        profile_override.as_deref(),
+    )?;
+    ensure_outside_repo(&spec.profile_dir, opts.repo_root_guard.as_deref())?;
+    Ok(spec)
 }
 
 /// Pure, deterministic variant of [`resolve_channel_spec`] suitable for unit tests and isolated
@@ -237,25 +235,35 @@ pub fn init_profile(spec: &ChannelSpec, overwrite: bool) -> Result<ProfileInitRe
 /// Loads and validates `<profile_dir>/config.toml`, enforcing out-of-repo isolation and strict
 /// channel matching between `spec.channel` and `config.channel.mode`.
 pub fn load_profile(spec: &ChannelSpec) -> Result<LoadedProfile, CoreError> {
+    load_profile_from_path(spec, &spec.config_file)
+}
+
+/// Loads and validates an explicit out-of-repo TOML config file against `spec`, enforcing both
+/// out-of-repo boundaries and strict `config.channel.mode == spec.channel` matching.
+pub fn load_profile_from_path(
+    spec: &ChannelSpec,
+    config_path: &Path,
+) -> Result<LoadedProfile, CoreError> {
     ensure_outside_repo(&spec.profile_dir, None)?;
-    if !spec.config_file.exists() {
+    ensure_outside_repo(config_path, None)?;
+    if !config_path.exists() {
         return Err(CoreError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             format!(
                 "profile config not found at '{}'; run `animus init-profile --channel {}`",
-                spec.config_file.display(),
+                config_path.display(),
                 spec.channel
             ),
         )));
     }
-    let raw = fs::read_to_string(&spec.config_file)?;
+    let raw = fs::read_to_string(config_path)?;
     let config = ProfileConfig::parse_toml(&raw)?;
     if config.channel.mode != spec.channel {
         return Err(CoreError::Protocol(ProtocolError::CrossChannelViolation {
             channel: spec.channel.to_string(),
             path: format!(
                 "{} declares channel.mode = '{}'",
-                spec.config_file.display(),
+                config_path.display(),
                 config.channel.mode
             ),
         }));
@@ -376,17 +384,53 @@ pub fn rollback_latest_config(spec: &ChannelSpec) -> Result<PathBuf, CoreError> 
         ))
     })?;
 
-    let raw = fs::read_to_string(&latest)?;
+    restore_config_from_backup_path(spec, &latest)
+}
+
+/// Atomically restores `<profile_dir>/config.toml` from a named `config-*.toml` snapshot under
+/// `spec.backups_dir` (blocking path traversal and cross-channel snapshots).
+pub fn rollback_config_by_name(
+    spec: &ChannelSpec,
+    backup_name: &str,
+) -> Result<PathBuf, CoreError> {
+    let trimmed = backup_name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || !trimmed.starts_with("config-")
+        || !trimmed.ends_with(".toml")
+    {
+        return Err(CoreError::RollbackUnavailable(format!(
+            "invalid config backup name '{trimmed}'; expected 'config-*.toml'"
+        )));
+    }
+    let backup_path = spec.backups_dir.join(trimmed);
+    if !backup_path.exists() {
+        return Err(CoreError::RollbackUnavailable(format!(
+            "config backup '{}' not found under '{}'",
+            trimmed,
+            spec.backups_dir.display()
+        )));
+    }
+    restore_config_from_backup_path(spec, &backup_path)
+}
+
+fn restore_config_from_backup_path(
+    spec: &ChannelSpec,
+    backup_path: &Path,
+) -> Result<PathBuf, CoreError> {
+    let raw = fs::read_to_string(backup_path)?;
     let parsed = ProfileConfig::parse_toml(&raw)?;
     if parsed.channel.mode != spec.channel {
         return Err(CoreError::Protocol(ProtocolError::CrossChannelViolation {
             channel: spec.channel.to_string(),
-            path: latest.display().to_string(),
+            path: backup_path.display().to_string(),
         }));
     }
 
     write_private_file(&spec.config_file, &raw)?;
-    Ok(latest)
+    Ok(backup_path.to_path_buf())
 }
 
 /// Returns `<profile_dir>/secrets`.
@@ -588,5 +632,36 @@ mod tests {
             err,
             CoreError::Protocol(ProtocolError::CrossChannelViolation { .. })
         ));
+    }
+
+    #[test]
+    fn load_profile_from_path_rejects_in_repo_and_rollback_by_name_blocks_traversal() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path();
+        let dev_spec = Channel::Dev.spec(home);
+        init_profile(&dev_spec, false).unwrap();
+
+        let fake_repo = home.join("repo");
+        fs::create_dir_all(fake_repo.join(".git")).unwrap();
+        let in_repo_cfg = fake_repo.join("config.toml");
+        write_private_file(
+            &in_repo_cfg,
+            &render_profile_toml(&default_config_for_channel(Channel::Dev)).unwrap(),
+        )
+        .unwrap();
+
+        let err = load_profile_from_path(&dev_spec, &in_repo_cfg)
+            .expect_err("in-repo explicit config must be rejected");
+        assert!(matches!(err, CoreError::ProfileInRepo { .. }));
+
+        let backup = backup_config(&dev_spec, "named-snap").unwrap();
+        let backup_name = backup.file_name().unwrap().to_str().unwrap().to_string();
+
+        let bad_rb = rollback_config_by_name(&dev_spec, "../config.toml")
+            .expect_err("path traversal in backup name must fail");
+        assert!(matches!(bad_rb, CoreError::RollbackUnavailable(_)));
+
+        let restored = rollback_config_by_name(&dev_spec, &backup_name).unwrap();
+        assert_eq!(restored, backup);
     }
 }

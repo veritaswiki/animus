@@ -7,15 +7,73 @@
 //! All hook wire DTOs and stateless security evaluators (`PreToolUse`, `PostToolUse`, `Stop`)
 //! live canonically in [`animus_protocol::hook`].
 
+use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
 use animus_protocol::hook::{fail_safe_local_response, HookEvent, HookInput};
+use animus_protocol::{normalize_lexical_path, ChannelSpec, ProfileConfig};
 
 /// Default short UDS IPC timeout so a dead/stalled daemon never hangs ACP.
 pub const DEFAULT_UDS_TIMEOUT_MS: u64 = 250;
+
+/// Pure-std out-of-repo guard ensuring a profile path never resides inside a git repository.
+pub fn ensure_path_outside_repo(candidate: &Path) -> Result<(), String> {
+    let normalized = normalize_lexical_path(candidate);
+    let mut cursor = Some(normalized.as_path());
+    while let Some(dir) = cursor {
+        if dir.join(".git").exists() {
+            return Err(format!(
+                "profile path '{}' must reside outside any git repository",
+                candidate.display()
+            ));
+        }
+        cursor = dir.parent();
+    }
+    Ok(())
+}
+
+/// Validates that a resolved [`ChannelSpec`] obeys out-of-repo isolation and, if `config.toml`
+/// exists on disk, enforces strict `config.channel.mode == spec.channel` matching.
+pub fn validate_hook_channel_spec(spec: &ChannelSpec) -> Result<(), String> {
+    ensure_path_outside_repo(&spec.profile_dir)?;
+    if spec.config_file.exists() {
+        let raw = fs::read_to_string(&spec.config_file)
+            .map_err(|e| format!("failed to read '{}': {e}", spec.config_file.display()))?;
+        let cfg = ProfileConfig::parse_toml(&raw).map_err(|e| {
+            format!(
+                "invalid profile config '{}': {e}",
+                spec.config_file.display()
+            )
+        })?;
+        if cfg.channel.mode != spec.channel {
+            return Err(format!(
+                "cross-channel config violation: resolved channel '{}' but '{}' declares channel.mode = '{}'",
+                spec.channel,
+                spec.config_file.display(),
+                cfg.channel.mode
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolves and validates the active hook [`ChannelSpec`] strictly via
+/// [`ChannelSpec::resolve_isolated`], out-of-repo checks, and `config.toml` channel matching.
+///
+/// Never silently falls back to `Channel::Stable` on invalid channel input.
+pub fn resolve_hook_channel_spec(
+    home_dir: &Path,
+    channel_override: Option<&str>,
+    profile_dir_override: Option<&str>,
+) -> Result<ChannelSpec, String> {
+    let spec = ChannelSpec::resolve_isolated(home_dir, channel_override, profile_dir_override)
+        .map_err(|e| e.to_string())?;
+    validate_hook_channel_spec(&spec)?;
+    Ok(spec)
+}
 
 /// Executes a hook event by calling `animus-daemon` over UDS with a short timeout,
 /// gracefully falling back to canonical fail-safe local handling in [`animus_protocol::hook`]
@@ -224,5 +282,62 @@ mod tests {
         ] {
             assert!(root.get(key).is_some(), "missing {key}");
         }
+    }
+
+    #[test]
+    fn hook_channel_resolution_enforces_strict_channel_repo_and_config_guards() {
+        let tmp = tempfile::Builder::new()
+            .prefix("ah-iso-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home = tmp.path();
+
+        // 1. Invalid channel name must NEVER silently fall back to stable.
+        let invalid = resolve_hook_channel_spec(home, Some("staging"), None)
+            .expect_err("invalid channel must fail closed");
+        assert!(invalid.contains("invalid channel"));
+
+        // 2. Cross-channel profile dir must be rejected (dev targeting <home>/.animus).
+        let cross = resolve_hook_channel_spec(
+            home,
+            Some("dev"),
+            Some(home.join(".animus").to_str().unwrap()),
+        )
+        .expect_err("cross-channel profile dir must be rejected");
+        assert!(cross.contains("cross-channel"));
+
+        // 3. Repo-local profile dir must be rejected.
+        let fake_repo = home.join("repo");
+        fs::create_dir_all(fake_repo.join(".git")).unwrap();
+        let in_repo = resolve_hook_channel_spec(
+            home,
+            Some("dev"),
+            Some(fake_repo.join("profile").to_str().unwrap()),
+        )
+        .expect_err("in-repo profile dir must be rejected");
+        assert!(in_repo.contains("outside any git repository"));
+
+        // 4. Tampered config.toml declaring mismatched channel.mode must be rejected.
+        let dev_dir = home.join(".animus-dev");
+        fs::create_dir_all(&dev_dir).unwrap();
+        fs::write(
+            dev_dir.join("config.toml"),
+            "[channel]\nmode = \"stable\"\n",
+        )
+        .unwrap();
+        let mismatch =
+            resolve_hook_channel_spec(home, Some("dev"), Some(dev_dir.to_str().unwrap()))
+                .expect_err("channel.mode mismatch in config.toml must be rejected");
+        assert!(mismatch.contains("cross-channel config violation"));
+
+        // 5. Matching config.toml succeeds and resolves isolated UDS path.
+        fs::write(dev_dir.join("config.toml"), "[channel]\nmode = \"dev\"\n").unwrap();
+        let ok_spec = resolve_hook_channel_spec(home, Some("dev"), Some(dev_dir.to_str().unwrap()))
+            .expect("matching dev profile should resolve");
+        assert_eq!(ok_spec.channel, Channel::Dev);
+        assert_eq!(
+            ok_spec.uds_socket_path,
+            dev_dir.join("run").join("animus-daemon.sock")
+        );
     }
 }

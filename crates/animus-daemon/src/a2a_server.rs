@@ -600,16 +600,18 @@ async fn execute_send_message(
         };
         let mut stored_task = task.clone();
         apply_history_length(&mut stored_task, history_length);
-        state.a2a_tasks.write().await.insert(
-            task_id,
-            StoredA2aTask {
-                task,
-                events: events.clone(),
-                push_configs: Default::default(),
-                stream_tx,
-                updated_at: Utc::now(),
-            },
-        );
+        state
+            .insert_a2a_task(
+                task_id,
+                StoredA2aTask {
+                    task,
+                    events: events.clone(),
+                    push_configs: Default::default(),
+                    stream_tx,
+                    updated_at: Utc::now(),
+                },
+            )
+            .await;
         return Ok((SendMessageResponse::Task(stored_task), events, rx));
     }
 
@@ -707,16 +709,18 @@ async fn execute_send_message(
     let mut returned_task = task.clone();
     apply_history_length(&mut returned_task, history_length);
 
-    state.a2a_tasks.write().await.insert(
-        task_id,
-        StoredA2aTask {
-            task,
-            events: events.clone(),
-            push_configs: Default::default(),
-            stream_tx,
-            updated_at: Utc::now(),
-        },
-    );
+    state
+        .insert_a2a_task(
+            task_id,
+            StoredA2aTask {
+                task,
+                events: events.clone(),
+                push_configs: Default::default(),
+                stream_tx,
+                updated_at: Utc::now(),
+            },
+        )
+        .await;
 
     Ok((SendMessageResponse::Task(returned_task), events, None))
 }
@@ -802,16 +806,18 @@ async fn create_guarded_approval_task(
     ];
 
     let (stream_tx, _) = broadcast::channel(64);
-    state.a2a_tasks.write().await.insert(
-        task_id,
-        StoredA2aTask {
-            task: task.clone(),
-            events: events.clone(),
-            push_configs: Default::default(),
-            stream_tx,
-            updated_at: Utc::now(),
-        },
-    );
+    state
+        .insert_a2a_task(
+            task_id,
+            StoredA2aTask {
+                task: task.clone(),
+                events: events.clone(),
+                push_configs: Default::default(),
+                stream_tx,
+                updated_at: Utc::now(),
+            },
+        )
+        .await;
 
     Ok((SendMessageResponse::Task(task), events, None))
 }
@@ -1069,16 +1075,18 @@ async fn execute_a2a_ops_task(
     ];
 
     let (stream_tx, _) = broadcast::channel(64);
-    state.a2a_tasks.write().await.insert(
-        task_id,
-        StoredA2aTask {
-            task: task.clone(),
-            events: events.clone(),
-            push_configs: Default::default(),
-            stream_tx,
-            updated_at: Utc::now(),
-        },
-    );
+    state
+        .insert_a2a_task(
+            task_id,
+            StoredA2aTask {
+                task: task.clone(),
+                events: events.clone(),
+                push_configs: Default::default(),
+                stream_tx,
+                updated_at: Utc::now(),
+            },
+        )
+        .await;
 
     Ok((SendMessageResponse::Task(task), events, None))
 }
@@ -1860,7 +1868,7 @@ fn infer_base_url(state: &DaemonState, headers: &HeaderMap) -> String {
     if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
         return format!("http://{host}");
     }
-    format!("http://{}", state.spec.http_bind_addr)
+    format!("http://{}", state.bind_addr)
 }
 
 fn extract_message_text(msg: &Message) -> String {

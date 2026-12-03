@@ -6,7 +6,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use animus_acp::{AcpProcessConfig, AcpWarmPool, MockTransportFactory};
+use animus_core::context::{JournalEntryKind, WorkingContext};
+use animus_core::evolution::{ProposalDraft, ProposalStatus, ShadowReplayComparison};
+use animus_core::gene_store::{GeneAsset, GeneCommitPolicy};
+use animus_core::profile::{
+    backup_config, init_profile, load_profile, write_private_file, ProfileResolveOptions,
+};
+use animus_core::CoreRuntime;
 use animus_daemon::crypto::{verify_agent_card_signature, verify_relay_challenge_signature};
+use animus_daemon::state::{
+    BoundedNonceSet, OpsAuditEntry, MAX_CONSUMED_NONCES, MAX_IN_MEMORY_SESSIONS, MAX_MCP_SESSIONS,
+    MAX_OPS_AUDIT_ENTRIES,
+};
 use animus_daemon::{
     compute_reconnect_backoff_ms, control_plane_tools, estimate_schema_tokens, start_dual_server,
     validate_relay_url, A2aClient, DaemonState, DeviceIdentity, HubApprovalAttestation,
@@ -21,8 +32,8 @@ use animus_protocol::a2a::{
 use animus_protocol::hook::HookEvent;
 use animus_protocol::security::sha256_hex;
 use animus_protocol::{
-    CardBlock, CardSchema, Channel, ChannelSpec, DaemonStreamEvent, GenUiMode, ProfileConfig,
-    Severity, Tier2Widget, UiArtifactRef,
+    CardBlock, CardSchema, Channel, ChannelSpec, DaemonStreamEvent, GenUiMode, GeneComponent,
+    ProfileConfig, Severity, Tier2Widget, UiArtifactRef,
 };
 use axum::extract::ws::{CloseFrame, Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
 use axum::routing::get;
@@ -1537,4 +1548,474 @@ async fn p0_regression_a2a_client_enforces_explicit_timeout_against_stalled_peer
         started.elapsed()
     );
     stall_task.abort();
+}
+
+#[tokio::test]
+async fn core_runtime_rollover_persists_working_context_and_append_only_journal() {
+    let (dir, state, srv, base_url) = boot_test_daemon(Channel::Dev, false).await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Create an isolated workspace strictly outside the daemon profile directory.
+    let ws_dir = tempfile::Builder::new()
+        .prefix("aw-ws-")
+        .tempdir_in("/tmp")
+        .unwrap();
+
+    // 1. Create a session bound to ws_dir and run a prompt turn.
+    let created: serde_json::Value = http
+        .post(format!("{base_url}/api/v1/sessions"))
+        .json(&serde_json::json!({
+            "sessionId": "sess-persist-1",
+            "cwd": ws_dir.path().to_str().unwrap()
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created["session_id"], "sess-persist-1");
+
+    let prompt_resp = http
+        .post(format!("{base_url}/api/v1/sessions/sess-persist-1/prompt"))
+        .json(&serde_json::json!({ "prompt": "Capture architecture invariants" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prompt_resp.status(), 200);
+
+    // Journal must already contain the human + agent entries before rollover.
+    let pre_journal = state
+        .trace_store
+        .journal_for("sess-persist-1")
+        .unwrap()
+        .read_all()
+        .unwrap();
+    assert_eq!(pre_journal.len(), 2);
+
+    // 2. Rollover via HTTP API: must persist `.animus/working_context.md` AND append Rollover
+    //    entry to `journal.jsonl` without pruning prior entries!
+    let rollover_resp: serde_json::Value = http
+        .post(format!(
+            "{base_url}/api/v1/sessions/sess-persist-1/rollover"
+        ))
+        .json(&serde_json::json!({
+            "handoffSummary": "Carry forward verified CoreRuntime invariants"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let new_sid = rollover_resp["newSessionId"].as_str().unwrap().to_string();
+    assert_ne!(new_sid, "sess-persist-1");
+
+    let wc_path = WorkingContext::file_path(ws_dir.path());
+    assert!(wc_path.exists(), "working_context.md must be persisted");
+    let wc_raw = std::fs::read_to_string(&wc_path).unwrap();
+    assert!(wc_raw.contains("Carry forward verified CoreRuntime invariants"));
+    assert!(wc_raw.contains(&new_sid));
+
+    let post_journal = state
+        .trace_store
+        .journal_for("sess-persist-1")
+        .unwrap()
+        .read_all()
+        .unwrap();
+    assert_eq!(
+        post_journal.len(),
+        3,
+        "journal.jsonl must be strictly append-only across rollover"
+    );
+    assert_eq!(post_journal[2].kind, JournalEntryKind::Rollover);
+
+    // 3. Rollover via Control Plane MCP `animus_control` must also persist through CoreRuntime.
+    let mcp_rollover: serde_json::Value = http
+        .post(format!("{base_url}/mcp"))
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "animus_control",
+                "arguments": {
+                    "action": "context_rollover",
+                    "session_id": new_sid,
+                    "handoff_summary": "MCP-triggered handoff persisted cleanly"
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let structured = &mcp_rollover["result"]["structuredContent"];
+    assert_eq!(structured["status"], "rolled_over");
+    assert_eq!(
+        structured["working_context_path"].as_str().unwrap(),
+        wc_path.to_str().unwrap()
+    );
+    let wc_after_mcp = std::fs::read_to_string(&wc_path).unwrap();
+    assert!(wc_after_mcp.contains("MCP-triggered handoff persisted cleanly"));
+
+    srv.shutdown().await;
+    drop(dir);
+}
+
+#[tokio::test]
+async fn core_runtime_unifies_evolution_approvals_atomic_rollback_and_real_revert_rate() {
+    let tmp = tempfile::Builder::new()
+        .prefix("aw-evo-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let home = tmp.path();
+    let spec = Channel::Dev.spec(home);
+    init_profile(&spec, false).unwrap();
+
+    let runtime = CoreRuntime::load_out_of_repo(
+        home,
+        &ProfileResolveOptions {
+            channel_override: Some(Channel::Dev),
+            profile_dir_override: None,
+            repo_root_guard: None,
+        },
+    )
+    .unwrap();
+    let state = DaemonState::from_runtime(runtime, None, Some("127.0.0.1:0".to_string())).unwrap();
+    let srv = start_dual_server(Arc::clone(&state), "127.0.0.1:0")
+        .await
+        .unwrap();
+    let base_url = format!("http://{}", srv.http_addr);
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Fail-closed ops.rollback when neither CAS parent nor config backup exists (409 Conflict).
+    let empty_rb = http
+        .post(format!("{base_url}/api/v1/ops/action"))
+        .json(&serde_json::json!({ "op": "ops.rollback" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        empty_rb.status(),
+        409,
+        "ops.rollback must fail closed when no gene parent or config backup exists"
+    );
+
+    // 2. Seed two CAS gene commits (v1 -> v2) and a config backup before mutating config.toml.
+    let policy = GeneCommitPolicy::default();
+    let m1 = state
+        .gene_store
+        .commit_tree(
+            vec![GeneAsset::text("c1/role.md", GeneComponent::C1, "v1 role")],
+            "seed v1",
+            &policy,
+        )
+        .unwrap();
+    let m2 = state
+        .gene_store
+        .commit_tree(
+            vec![GeneAsset::text("c1/role.md", GeneComponent::C1, "v2 role")],
+            "candidate v2",
+            &policy,
+        )
+        .unwrap();
+    let _backup = backup_config(&state.spec, "pre-mut").unwrap();
+    let raw_cfg = std::fs::read_to_string(&state.spec.config_file).unwrap();
+    write_private_file(
+        &state.spec.config_file,
+        &raw_cfg.replace("log_level = \"info\"", "log_level = \"debug\""),
+    )
+    .unwrap();
+    assert_eq!(
+        load_profile(&state.spec).unwrap().config.daemon.log_level,
+        "debug"
+    );
+
+    // 3. Create an Attributed proposal + a Confounded proposal in CoreRuntime's EvolutionEngine.
+    let attributed_diff = "+rule: verify before consume";
+    let prop_ok = state
+        .evolution
+        .propose_change(ProposalDraft {
+            component: GeneComponent::C8,
+            title: "Attributed hook improvement".to_string(),
+            rationale: "Reproducible gain".to_string(),
+            target_path: "c8/stop.toml".to_string(),
+            unified_diff: attributed_diff.to_string(),
+            quantified_goal: "0 missed cards".to_string(),
+            parent_cas_hash: m1.tree_hash.clone(),
+            candidate_cas_hash: Some(m2.tree_hash.clone()),
+            replay: ShadowReplayComparison {
+                baseline_pass_rate: 0.75,
+                candidate_pass_rate: 0.95,
+                sample_count: 10,
+                external_confounders_detected: false,
+                effect_reproducible: true,
+            },
+            requested_lane: None,
+            kill_date_days: Some(14),
+        })
+        .unwrap();
+
+    let confounded_diff = "+rule: noisy tweak";
+    let prop_bad = state
+        .evolution
+        .propose_change(ProposalDraft {
+            component: GeneComponent::C8,
+            title: "Confounded change".to_string(),
+            rationale: "Noisy run".to_string(),
+            target_path: "c8/noisy.toml".to_string(),
+            unified_diff: confounded_diff.to_string(),
+            quantified_goal: "none".to_string(),
+            parent_cas_hash: m1.tree_hash.clone(),
+            candidate_cas_hash: None,
+            replay: ShadowReplayComparison {
+                baseline_pass_rate: 0.80,
+                candidate_pass_rate: 0.90,
+                sample_count: 5,
+                external_confounders_detected: true,
+                effect_reproducible: true,
+            },
+            requested_lane: None,
+            kill_date_days: Some(14),
+        })
+        .unwrap();
+
+    // Approve attributed proposal via daemon HTTP approval API -> persists Approved in EvolutionEngine.
+    let apr_ok: serde_json::Value = http
+        .post(format!("{base_url}/api/v1/approvals"))
+        .json(&serde_json::json!({
+            "taskId": prop_ok.proposal.proposal_id,
+            "lane": "guarded",
+            "action": "evolution.apply_diff",
+            "summary": "Approve attributed proposal",
+            "diff": attributed_diff
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let decide_ok = http
+        .post(format!(
+            "{base_url}/api/v1/approvals/{}/decide",
+            apr_ok["challenge"]["approvalId"].as_str().unwrap()
+        ))
+        .json(&serde_json::json!({
+            "decision": "approve",
+            "diffSha256": apr_ok["challenge"]["diffSha256"],
+            "nonce": apr_ok["challenge"]["nonce"],
+            "approver": "operator-e2e"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(decide_ok.status(), 200);
+    assert_eq!(
+        state
+            .evolution
+            .get_proposal(&prop_ok.proposal.proposal_id)
+            .unwrap()
+            .status,
+        ProposalStatus::Approved
+    );
+
+    // Approving a confounded proposal via daemon MUST fail (409 Conflict) and remain Pending!
+    let apr_bad: serde_json::Value = http
+        .post(format!("{base_url}/api/v1/approvals"))
+        .json(&serde_json::json!({
+            "taskId": prop_bad.proposal.proposal_id,
+            "lane": "guarded",
+            "action": "evolution.apply_diff",
+            "summary": "Attempt confounded approval",
+            "diff": confounded_diff
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let decide_bad = http
+        .post(format!(
+            "{base_url}/api/v1/approvals/{}/decide",
+            apr_bad["challenge"]["approvalId"].as_str().unwrap()
+        ))
+        .json(&serde_json::json!({
+            "decision": "approve",
+            "diffSha256": apr_bad["challenge"]["diffSha256"],
+            "nonce": apr_bad["challenge"]["nonce"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(decide_bad.status(), 409);
+    assert_eq!(
+        state
+            .evolution
+            .get_proposal(&prop_bad.proposal.proposal_id)
+            .unwrap()
+            .status,
+        ProposalStatus::Pending
+    );
+
+    // 4. Record 1 non-reverted applied outcome, then execute real `ops.rollback` ->
+    //    restores CAS HEAD (m2 -> m1), restores config.toml (`log_level = "info"`),
+    //    AND feeds real non-zero `revert_rate` (1 reverted / 2 total = 0.5)!
+    state
+        .evolution
+        .record_applied_outcome(
+            &prop_ok.proposal.proposal_id,
+            GeneComponent::C8,
+            false,
+            Some("clean rollout".to_string()),
+        )
+        .unwrap();
+    assert!((state.current_revert_rate() - 0.0).abs() < f64::EPSILON);
+
+    let rb_resp = http
+        .post(format!("{base_url}/api/v1/ops/action"))
+        .json(&serde_json::json!({ "op": "ops.rollback" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rb_resp.status(), 200);
+    assert_eq!(
+        state.gene_store.head().unwrap().unwrap().tree_hash,
+        m1.tree_hash,
+        "ops.rollback must genuinely restore CAS GeneStore HEAD"
+    );
+    assert_eq!(
+        load_profile(&state.spec).unwrap().config.daemon.log_level,
+        "info",
+        "ops.rollback must genuinely restore config.toml from backup"
+    );
+    assert!(
+        (state.current_revert_rate() - 0.5).abs() < 1e-9,
+        "expected real revert_rate=0.5 after 1 clean + 1 rolled-back outcome, got {}",
+        state.current_revert_rate()
+    );
+
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn core_runtime_enforces_startup_guards_custom_bind_addr_and_bounded_memory_caps() {
+    let tmp = tempfile::Builder::new()
+        .prefix("aw-cap-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let home = tmp.path();
+
+    // 1. Startup rejects repo-local profile directory.
+    let fake_repo = home.join("my-repo");
+    std::fs::create_dir_all(fake_repo.join(".git")).unwrap();
+    let in_repo = CoreRuntime::load_with_config_path(
+        home,
+        &ProfileResolveOptions {
+            channel_override: Some(Channel::Dev),
+            profile_dir_override: Some(fake_repo.join("profile")),
+            repo_root_guard: None,
+        },
+        None,
+    );
+    assert!(
+        in_repo.is_err(),
+        "daemon startup must reject repo-local profile dir"
+    );
+
+    // 2. Startup rejects channel.mode mismatch in config.toml.
+    let dev_spec = Channel::Dev.spec(home);
+    init_profile(&dev_spec, false).unwrap();
+    let bad_cfg = std::fs::read_to_string(&dev_spec.config_file)
+        .unwrap()
+        .replace("mode = \"dev\"", "mode = \"stable\"");
+    write_private_file(&dev_spec.config_file, &bad_cfg).unwrap();
+    let mismatched = CoreRuntime::load_with_config_path(
+        home,
+        &ProfileResolveOptions {
+            channel_override: Some(Channel::Dev),
+            profile_dir_override: None,
+            repo_root_guard: None,
+        },
+        None,
+    );
+    assert!(
+        mismatched.is_err(),
+        "daemon startup must reject config.toml with mismatched channel.mode"
+    );
+
+    // 3. Startup respects custom `config.daemon.bind_addr` in DaemonState, /health, and /ops/status.
+    let custom_cfg = bad_cfg
+        .replace("mode = \"stable\"", "mode = \"dev\"")
+        .replace("127.0.0.1:17421", "127.0.0.1:18421");
+    write_private_file(&dev_spec.config_file, &custom_cfg).unwrap();
+    let runtime = CoreRuntime::load_with_config_path(
+        home,
+        &ProfileResolveOptions {
+            channel_override: Some(Channel::Dev),
+            profile_dir_override: None,
+            repo_root_guard: None,
+        },
+        None,
+    )
+    .unwrap();
+    let state = DaemonState::from_runtime(runtime, None, None).unwrap();
+    assert_eq!(state.bind_addr, "127.0.0.1:18421");
+
+    let srv = start_dual_server(Arc::clone(&state), "127.0.0.1:0")
+        .await
+        .unwrap();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let health: serde_json::Value = http
+        .get(format!("http://{}/api/v1/health", srv.http_addr))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["bindAddr"], "127.0.0.1:18421");
+
+    // 4. Verify bounded in-memory caches prevent unbounded growth.
+    for i in 0..(MAX_IN_MEMORY_SESSIONS + 15) {
+        state
+            .create_session(Some(format!("s-{i}")), None, None, None, None)
+            .await;
+    }
+    assert_eq!(state.sessions.read().await.len(), MAX_IN_MEMORY_SESSIONS);
+
+    for i in 0..(MAX_OPS_AUDIT_ENTRIES + 20) {
+        state
+            .record_ops_audit(OpsAuditEntry {
+                timestamp: Utc::now(),
+                channel: Channel::Dev,
+                op: "ops.status".to_string(),
+                accepted: true,
+                detail: format!("entry-{i}"),
+            })
+            .await;
+    }
+    assert_eq!(state.ops_audit.read().await.len(), MAX_OPS_AUDIT_ENTRIES);
+
+    for i in 0..(MAX_MCP_SESSIONS + 10) {
+        state.register_mcp_session(format!("mcp-{i}")).await;
+    }
+    assert_eq!(state.mcp_sessions.read().await.len(), MAX_MCP_SESSIONS);
+
+    let mut nonces = BoundedNonceSet::new(MAX_CONSUMED_NONCES);
+    for i in 0..(MAX_CONSUMED_NONCES + 25) {
+        assert!(nonces.insert(format!("n-{i}")));
+    }
+    assert_eq!(nonces.len(), MAX_CONSUMED_NONCES);
+    assert!(!nonces.contains("n-0"), "oldest nonce should be evicted");
+    assert!(
+        nonces.contains(&format!("n-{}", MAX_CONSUMED_NONCES + 24)),
+        "newest nonce must remain tracked"
+    );
+
+    srv.shutdown().await;
 }

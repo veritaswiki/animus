@@ -16,13 +16,13 @@ use animus_protocol::genui::{
     CardSchema, RenderUiPayload, Tier2Widget, UiArtifactKind, UiArtifactRef,
 };
 use animus_protocol::{
-    ApprovalLane, DaemonStreamEvent, JsonRpcId, JsonRpcRequest, JsonRpcResponse, ANIMUS_VERSION,
+    ApprovalLane, DaemonStreamEvent, JsonRpcId, JsonRpcRequest, JsonRpcResponse, RolloverReason,
+    ANIMUS_VERSION,
 };
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::state::DaemonState;
@@ -165,11 +165,7 @@ pub async fn handle_mcp_post(
         "initialize" => {
             let sid =
                 session_header.unwrap_or_else(|| format!("mcp-{}", uuid::Uuid::new_v4().simple()));
-            state
-                .mcp_sessions
-                .write()
-                .await
-                .insert(sid.clone(), Utc::now());
+            state.register_mcp_session(sid.clone()).await;
             if let Ok(val) = HeaderValue::from_str(&sid) {
                 out_headers.insert(MCP_SESSION_HEADER, val);
             }
@@ -386,28 +382,22 @@ async fn execute_control(
                 .unwrap_or("Context rollover requested by model.")
                 .to_string();
 
-            let old = state.ensure_session(&old_session_id).await;
-            let new_sess = state
-                .create_session(
-                    None,
-                    Some(old.genui_mode),
-                    Some(old.cwd),
-                    Some(old.session_id.clone()),
-                    Some(handoff_summary.clone()),
+            let outcome = state
+                .rollover_session(
+                    &old_session_id,
+                    Some(handoff_summary),
+                    RolloverReason::ModelAutonomous,
+                    true,
                 )
-                .await;
-
-            state.emit_event(DaemonStreamEvent::SessionRollover {
-                old_session_id: old.session_id.clone(),
-                new_session_id: new_sess.session_id.clone(),
-                handoff_summary: handoff_summary.clone(),
-            });
+                .await
+                .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
 
             Ok(serde_json::json!({
                 "status": "rolled_over",
-                "old_session_id": old.session_id,
-                "new_session_id": new_sess.session_id,
-                "handoff_summary": handoff_summary
+                "old_session_id": outcome.old_session_id,
+                "new_session_id": outcome.new_session.session_id,
+                "handoff_summary": outcome.handoff_summary,
+                "working_context_path": outcome.handoff.working_context_path.display().to_string()
             }))
         }
         "spawn_child_session" => {

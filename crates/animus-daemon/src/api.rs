@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use animus_acp::{AcpContentBlock, AcpSessionUpdate, SessionNewRequest, TranscriptReader};
+use animus_core::context::{JournalAuthor, JournalEntryKind};
 use animus_protocol::daemon_api::{
     ApprovalDecideRequest, HealthResponse, OpsActionRequest, OpsActionResponse, OpsStatusResponse,
     RolloverRequest, RolloverResponse, WidgetActionRequest, WidgetActionResponse,
@@ -13,8 +14,10 @@ use animus_protocol::hook::{
     evaluate_post_tool_use, evaluate_pre_tool_use, evaluate_stop, is_render_ui_tool, HookDecision,
     HookEvent, HookPayload,
 };
+use animus_protocol::security::truncate_utf8_bytes;
 use animus_protocol::{
-    ApprovalLane, DaemonStreamEvent, GenUiMode, UiArtifactKind, DEFAULT_LOW_CACHE_HIT_THRESHOLD,
+    ApprovalLane, DaemonStreamEvent, GenUiMode, RolloverReason, UiArtifactKind,
+    DEFAULT_LOW_CACHE_HIT_THRESHOLD,
 };
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -132,22 +135,33 @@ pub async fn prompt_session(
         sess.turn = sess.turn.saturating_add(1);
         sess.ui_emitted = false;
         sess.updated_at = Utc::now();
-        sess.messages.push(SessionMessage {
-            turn: sess.turn,
-            role: "user".to_string(),
-            text: req.prompt.clone(),
-            artifact_ref: None,
-            timestamp: Utc::now(),
-        });
+        DaemonState::push_session_message(
+            sess,
+            SessionMessage {
+                turn: sess.turn,
+                role: "user".to_string(),
+                text: req.prompt.clone(),
+                artifact_ref: None,
+                timestamp: Utc::now(),
+            },
+        );
         (sess.turn, sess.cwd.clone())
     };
+    state.append_journal_entry(
+        &id,
+        turn,
+        JournalAuthor::Human,
+        JournalEntryKind::Message,
+        truncate_utf8_bytes(req.prompt.trim(), 512).to_string(),
+        Vec::new(),
+    );
 
     let mut response_text = String::new();
     let mut stop_reason = "end_turn".to_string();
 
     if let Some(pool) = &state.acp_pool {
         let client = pool.acquire().await?;
-        let mcp_url = format!("http://{}/mcp", state.spec.http_bind_addr);
+        let mcp_url = format!("http://{}/mcp", state.bind_addr);
         let acp_sess = client
             .session_new(&SessionNewRequest::new(cwd, mcp_url))
             .await?;
@@ -235,19 +249,30 @@ pub async fn prompt_session(
     let updated = {
         let mut sessions = state.sessions.write().await;
         if let Some(sess) = sessions.get_mut(&id) {
-            sess.messages.push(SessionMessage {
-                turn,
-                role: "assistant".to_string(),
-                text: response_text.clone(),
-                artifact_ref: None,
-                timestamp: Utc::now(),
-            });
+            DaemonState::push_session_message(
+                sess,
+                SessionMessage {
+                    turn,
+                    role: "assistant".to_string(),
+                    text: response_text.clone(),
+                    artifact_ref: None,
+                    timestamp: Utc::now(),
+                },
+            );
             sess.updated_at = Utc::now();
             Some(sess.clone())
         } else {
             None
         }
     };
+    state.append_journal_entry(
+        &id,
+        turn,
+        JournalAuthor::Agent,
+        JournalEntryKind::Message,
+        truncate_utf8_bytes(response_text.trim(), 512).to_string(),
+        Vec::new(),
+    );
 
     Ok(Json(serde_json::json!({
         "sessionId": id,
@@ -289,38 +314,16 @@ pub async fn rollover_session(
     Path(id): Path<String>,
     body: Option<Json<RolloverRequest>>,
 ) -> Result<Json<RolloverResponse>, DaemonError> {
-    let old = state
-        .sessions
-        .read()
-        .await
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| DaemonError::NotFound(format!("session '{id}' not found")))?;
-    let summary = body
-        .and_then(|Json(r)| r.handoff_summary)
-        .unwrap_or_else(|| format!("Rolled over from {} at turn {}", old.session_id, old.turn));
-
-    let new_sess = state
-        .create_session(
-            None,
-            Some(old.genui_mode),
-            Some(old.cwd),
-            Some(old.session_id.clone()),
-            Some(summary.clone()),
-        )
-        .await;
-
-    state.emit_event(DaemonStreamEvent::SessionRollover {
-        old_session_id: old.session_id.clone(),
-        new_session_id: new_sess.session_id.clone(),
-        handoff_summary: summary.clone(),
-    });
+    let summary = body.and_then(|Json(r)| r.handoff_summary);
+    let outcome = state
+        .rollover_session(&id, summary, RolloverReason::OperatorRequested, false)
+        .await?;
 
     Ok(Json(RolloverResponse {
-        old_session_id: old.session_id,
-        new_session_id: new_sess.session_id.clone(),
-        handoff_summary: summary,
-        session: Some(serde_json::to_value(new_sess)?),
+        old_session_id: outcome.old_session_id,
+        new_session_id: outcome.new_session.session_id.clone(),
+        handoff_summary: outcome.handoff_summary,
+        session: Some(serde_json::to_value(outcome.new_session)?),
     }))
 }
 

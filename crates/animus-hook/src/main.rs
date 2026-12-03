@@ -2,9 +2,9 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use animus_hook::{dispatch_hook, DEFAULT_UDS_TIMEOUT_MS};
+use animus_hook::{dispatch_hook, resolve_hook_channel_spec, DEFAULT_UDS_TIMEOUT_MS};
 use animus_protocol::hook::{generate_antigravity_hooks_json, HookEvent};
-use animus_protocol::{Channel, ChannelSpec, ENV_ANIMUS_PROFILE_DIR};
+use animus_protocol::Channel;
 use anyhow::{anyhow, Result};
 use clap::Parser;
 
@@ -27,6 +27,10 @@ struct Args {
     #[arg(long)]
     channel: Option<String>,
 
+    /// Explicit out-of-repo profile directory override (validated against opposite channel and git repos).
+    #[arg(long)]
+    profile_dir: Option<String>,
+
     /// Explicit UDS socket path override (defaults to channel's 0600 animus-daemon.sock).
     #[arg(long)]
     socket: Option<PathBuf>,
@@ -40,27 +44,11 @@ struct Args {
     print_hooks_json: bool,
 }
 
-fn resolve_socket_path(channel: Channel, override_socket: Option<PathBuf>) -> PathBuf {
-    if let Some(sock) = override_socket {
-        return sock;
-    }
-    if let Ok(profile_dir) = std::env::var(ENV_ANIMUS_PROFILE_DIR) {
-        if !profile_dir.trim().is_empty() {
-            return ChannelSpec::from_profile_dir(channel, PathBuf::from(profile_dir))
-                .uds_socket_path;
-        }
-    }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    channel.spec(home).uds_socket_path
-}
-
 fn main() -> Result<()> {
     let args = Args::parse();
-    let channel = match args.channel {
-        Some(raw) => Channel::parse(&raw)?,
-        None => Channel::from_env().unwrap_or(Channel::Stable),
+    let channel = match args.channel.as_deref() {
+        Some(raw) => Channel::parse(raw)?,
+        None => Channel::from_env()?,
     };
 
     if args.print_hooks_json {
@@ -79,10 +67,25 @@ fn main() -> Result<()> {
         )
     })?;
 
+    let socket_path = match args.socket {
+        Some(sock) => sock,
+        None => {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .ok_or_else(|| anyhow!("HOME environment variable must be set"))?;
+            let spec = resolve_hook_channel_spec(
+                &home,
+                args.channel.as_deref(),
+                args.profile_dir.as_deref(),
+            )
+            .map_err(|e| anyhow!(e))?;
+            spec.uds_socket_path
+        }
+    };
+
     let mut stdin_buf = String::new();
     let _ = std::io::stdin().read_to_string(&mut stdin_buf);
 
-    let socket_path = resolve_socket_path(channel, args.socket);
     let response = dispatch_hook(
         event,
         &socket_path,

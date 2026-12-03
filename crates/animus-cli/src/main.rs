@@ -14,9 +14,10 @@ use animus_core::mcp_gateway::{McpGatewayRegistry, McpGatewayRequest, McpGateway
 use animus_core::mcp_gateway::{McpUdsClient, McpUdsServer};
 use animus_core::profile::{
     channel_env_snapshot, ensure_outside_repo, evolution_dir_for, init_profile,
-    load_profile_or_default, mcp_servers_file_for, resolve_channel_spec, rollback_latest_config,
-    trusted_dirs_file_for, verify_profile_permissions, ProfileResolveOptions,
+    load_profile_or_default, mcp_servers_file_for, resolve_channel_spec, trusted_dirs_file_for,
+    verify_profile_permissions, ProfileResolveOptions,
 };
+use animus_core::CoreRuntime;
 use animus_protocol::{Channel, ChannelSpec, ContextMeter, ProfileConfig};
 use anyhow::{bail, Context, Result};
 use chrono::{Duration as ChronoDuration, Utc};
@@ -1129,72 +1130,27 @@ fn cmd_rollback(
     genes_only: bool,
     json: bool,
 ) -> Result<()> {
-    let want_genes = !config_only;
-    let want_config = !genes_only;
-
-    let mut gene_result = None;
-    let mut gene_error = None;
-    if want_genes {
-        let store = GeneStore::open(&spec.cas_dir)?;
-        match store.rollback(target_hash) {
-            Ok(res) => gene_result = Some(res),
-            Err(e) => {
-                if genes_only || target_hash.is_some() {
-                    return Err(e.into());
-                }
-                gene_error = Some(e.to_string());
-            }
-        }
-    }
-
-    let mut config_restored = None;
-    let mut config_error = None;
-    if want_config {
-        match rollback_latest_config(spec) {
-            Ok(path) => config_restored = Some(path),
-            Err(e) => {
-                if config_only {
-                    return Err(e.into());
-                }
-                config_error = Some(e.to_string());
-            }
-        }
-    }
-
-    if gene_result.is_none() && config_restored.is_none() {
-        bail!(
-            "rollback failed (genes: {}; config: {})",
-            gene_error.unwrap_or_else(|| "skipped".to_string()),
-            config_error.unwrap_or_else(|| "skipped".to_string())
-        );
-    }
+    let loaded = load_profile_or_default(spec)?;
+    let runtime = CoreRuntime::from_parts(loaded.spec, loaded.config)?;
+    let report = runtime.rollback_atomic(target_hash, None, config_only, genes_only)?;
 
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "channel": spec.channel,
-                "gene_rollback": gene_result,
-                "gene_skipped_reason": gene_error,
-                "config_restored_from": config_restored,
-                "config_skipped_reason": config_error,
-            }))?
-        );
+        println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        println!("Rollback complete for channel '{}':", spec.channel);
-        if let Some(g) = &gene_result {
+        println!("Rollback complete for channel '{}':", report.channel);
+        if let Some(g) = &report.gene_rollback {
             println!(
                 "  genes  : {} -> {} ({} verified blobs)",
                 &g.previous_hash[..12],
                 &g.restored_hash[..12],
                 g.verified_blobs
             );
-        } else if let Some(msg) = &gene_error {
+        } else if let Some(msg) = &report.gene_skipped_reason {
             println!("  genes  : skipped ({msg})");
         }
-        if let Some(cfg) = &config_restored {
+        if let Some(cfg) = &report.config_restored_from {
             println!("  config : restored from {}", cfg.display());
-        } else if let Some(msg) = &config_error {
+        } else if let Some(msg) = &report.config_skipped_reason {
             println!("  config : skipped ({msg})");
         }
     }

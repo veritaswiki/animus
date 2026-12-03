@@ -319,7 +319,7 @@ impl RelayConnector {
                 None => true,
             },
             active_tasks: self.state.a2a_tasks.read().await.len() as u32,
-            revert_rate: Some(0.0),
+            revert_rate: Some(self.state.current_revert_rate()),
             daemon_version: ANIMUS_VERSION.to_string(),
         };
         let _ = send_relay_envelope(
