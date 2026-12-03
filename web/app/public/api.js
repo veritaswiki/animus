@@ -18,7 +18,14 @@ const WS_PING_INTERVAL_MS = 25_000;
 export async function fetchFleetAndAcl() {
   const [hRes, aclRes] = await Promise.all([fetch("/api/v1/harnesses"), fetch("/api/v1/acl")]);
   if (!hRes.ok) {
-    return { ok: false, status: hRes.status };
+    const errBody = await hRes.json().catch(() => ({}));
+    const detail =
+      errBody.detail ||
+      errBody.error?.message ||
+      (typeof errBody.error === "string" ? errBody.error : "") ||
+      hRes.statusText ||
+      "Failed to load fleet";
+    return { ok: false, status: hRes.status, error: detail };
   }
   const hData = await hRes.json();
   const aclData = aclRes.ok ? await aclRes.json() : { rules: [] };

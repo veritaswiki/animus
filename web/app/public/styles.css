@@ -421,6 +421,43 @@ textarea { resize: vertical; min-height: 44px; max-height: 140px; }
 .hidden { display: none !important; }
 .stack-col { display: flex; flex-direction: column; gap: 12px; }
 
+/* Dismissible Error / Status Banner */
+.app-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.app-banner.banner-error {
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  border-left: 3px solid var(--danger-fg);
+}
+.app-banner.banner-warn {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-left: 3px solid var(--warn-fg);
+}
+.app-banner-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.app-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 /* Multi-Host & Multi-ACP Agent Mesh Target Bar */
 .mesh-target-bar {
   display: flex;

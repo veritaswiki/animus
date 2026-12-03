@@ -12,6 +12,7 @@ export const state = {
   selectedHarnessId: null,
   selectedAgentId: null,
   selectedProvider: "antigravity",
+  composerMode: "prompt",
   activeSessionId: "sess-mesh-001",
   approvals: [],
   selfPrRuns: [],

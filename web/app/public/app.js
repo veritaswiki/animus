@@ -12,9 +12,6 @@ import {
   postA2aFederate,
   postApprovalDecision,
   postCreateEnrollment,
-  postMeshDispatch,
-  postMeshHotReload,
-  postMeshSessionAction,
   postOpsControl,
 } from "./api.js";
 import { $, state } from "./store.js";
@@ -26,6 +23,7 @@ import {
   decodeStreamResponsePayload,
   renderChatStream,
 } from "./views/chat.js";
+import { copyTextWithFallback, hideAppBanner, showAppBanner } from "./views/feedback.js";
 import { renderFleet, setConnStatus } from "./views/fleet.js";
 import {
   applyInspectorTab,
@@ -34,11 +32,8 @@ import {
   renderAgentCardInspector,
   renderApprovals,
 } from "./views/inspector.js";
-import {
-  formatProviderLabel,
-  getSelectedAgentDescriptor,
-  renderMeshTargetBar,
-} from "./views/mesh.js";
+import { createMeshActions } from "./views/mesh-actions.js";
+import { getSelectedAgentDescriptor, renderMeshTargetBar } from "./views/mesh.js";
 
 let cachedDemoTier2 = null;
 
@@ -194,199 +189,13 @@ async function selectHarness(harnessId, explicitAgent = null) {
   }
 }
 
-async function handleSelfPrDecision(run, decision) {
-  const challengeId = run?.approvalChallengeId || run?.runId;
-  if (!challengeId) return;
-  if (state.demoMode) {
-    run.stage = decision === "approve" ? "pr_opened" : "rejected";
-    const matching = state.approvals.find((a) => a.approvalId === challengeId);
-    if (matching) matching.status = decision === "approve" ? "approved" : "rejected";
-    refreshApprovalsView();
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: state.selectedHarnessId || "cloud-dev",
-      state: decision === "approve" ? "TASK_STATE_COMPLETED" : "TASK_STATE_REJECTED",
-      text: `[Demo Self-PR] Guarded ${decision.toUpperCase()} recorded for ${run.runId} (diffSha256 ${String(run.diffSha256 || "").slice(0, 12)}…). Ready for zero-downtime Hot Reload.`,
-      ts: Date.now(),
-    });
-    return;
-  }
-  await decideApproval(challengeId, decision, `Self-PR ${run.runId}`);
-}
-
-async function handleHotReload(run) {
-  const hostId = state.selectedHarnessId || "cloud-dev";
-  const reason = run
-    ? `Apply approved Self-PR ${run.runId} without dropping active sessions`
-    : "Operator zero-downtime hot reload";
-
-  if (state.demoMode) {
-    if (run) run.stage = "hot_reloaded";
-    refreshApprovalsView();
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: hostId,
-      state: "TASK_STATE_COMPLETED",
-      card: {
-        schema_version: "1.0",
-        title: "Zero-Downtime Hot Reload Complete",
-        subtitle: `${hostId} · generation 8`,
-        blocks: [
-          {
-            type: "summary",
-            headline: "Config, Harness² Genes & AI Memory Reloaded",
-            body: `${reason}. All active ACP sessions remained connected with 0 dropped turns.`,
-            severity: "success",
-            badges: ["config", "harness", "memory", "0-downtime"],
-          },
-        ],
-      },
-      ts: Date.now(),
-    });
-    return;
-  }
-
-  const { ok, status, data } = await postMeshHotReload(hostId, {
-    reason,
-    reloadConfig: true,
-    reloadHarness: true,
-    reloadMemory: true,
-  });
-  if (!ok) {
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: hostId,
-      state: "TASK_STATE_FAILED",
-      text: data.detail || data.error?.message || `Hot reload failed (${status})`,
-      ts: Date.now(),
-    });
-    return;
-  }
-  if (run) run.stage = "hot_reloaded";
-  refreshApprovalsView();
-  appendMessage({
-    role: "ROLE_AGENT",
-    harnessId: hostId,
-    state: "TASK_STATE_COMPLETED",
-    text: `Hot reload #${data.generation ?? "?"} (${data.reloadId || "ok"}) reloaded [${(data.reloadedComponents || []).join(", ")}] with zero dropped sessions.`,
-    ts: Date.now(),
-  });
-}
-
-async function executeMeshAction(action, promptText = "") {
-  const hostId = state.selectedHarnessId || "cloud-dev";
-  const agent = getSelectedAgentDescriptor();
-  const provider = agent?.provider || state.selectedProvider || "antigravity";
-  const agentId = agent?.agentId || `${hostId}:${provider}`;
-  const sessionInput = $("mesh-session-id");
-  const sessionId = (sessionInput?.value || state.activeSessionId || "sess-mesh-001").trim();
-  state.activeSessionId = sessionId;
-
-  const trimmedPrompt = promptText.trim();
-  if ((action === "prompt" || action === "steer") && !trimmedPrompt) {
-    return;
-  }
-
-  appendMessage({
-    role: "ROLE_USER",
-    harnessId: `${hostId} · ${formatProviderLabel(provider)}`,
-    state: `MESH ${action.toUpperCase()}`,
-    text: trimmedPrompt || `[${action.toUpperCase()}] session=${sessionId} target=${agentId}`,
-    ts: Date.now(),
-  });
-
-  if (state.demoMode) {
-    const nextSess = action === "fork" ? `${sessionId}-fork` : sessionId;
-    if (action === "fork" && sessionInput) {
-      sessionInput.value = nextSess;
-      state.activeSessionId = nextSess;
-    }
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: `${hostId} · ${formatProviderLabel(provider)}`,
-      state: "TASK_STATE_COMPLETED",
-      card: {
-        schema_version: "1.0",
-        title: `Mesh ${action.toUpperCase()} Executed`,
-        subtitle: `${hostId} / ${provider} · ${nextSess}`,
-        blocks: [
-          {
-            type: "summary",
-            headline: `${formatProviderLabel(provider)} acknowledged '${action}'`,
-            body:
-              trimmedPrompt ||
-              `Remote control directive '${action}' delivered over outbound Hibernation relay to ${agentId}.`,
-            severity: action === "interrupt" ? "warning" : "success",
-            badges: [hostId, provider, action, nextSess],
-          },
-        ],
-      },
-      ts: Date.now(),
-    });
-    return;
-  }
-
-  const res =
-    action === "prompt"
-      ? await postMeshDispatch({
-          targetHostId: hostId,
-          targetAgentId: agentId,
-          targetProvider: provider,
-          sessionId,
-          action: "prompt",
-          prompt: trimmedPrompt,
-        })
-      : await postMeshSessionAction(hostId, sessionId, action, {
-          targetAgentId: agentId,
-          targetProvider: provider,
-          ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
-        });
-
-  if (!res.ok) {
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: `${hostId} · ${formatProviderLabel(provider)}`,
-      state: "TASK_STATE_FAILED",
-      text: res.data.detail || res.data.error?.message || `Mesh ${action} failed (HTTP ${res.status})`,
-      ts: Date.now(),
-    });
-    return;
-  }
-
-  const out = res.data;
-  if (out.sessionId && sessionInput) {
-    sessionInput.value = out.sessionId;
-    state.activeSessionId = out.sessionId;
-  }
-  if (out.reply) {
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: `${out.hostId || hostId} · ${formatProviderLabel(out.provider || provider)}`,
-      state: `MESH ${(out.status || "completed").toUpperCase()} (${out.latencyMs ?? 0}ms)`,
-      text: out.reply,
-      ts: Date.now(),
-    });
-  }
-  if (Array.isArray(out.genuiCards)) {
-    for (const card of out.genuiCards) {
-      appendMessage({
-        role: "ROLE_AGENT",
-        harnessId: `${out.hostId || hostId} · ${formatProviderLabel(out.provider || provider)}`,
-        card,
-        ts: Date.now(),
-      });
-    }
-  }
-  if (!out.reply && (!Array.isArray(out.genuiCards) || out.genuiCards.length === 0)) {
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: `${out.hostId || hostId} · ${formatProviderLabel(out.provider || provider)}`,
-      state: `MESH ${(out.status || "accepted").toUpperCase()}`,
-      text: `Dispatch ${out.dispatchId || ""} (${action}) -> ${out.status || "accepted"} on ${out.agentId || agentId}.`,
-      ts: Date.now(),
-    });
-  }
-}
+const { handleSelfPrDecision, handleHotReload, executeMeshAction } = createMeshActions({
+  appendMessage,
+  decideApproval,
+  refreshApprovalsView,
+  onRetryLive: () => void loadLiveFleet(),
+  onOpenDemo: () => void enableDemoMode(true),
+});
 
 async function decideApproval(approvalId, decision, reason) {
   if (state.demoMode) {
@@ -494,15 +303,74 @@ async function connectHarnessWebSocket() {
   });
 }
 
+function setComposerMode(mode) {
+  const next = mode === "steer" ? "steer" : "prompt";
+  state.composerMode = next;
+  document.querySelectorAll("[data-mesh-mode]").forEach((btn) => {
+    const isActive = btn.dataset.meshMode === next;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-pressed", String(isActive));
+  });
+  const input = $("chat-input");
+  if (input) {
+    input.placeholder =
+      next === "steer"
+        ? "Send mid-turn Steer guidance to active remote session..."
+        : "Send prompt to selected remote ACP agent...";
+  }
+}
+
+function resetLiveState() {
+  if (state.sessionWsHandle) {
+    state.sessionWsHandle.close();
+    state.sessionWsHandle = null;
+  }
+  state.harnesses = [];
+  state.hostAgents = {};
+  state.selectedHarnessId = null;
+  state.selectedAgentId = null;
+  state.selectedProvider = "antigravity";
+  state.approvals = [];
+  state.selfPrRuns = [];
+  state.aclRules = [];
+  setComposerMode("prompt");
+  const titleEl = $("active-harness-title");
+  if (titleEl) titleEl.textContent = "Select a Harness";
+  const badge = $("active-channel-badge");
+  if (badge) badge.classList.add("hidden");
+  const sseLog = $("a2a-sse-log");
+  if (sseLog) sseLog.textContent = "";
+  clearChatStream(handleGenUiAction);
+  refreshFleetView();
+  refreshApprovalsView();
+  renderAgentCardInspector();
+  renderAclList();
+}
+
 async function loadLiveFleet() {
   try {
     const result = await fetchFleetAndAcl();
     if (!result.ok) {
-      setConnStatus("Demo Ready (Sign In)", false);
-      await enableDemoMode(true);
+      state.demoMode = false;
+      $("demo-toggle-btn").textContent = "Demo Preview";
+      resetLiveState();
+      const isAuth = result.status === 401 || result.status === 403;
+      setConnStatus(isAuth ? "Sign In Required" : `HTTP ${result.status}`, false);
+      showAppBanner({
+        severity: isAuth ? "warn" : "error",
+        title: isAuth
+          ? `HTTP ${result.status} — Sign In Required`
+          : `HTTP ${result.status} — Relay Hub Error`,
+        detail: result.error || "Unable to reach /api/v1/harnesses.",
+        onRetry: () => void loadLiveFleet(),
+        onOpenDemo: () => void enableDemoMode(true),
+      });
       return;
     }
+
+    hideAppBanner();
     state.demoMode = false;
+    $("demo-toggle-btn").textContent = "Demo Preview";
     state.harnesses = result.harnesses;
     state.hostAgents = {};
     for (const h of result.harnesses) {
@@ -510,13 +378,48 @@ async function loadLiveFleet() {
     }
     state.aclRules = result.aclRules;
     setConnStatus("Live Hub", true);
+
+    if (state.harnesses.length === 0) {
+      state.selectedHarnessId = null;
+      state.selectedAgentId = null;
+      state.selectedProvider = "antigravity";
+      state.approvals = [];
+      state.selfPrRuns = [];
+      const titleEl = $("active-harness-title");
+      if (titleEl) titleEl.textContent = "Select a Harness";
+      $("active-channel-badge")?.classList.add("hidden");
+      refreshFleetView();
+      refreshApprovalsView();
+      renderAgentCardInspector();
+      renderAclList();
+      renderChatStream(handleGenUiAction);
+      return;
+    }
+
     refreshFleetView();
     renderAclList();
-    if (state.harnesses.length > 0 && !state.selectedHarnessId) {
+    if (
+      !state.selectedHarnessId ||
+      !state.harnesses.some((h) => h.harnessId === state.selectedHarnessId)
+    ) {
       await selectHarness(state.harnesses[0].harnessId);
+    } else {
+      refreshApprovalsView();
+      renderAgentCardInspector();
     }
-  } catch {
-    await enableDemoMode(true);
+    renderChatStream(handleGenUiAction);
+  } catch (err) {
+    state.demoMode = false;
+    $("demo-toggle-btn").textContent = "Demo Preview";
+    resetLiveState();
+    setConnStatus("Network Error", false);
+    showAppBanner({
+      severity: "error",
+      title: "Network Error — Relay Hub Unreachable",
+      detail: err instanceof Error ? err.message : "Failed to fetch live fleet.",
+      onRetry: () => void loadLiveFleet(),
+      onOpenDemo: () => void enableDemoMode(true),
+    });
   }
 }
 
@@ -524,6 +427,7 @@ async function enableDemoMode(on) {
   state.demoMode = on;
   $("demo-toggle-btn").textContent = on ? "Exit Demo" : "Demo Preview";
   if (on) {
+    hideAppBanner();
     const { createDemoFixtures } = await import("./demo-fixtures.js");
     const fixtures = createDemoFixtures(location.origin);
     cachedDemoTier2 = fixtures.tier2Widget;
@@ -542,7 +446,8 @@ async function enableDemoMode(on) {
     renderAclList();
     renderChatStream(handleGenUiAction);
   } else {
-    clearChatStream(handleGenUiAction);
+    hideAppBanner();
+    resetLiveState();
     await loadLiveFleet();
   }
 }
@@ -587,7 +492,16 @@ $("chat-form").addEventListener("submit", async (ev) => {
   const text = input.value.trim();
   if (!text) return;
   input.value = "";
-  await executeMeshAction("prompt", text);
+  await executeMeshAction(state.composerMode || "prompt", text);
+});
+
+document.querySelectorAll("[data-mesh-mode]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const mode = btn.dataset.meshMode;
+    if (!mode) return;
+    setComposerMode(mode);
+    $("chat-input")?.focus();
+  });
 });
 
 document.querySelectorAll("[data-mesh-action]").forEach((btn) => {
@@ -596,11 +510,6 @@ document.querySelectorAll("[data-mesh-action]").forEach((btn) => {
     if (!action) return;
     const input = $("chat-input");
     const text = input ? input.value.trim() : "";
-    if (action === "steer" && !text) {
-      input?.focus();
-      return;
-    }
-    if (action === "steer" && input) input.value = "";
     await executeMeshAction(action, text);
   });
 });
@@ -647,17 +556,17 @@ $("pair-open-btn").addEventListener("click", () => {
   $("pair-result").classList.add("hidden");
 });
 $("pair-close-btn").addEventListener("click", () => $("pair-modal").classList.add("hidden"));
-$("pair-copy-btn")?.addEventListener("click", () => {
-  const cmd = $("pair-command")?.textContent || "";
+$("pair-copy-btn")?.addEventListener("click", async () => {
+  const cmdEl = $("pair-command");
+  const cmd = cmdEl?.textContent || "";
   if (!cmd) return;
-  navigator.clipboard?.writeText(cmd).then(() => {
-    const btn = $("pair-copy-btn");
-    if (!btn) return;
-    btn.textContent = "Copied";
-    setTimeout(() => {
-      btn.textContent = "Copy";
-    }, 1200);
-  });
+  const outcome = await copyTextWithFallback(cmd, cmdEl);
+  const btn = $("pair-copy-btn");
+  if (!btn || outcome === "empty") return;
+  btn.textContent = outcome === "copied" ? "Copied" : "Selected — Press Ctrl/Cmd+C";
+  setTimeout(() => {
+    btn.textContent = "Copy";
+  }, outcome === "copied" ? 1400 : 2200);
 });
 $("pair-generate-btn").addEventListener("click", async () => {
   const channel = $("pair-channel").value;

@@ -26,6 +26,8 @@
         </div>
       </header>
 
+      <div id="app-banner" class="app-banner hidden" role="alert" aria-live="polite"></div>
+
       <main class="workbench">
         <!-- Column 1: Fleet Overview -->
         <section id="pane-fleet" class="pane mobile-active" aria-label="Harness Fleet">
@@ -72,11 +74,11 @@
           <div id="chat-stream" class="chat-stream"></div>
           <form id="chat-form" class="composer">
             <div class="mesh-control-bar" role="toolbar" aria-label="Remote ACP Agent controls">
-              <div class="mesh-seg-group" role="group" aria-label="Session control actions">
-                <button id="mesh-action-prompt" type="submit" class="btn btn-sm mesh-seg-btn active">Prompt</button>
-                <button id="mesh-action-steer" type="button" class="btn btn-sm mesh-seg-btn" data-mesh-action="steer">Steer</button>
-                <button id="mesh-action-interrupt" type="button" class="btn btn-danger btn-sm mesh-seg-btn" data-mesh-action="interrupt">Interrupt</button>
-                <button id="mesh-action-fork" type="button" class="btn btn-sm mesh-seg-btn" data-mesh-action="fork">Fork</button>
+              <div class="mesh-seg-group" role="group" aria-label="Session control mode and actions">
+                <button id="mesh-action-prompt" type="button" class="btn btn-sm mesh-seg-btn active" data-mesh-mode="prompt" aria-pressed="true">Prompt</button>
+                <button id="mesh-action-steer" type="button" class="btn btn-sm mesh-seg-btn" data-mesh-mode="steer" aria-pressed="false">Steer</button>
+                <button id="mesh-action-interrupt" type="button" class="btn btn-danger btn-sm mesh-seg-btn" data-mesh-action="interrupt" title="Immediately interrupt the active remote turn">Interrupt</button>
+                <button id="mesh-action-fork" type="button" class="btn btn-sm mesh-seg-btn" data-mesh-action="fork" title="Fork the active remote ACP session">Fork</button>
               </div>
               <span class="pill pill-info hide-mobile">A2A 1.0</span>
               <span class="pill hide-mobile">mesh-control/v1</span>
@@ -84,10 +86,10 @@
             <div class="composer-row">
               <textarea
                 id="chat-input"
-                placeholder="Prompt or Steer selected remote ACP agent..."
+                placeholder="Send prompt to selected remote ACP agent..."
                 rows="2"
               ></textarea>
-              <button type="submit" class="btn btn-primary composer-send-btn">Send</button>
+              <button id="composer-send-btn" type="submit" class="btn btn-primary composer-send-btn">Send</button>
             </div>
           </form>
         </section>

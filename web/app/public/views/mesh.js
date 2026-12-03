@@ -80,7 +80,9 @@ export function renderMeshTargetBar({ onSelectHost, onSelectAgent }) {
   if (agents.length === 0) {
     const empty = document.createElement("span");
     empty.className = "muted";
-    empty.textContent = "No ACP agents reported on this host yet (defaults to Antigravity).";
+    empty.textContent = state.selectedHarnessId
+      ? "No ACP agents reported on this host yet (defaults to Antigravity)."
+      : "Pair or select a connected host to inspect its ACP agents.";
     pillsBox.appendChild(empty);
   } else {
     for (const agent of agents) {
@@ -126,7 +128,17 @@ export function renderMeshTargetBar({ onSelectHost, onSelectAgent }) {
     const canSteer = selected ? selected.capabilities?.interactiveSteer !== false : true;
     steerBtn.disabled = !canSteer;
     steerBtn.title = canSteer
-      ? "Send mid-turn steer directive to remote session"
+      ? "Switch composer to mid-turn Steer mode"
       : `${formatProviderLabel(selected?.provider)} does not support interactive steer`;
+    if (!canSteer && state.composerMode === "steer") {
+      state.composerMode = "prompt";
+      const promptBtn = $("mesh-action-prompt");
+      promptBtn?.classList.add("active");
+      promptBtn?.setAttribute("aria-pressed", "true");
+      steerBtn.classList.remove("active");
+      steerBtn.setAttribute("aria-pressed", "false");
+      const input = $("chat-input");
+      if (input) input.placeholder = "Send prompt to selected remote ACP agent...";
+    }
   }
 }

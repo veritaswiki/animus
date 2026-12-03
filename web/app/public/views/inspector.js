@@ -50,7 +50,7 @@ export function renderApprovals(onDecideApproval, selfPrHandlers = {}) {
     const empty = document.createElement("div");
     empty.className = "card muted";
     empty.textContent =
-      "No Guarded approval challenges or Self-PR runs. When a harness enters TASK_STATE_INPUT_REQUIRED (guarded-approval/v1), diffs and 4-layer Self-PR evidence appear here for one-tap approval.";
+      "No pending approvals. Guarded Diff & Self-PR approval challenges appear here for one-tap Ed25519 attestation.";
     list.appendChild(empty);
     return;
   }
