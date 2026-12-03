@@ -105,10 +105,29 @@ func ApplyChannelTheme(c *ui.Context, mode ThemeMode, spec channel.Spec) *ui.The
 	if spec.Channel == channel.Stable && useDark {
 		accent = ui.Hex("#38bdf8")
 	} else if spec.Channel == channel.Dev && useDark {
-		accent = ui.Hex("#f59e0b")
+		accent = ui.Hex("#fbbf24")
 	}
 
 	derived := *base.WithPreferences(c.Preferences()).WithAccent(accent)
+	if useDark {
+		// Swiss-precision Obsidian Graphite canvas matching web/shared/tokens.css
+		derived.Background = ui.Hex("#090b10")
+		derived.Surface = ui.Hex("#10131a")
+		derived.SurfaceHover = ui.Hex("#161b26")
+		derived.SurfacePressed = ui.Hex("#1e2534")
+		derived.Border = ui.Hex("#202736")
+		derived.Text = ui.Hex("#f1f5f9")
+		derived.TextMuted = ui.Hex("#8e9bb0")
+	} else {
+		// Warm Porcelain studio canvas matching web/shared/tokens.css
+		derived.Background = ui.Hex("#fafaf9")
+		derived.Surface = ui.Hex("#ffffff")
+		derived.SurfaceHover = ui.Hex("#f4f4f6")
+		derived.SurfacePressed = ui.Hex("#e7e9ef")
+		derived.Border = ui.Hex("#e2e6ee")
+		derived.Text = ui.Hex("#0c0f16")
+		derived.TextMuted = ui.Hex("#525b6c")
+	}
 	derived.Radius = RadiusMD
 	derived.Spacing = SpaceXS
 	c.SetTheme(&derived)

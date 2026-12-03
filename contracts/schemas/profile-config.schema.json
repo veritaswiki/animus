@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://animus.wiki/schemas/profile-config.v1.json",
+  "title": "Animus Out-of-Repo ProfileConfig",
+  "description": "Authoritative JSON Schema (Draft 2020-12) for ~/.animus/config.toml (stable) and ~/.animus-dev/config.toml (dev).",
+  "type": "object",
+  "properties": {
+    "channel": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["dev", "stable"] }
+      }
+    },
+    "daemon": {
+      "type": "object",
+      "properties": {
+        "bind_addr": { "type": "string" }
+      }
+    },
+    "acp": {
+      "type": "object",
+      "properties": {
+        "binary": { "type": "string" },
+        "process_per_session": { "type": "boolean", "const": true },
+        "forbid_custom_agent_flag": { "type": "boolean", "const": true }
+      }
+    },
+    "genui": {
+      "type": "object",
+      "properties": {
+        "default_mode": { "type": "string", "enum": ["strict_genui", "compact", "plain"] },
+        "persist_html_in_transcript": { "type": "boolean", "const": false }
+      }
+    }
+  }
+}

@@ -1,7 +1,7 @@
 /* Animus Web Console layout & components (design tokens loaded from /tokens.css) */
 
 *, *::before, *::after { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); background-image: var(--bg-aura); color: var(--text); font-family: var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 code, pre { font-family: var(--mono); }
 
 .app-shell {
@@ -17,8 +17,10 @@ code, pre { font-family: var(--mono); }
   justify-content: space-between;
   gap: 10px;
   padding: 10px 14px;
-  background: var(--surface);
+  background: var(--surface-glass);
+  backdrop-filter: blur(14px) saturate(140%);
   border-bottom: 1px solid var(--border);
+  box-shadow: inset 0 -1px 0 var(--specular);
   flex-shrink: 0;
 }
 
@@ -55,7 +57,7 @@ code, pre { font-family: var(--mono); }
 .pill-info { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--text-muted); }
-.dot.online { background: var(--status-online); box-shadow: 0 0 0 3px var(--status-online-ring); }
+.dot.online { background: var(--status-online); animation: animus-beacon 2.4s ease-in-out infinite; }
 .dot.offline { background: var(--status-offline); }
 
 .btn {

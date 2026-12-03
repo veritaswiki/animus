@@ -112,22 +112,45 @@ async fn dispatch_http_operation(
     }
 }
 
-/// `GET /.well-known/agent-card.json`
+/// `GET /.well-known/agent-card.json` (zero-copy cached JWS-signed card + ETag)
 pub async fn get_agent_card(State(state): State<Arc<DaemonState>>, headers: HeaderMap) -> Response {
     let base_url = infer_base_url(&state, &headers);
-    let card = match build_agent_card(&state, &base_url, false) {
-        Ok(c) => c,
-        Err(err) => return http_a2a_error_response(err),
+    let cache_key = (base_url.clone(), false);
+
+    let cached = {
+        let guard = state.agent_card_cache.read().await;
+        guard.get(&cache_key).cloned()
     };
-    let body = serde_json::to_string(&card).unwrap_or_else(|_| "{}".to_string());
-    let etag = format!("\"{}\"", &sha256_hex(body.as_bytes())[..16]);
-    let etag_header = HeaderValue::from_str(&etag).ok();
+
+    let entry = match cached {
+        Some(hit) => hit,
+        None => {
+            let card = match build_agent_card(&state, &base_url, false) {
+                Ok(c) => c,
+                Err(err) => return http_a2a_error_response(err),
+            };
+            let body_str = serde_json::to_string(&card).unwrap_or_else(|_| "{}".to_string());
+            let etag = format!("\"{}\"", &sha256_hex(body_str.as_bytes())[..16]);
+            let entry = crate::state::CachedAgentCard {
+                body: axum::body::Bytes::from(body_str),
+                etag,
+            };
+            let mut guard = state.agent_card_cache.write().await;
+            if guard.len() >= crate::state::MAX_AGENT_CARD_CACHE_ENTRIES {
+                guard.clear();
+            }
+            guard.insert(cache_key, entry.clone());
+            entry
+        }
+    };
+
+    let etag_header = HeaderValue::from_str(&entry.etag).ok();
 
     if let Some(if_none_match) = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
     {
-        if if_none_match.trim() == etag {
+        if if_none_match.trim() == entry.etag {
             let mut h = HeaderMap::new();
             if let Some(val) = etag_header {
                 h.insert(header::ETAG, val);
@@ -156,7 +179,7 @@ pub async fn get_agent_card(State(state): State<Arc<DaemonState>>, headers: Head
         A2A_HEADER_VERSION,
         HeaderValue::from_static(A2A_WIRE_VERSION),
     );
-    (StatusCode::OK, resp_headers, body).into_response()
+    (StatusCode::OK, resp_headers, entry.body).into_response()
 }
 
 /// `GET /extendedAgentCard` (HTTP+JSON binding)

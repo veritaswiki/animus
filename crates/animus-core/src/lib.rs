@@ -1,4 +1,5 @@
 //! Core runtime engines for Animus:
+#![forbid(unsafe_code)]
 //! - [`profile`]: Out-of-repo personal profile loader, `0700`/`0600` initializer, and rollback
 //! - [`gene_store`]: Harness² `c1..c8` SHA-256 CAS tree store, static validator, `autotrigger`,
 //!   `<= 3 KB` always-on hot compiler with one-in-one-out guard, and atomic rollback

@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use animus_core::fs_util::{ensure_private_dir, set_file_mode_0600};
+use axum::extract::DefaultBodyLimit;
+use axum::middleware;
 use axum::routing::{get, patch, post};
 use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -27,6 +29,7 @@ use crate::api::{
 };
 use crate::error::DaemonError;
 use crate::mcp::{handle_mcp_delete, handle_mcp_post};
+use crate::security_mw::{security_and_trace_middleware, MAX_HTTP_BODY_BYTES};
 use crate::state::DaemonState;
 
 /// Builds the complete `animus-daemon` Axum router combining Control Plane MCP,
@@ -68,6 +71,8 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
             "/tasks/{id_or_action}",
             get(get_task_or_subscribe_http).post(post_task_action_http),
         )
+        .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
+        .layer(middleware::from_fn(security_and_trace_middleware))
         .with_state(state)
 }
 

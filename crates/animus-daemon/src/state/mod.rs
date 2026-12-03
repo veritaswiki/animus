@@ -102,6 +102,16 @@ pub struct OpsAuditEntry {
     pub detail: String,
 }
 
+/// Zero-copy cached signed A2A `AgentCard` response payload + precomputed ETag.
+#[derive(Debug, Clone)]
+pub struct CachedAgentCard {
+    pub body: axum::body::Bytes,
+    pub etag: String,
+}
+
+/// Maximum number of distinct `(base_url, extended)` entries cached for signed `AgentCard`s.
+pub const MAX_AGENT_CARD_CACHE_ENTRIES: usize = 32;
+
 /// Shared state for all `animus-daemon` HTTP, UDS, MCP, A2A, and Relay handlers.
 ///
 /// Mounts [`CoreRuntime`] and its persistent engines (`OutOfBandTraceStore`, `EvolutionEngine`,
@@ -128,6 +138,7 @@ pub struct DaemonState {
     pub acp_pool: Option<Arc<AcpWarmPool>>,
     pub ops_audit: RwLock<VecDeque<OpsAuditEntry>>,
     pub mcp_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
+    pub agent_card_cache: RwLock<HashMap<(String, bool), CachedAgentCard>>,
 }
 
 impl DaemonState {
@@ -203,6 +214,7 @@ impl DaemonState {
             acp_pool,
             ops_audit: RwLock::new(VecDeque::new()),
             mcp_sessions: RwLock::new(HashMap::new()),
+            agent_card_cache: RwLock::new(HashMap::new()),
         }))
     }
 

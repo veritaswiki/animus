@@ -17,7 +17,7 @@ import {
 import { handleConsoleApiRoute } from "./routes/console.ts";
 import { handleHealthz, handleHubAgentCard, handleWellKnownJwks } from "./routes/health.ts";
 import { handleRelayConnect } from "./routes/relay.ts";
-import { applySecurityHeaders } from "./security/headers.ts";
+import { applySecurityHeaders, resolveTraceparent } from "./security/headers.ts";
 import { logSecure } from "./security/logger.ts";
 import type { Env } from "./types.ts";
 
@@ -83,16 +83,20 @@ async function routeRequest(
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const traceparent = resolveTraceparent(request.headers.get("traceparent"));
     try {
       const { response, isHtml, allowCache } = await routeRequest(request, env, url);
-      return applySecurityHeaders(response, { isHtml, allowCache });
+      return applySecurityHeaders(response, { isHtml, allowCache, traceparent });
     } catch (err) {
       logSecure("error", "worker.unhandled_error", {
         path: url.pathname,
         method: request.method.toUpperCase(),
+        traceparent,
         message: err instanceof Error ? err.message : String(err),
       });
-      return applySecurityHeaders(jsonResponse({ error: "Internal Worker error" }, 500));
+      return applySecurityHeaders(jsonResponse({ error: "Internal Worker error" }, 500), {
+        traceparent,
+      });
     }
   },
 };
