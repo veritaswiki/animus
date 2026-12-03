@@ -77,6 +77,7 @@ export function renderLayout({ title, description, activeHref, content, isDocsPa
     <title>${escapeHtml(title)}</title>
     <meta name="description" content="${escapeHtml(description)}" />
     <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
+    <link rel="stylesheet" href="/assets/tokens.css" />
     <link rel="stylesheet" href="/assets/style.css" />
   </head>
   <body>
@@ -109,7 +110,7 @@ export function renderLayout({ title, description, activeHref, content, isDocsPa
         </div>
       </div>
     </footer>
-    <script src="/assets/site.js" defer></script>
+    <script type="module" src="/assets/site.js"></script>
   </body>
 </html>
 `;

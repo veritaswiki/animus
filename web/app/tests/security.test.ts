@@ -3,7 +3,8 @@ import test from "node:test";
 import type { RelayEnvelope } from "../src/shared/a2a.ts";
 import worker from "../src/worker/index.ts";
 import { clearJwksCache } from "../src/worker/security/access.ts";
-import { redactSensitiveData, validateSafeExternalUrl } from "../src/worker/security/ssrf.ts";
+import { redactSensitiveData } from "../src/worker/security/logger.ts";
+import { validateSafeExternalUrl } from "../src/worker/security/ssrf.ts";
 import {
   buildSampleDaemonCard,
   createAccessJwtFixture,

@@ -12,7 +12,7 @@ import {
   type CardSchema,
 } from "../src/shared/genui.ts";
 import worker from "../src/worker/index.ts";
-import { APP_SPA_CSP } from "../src/worker/security/ssrf.ts";
+import { APP_SPA_CSP } from "../src/worker/security/headers.ts";
 import { createTestEnv } from "./harness.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
@@ -128,11 +128,15 @@ test("Tier 2 iframe sandbox & CSP security: forbids allow-same-origin, external 
     false,
   );
 
-  // Verify frontend renderer public/genui.js has ZERO innerHTML and strictly uses sandbox="allow-scripts"
+  // Verify shared policy & client renderer have ZERO innerHTML and strictly enforce sandbox="allow-scripts"
+  const sharedPolicy = readFileSync(resolve(REPO_ROOT, "web/shared/genui-policy.js"), "utf8");
   const clientGenui = readFileSync(resolve(REPO_ROOT, "web/app/public/genui.js"), "utf8");
+  const indexHtml = readFileSync(resolve(REPO_ROOT, "web/app/public/index.html"), "utf8");
   assert.equal(clientGenui.includes("innerHTML"), false, "genui.js must never use innerHTML");
-  assert.match(clientGenui, /TIER2_SANDBOX_ATTR\s*=\s*"allow-scripts"/);
-  assert.match(clientGenui, /connect-src 'none'/);
+  assert.equal(/\sstyle\s*=/i.test(indexHtml), false, "index.html must not contain inline style= (CSP)");
+  assert.match(sharedPolicy, /TIER2_IFRAME_SANDBOX\s*=\s*"allow-scripts"/);
+  assert.match(sharedPolicy, /connect-src 'none'/);
+  assert.match(clientGenui, /from "\.\/genui-policy\.js"/);
 
   // Verify SPA HTML response includes strict CSP & HSTS headers
   const { env } = createTestEnv();

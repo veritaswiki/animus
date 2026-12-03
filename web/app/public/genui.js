@@ -3,61 +3,29 @@
  *
  * - Tier 1 (`CardSchema`): Native DOM rendering of all 7 block primitives using `textContent` ONLY:
  *   `summary`, `kpi_row`, `compare_table`, `diff_approval`, `dag_status`, `code_block`, `action_bar`.
- * - Tier 2 (`Tier2Widget`): Renders `html_widget` strictly inside `<iframe sandbox="allow-scripts">`
- *   (NEVER `allow-same-origin`) with injected zero-egress CSP meta tag and safe postMessage bridge.
+ * - Tier 2 (`Tier2Widget`): Imports single-source sandbox/CSP/validation policy from `./genui-policy.js`
+ *   and renders `html_widget` inside `<iframe sandbox="allow-scripts">` (NEVER `allow-same-origin`)
+ *   routed through ONE global delegated `window.message` listener with automatic disconnect cleanup.
  */
 
-export const TIER2_SANDBOX_ATTR = "allow-scripts";
-export const TIER2_CSP_POLICY =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none';";
+import {
+  TIER2_IFRAME_SANDBOX,
+  TIER2_SRCDOC_CSP,
+  buildSandboxedTier2Srcdoc,
+  validateTier2Html,
+} from "./genui-policy.js";
 
-const FORBIDDEN_TIER2_TOKENS = [
-  ["100vh", "viewport height '100vh' breaks embedded containers"],
-  ["h-screen", "utility class 'h-screen' breaks embedded containers"],
-  ["allow-same-origin", "'allow-same-origin' weakens untrusted iframe isolation"],
-  ["http://", "external HTTP resources are forbidden in offline Tier 2 widgets"],
-  ["https://", "external HTTPS CDN resources are forbidden in offline Tier 2 widgets"],
-];
-
-export function validateTier2Html(html) {
-  const lower = String(html || "").toLowerCase();
-  for (const [token, reason] of FORBIDDEN_TIER2_TOKENS) {
-    if (lower.includes(token)) {
-      return { ok: false, reason };
-    }
-  }
-  return { ok: true };
-}
-
-export function buildSandboxedTier2Srcdoc(html, widgetId = "") {
-  const check = validateTier2Html(html);
-  if (!check.ok) {
-    throw new Error(`Unsafe Tier 2 HTML rejected: ${check.reason}`);
-  }
-  const safeWidgetId = JSON.stringify(String(widgetId || ""));
-  return [
-    "<!doctype html>",
-    '<html lang="en">',
-    "<head>",
-    '<meta charset="utf-8" />',
-    `<meta http-equiv="Content-Security-Policy" content="${TIER2_CSP_POLICY}" />`,
-    "<style>",
-    ":root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif;}",
-    "html,body{margin:0;padding:12px;background:transparent;overflow-x:auto;}",
-    "</style>",
-    "<script>",
-    `window.animusEmitAction=function(actionId,payload){window.parent.postMessage({type:'animus.action',widgetId:${safeWidgetId},actionId:String(actionId||''),payload:payload??null},'*');};`,
-    "</script>",
-    "</head>",
-    `<body>${html}</body>`,
-    "</html>",
-  ].join("");
-}
+export {
+  TIER2_IFRAME_SANDBOX as TIER2_SANDBOX_ATTR,
+  TIER2_SRCDOC_CSP as TIER2_CSP_POLICY,
+  buildSandboxedTier2Srcdoc,
+  validateTier2Html,
+};
 
 /**
  * Single global delegated `window.message` dispatcher for all Tier 2 sandboxed iframes.
- * Routes strictly by `event.source === iframe.contentWindow` (and optional `widgetId`),
- * lazily pruning disconnected iframes to guarantee O(1) global listeners and zero leaks.
+ * Routes strictly by `event.source === iframe.contentWindow` (plus optional `widgetId`),
+ * lazily pruning disconnected iframes to guarantee O(1) listeners and zero memory leaks.
  */
 const tier2Handlers = new Map();
 let tier2ListenerInstalled = false;
@@ -249,7 +217,6 @@ function renderCardBlock(block, onAction) {
       wrap.appendChild(meta);
 
       const list = el("div", "dag-list");
-      list.style.marginTop = "8px";
       for (const node of block.nodes || []) {
         const item = el("div", "dag-node");
         const stateCls =
@@ -381,7 +348,7 @@ export function renderTier2Widget(widget, onAction) {
   iframe.className = "tier2-iframe";
   iframe.dataset.widgetId = widgetId;
   // HARD SECURITY INVARIANT: NEVER add allow-same-origin, allow-top-navigation, allow-forms, or allow-popups!
-  iframe.setAttribute("sandbox", TIER2_SANDBOX_ATTR);
+  iframe.setAttribute("sandbox", TIER2_IFRAME_SANDBOX);
   iframe.setAttribute("referrerpolicy", "no-referrer");
   iframe.style.height = `${Math.min(Math.max(Number(widget.max_height_px || 260), 120), 600)}px`;
   iframe.srcdoc = buildSandboxedTier2Srcdoc(widget.html, widgetId);
