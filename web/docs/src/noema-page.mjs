@@ -5,47 +5,47 @@
 
 const NOEMA_MITOSIS_SVG = `<div class="diagram-box" role="img" aria-label="NOEMA Polycentric Field, Living Mitosis & Relay-Blind E2EE Diagram">
 <svg viewBox="0 0 920 300" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <rect x="14" y="18" width="248" height="264" rx="14" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.6"/>
-  <text x="32" y="46" fill="var(--accent)" font-size="12" font-weight="700" font-family="system-ui">POLYCENTRIC FIELD · ROOT PRIME</text>
-  <text x="32" y="70" fill="var(--text)" font-size="16" font-weight="700" font-family="system-ui">NOEMA Prime Locus (Depth 0)</text>
-  <text x="32" y="92" fill="var(--text-muted)" font-size="12" font-family="system-ui">SovereigntyLease · Fencing Epoch #N</text>
-  <rect x="32" y="108" width="212" height="66" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="44" y="131" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">Offline Ed25519 Lineage Certs</text>
-  <text x="44" y="150" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">Monotonic Capability Attenuation</text>
-  <text x="44" y="166" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">Unbounded Parallel Forks (1..N)</text>
-  <rect x="32" y="188" width="212" height="76" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="44" y="211" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">NOEMA-CIPHER v1 (NSRP)</text>
-  <text x="44" y="230" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">X25519 Ephemeral + Double Ratchet</text>
-  <text x="44" y="248" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">ChaCha20-Poly1305 Cognitive AAD</text>
+  <rect x="12" y="18" width="268" height="264" rx="14" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.6"/>
+  <text x="30" y="46" fill="var(--accent)" font-size="11.5" font-weight="700" font-family="system-ui">POLYCENTRIC FIELD · ROOT PRIME</text>
+  <text x="30" y="70" fill="var(--text)" font-size="14.5" font-weight="700" font-family="system-ui">NOEMA Prime Locus (Depth 0)</text>
+  <text x="30" y="92" fill="var(--text-muted)" font-size="12" font-family="system-ui">SovereigntyLease · Fencing Epoch #N</text>
+  <rect x="30" y="108" width="232" height="66" rx="10" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="42" y="131" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">Offline Ed25519 Lineage Certs</text>
+  <text x="42" y="150" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">Monotonic Capability Attenuation</text>
+  <text x="42" y="166" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">Unbounded Parallel Forks (1..N)</text>
+  <rect x="30" y="188" width="232" height="76" rx="10" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="42" y="211" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">NOEMA-CIPHER v1 (NSRP)</text>
+  <text x="42" y="230" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">X25519 Ephemeral + Double Ratchet</text>
+  <text x="42" y="248" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">ChaCha20-Poly1305 Cognitive AAD</text>
 
-  <rect x="314" y="18" width="286" height="264" rx="14" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="1.5"/>
-  <text x="332" y="46" fill="var(--accent-2)" font-size="12" font-weight="700" font-family="system-ui">CLOUDFLARE WORKERS + DO RELAY</text>
-  <text x="332" y="70" fill="var(--text)" font-size="16" font-weight="700" font-family="system-ui">Strictly Relay-Blind Router</text>
-  <text x="332" y="92" fill="var(--text-muted)" font-size="12" font-family="system-ui">Zero Decryption Keys · relayBlind: true</text>
-  <rect x="332" y="108" width="250" height="72" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="344" y="131" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">Opaque Sealed Envelope Routing</text>
-  <text x="344" y="150" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">Validates Protocol + 64-Hex Prefix</text>
-  <text x="344" y="168" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">Forwards Ciphertext Untouched</text>
-  <rect x="332" y="194" width="250" height="70" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="344" y="217" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">Zero Trust Human Sovereignty</text>
-  <text x="344" y="236" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">CF Access Guarded Spawn / Promote</text>
-  <text x="344" y="253" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">RFC 9457 Problem Details + Trace</text>
+  <rect x="322" y="18" width="276" height="264" rx="14" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="1.5"/>
+  <text x="340" y="46" fill="var(--accent-2)" font-size="11.5" font-weight="700" font-family="system-ui">CLOUDFLARE WORKERS + DO RELAY</text>
+  <text x="340" y="70" fill="var(--text)" font-size="14.5" font-weight="700" font-family="system-ui">Strictly Relay-Blind Router</text>
+  <text x="340" y="92" fill="var(--text-muted)" font-size="12" font-family="system-ui">Zero Decryption Keys · relayBlind: true</text>
+  <rect x="340" y="108" width="240" height="72" rx="10" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="352" y="131" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">Opaque Sealed Envelope Routing</text>
+  <text x="352" y="150" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">Validates Protocol + 64-Hex Prefix</text>
+  <text x="352" y="168" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">Forwards Ciphertext Untouched</text>
+  <rect x="340" y="194" width="240" height="70" rx="10" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="352" y="217" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">Zero Trust Human Sovereignty</text>
+  <text x="352" y="236" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">CF Access Guarded Spawn / Promote</text>
+  <text x="352" y="253" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">RFC 9457 Problem Details + Trace</text>
 
-  <rect x="652" y="18" width="254" height="264" rx="14" fill="var(--surface-2)" stroke="var(--ok-fg)" stroke-width="1.6"/>
-  <text x="670" y="46" fill="var(--ok-fg)" font-size="12" font-weight="700" font-family="system-ui">LIVING MITOSIS · 0 DROPPED</text>
-  <text x="670" y="70" fill="var(--text)" font-size="16" font-weight="700" font-family="system-ui">Shadow &amp; Parallel Loci</text>
-  <text x="670" y="92" fill="var(--text-muted)" font-size="12" font-family="system-ui">Instant Acting Prime Failover</text>
-  <rect x="670" y="108" width="218" height="72" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="682" y="131" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">1. Shadow Spawn &amp; Checkpoint</text>
-  <text x="682" y="150" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">2. Acting Prime Lease (Epoch N+1)</text>
-  <text x="682" y="168" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">3. Live Primary Binary Upgrade</text>
-  <rect x="670" y="194" width="218" height="70" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="682" y="217" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">4. Delta Sync &amp; Reclaim (N+2)</text>
-  <text x="682" y="236" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">Probe Failure → Auto-Rollback</text>
-  <text x="682" y="253" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">0 Dropped Requests Invariant</text>
+  <rect x="640" y="18" width="268" height="264" rx="14" fill="var(--surface-2)" stroke="var(--ok-fg)" stroke-width="1.6"/>
+  <text x="658" y="46" fill="var(--ok-fg)" font-size="11.5" font-weight="700" font-family="system-ui">LIVING MITOSIS · 0 DROPPED</text>
+  <text x="658" y="70" fill="var(--text)" font-size="14.5" font-weight="700" font-family="system-ui">Shadow &amp; Parallel Loci</text>
+  <text x="658" y="92" fill="var(--text-muted)" font-size="12" font-family="system-ui">Instant Acting Prime Failover</text>
+  <rect x="658" y="108" width="232" height="72" rx="10" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="670" y="131" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">1. Shadow Spawn &amp; Checkpoint</text>
+  <text x="670" y="150" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">2. Acting Prime Lease (Epoch N+1)</text>
+  <text x="670" y="168" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">3. Live Primary Binary Upgrade</text>
+  <rect x="658" y="194" width="232" height="70" rx="10" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="670" y="217" fill="var(--text)" font-size="12.5" font-weight="700" font-family="system-ui">4. Delta Sync &amp; Reclaim (N+2)</text>
+  <text x="670" y="236" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">Probe Failure → Auto-Rollback</text>
+  <text x="670" y="253" fill="var(--text-muted)" font-size="11.5" font-family="system-ui">0 Dropped Requests Invariant</text>
 
-  <path d="M262 144H314" stroke="var(--accent)" stroke-width="2"/>
-  <path d="M600 144H652" stroke="var(--ok-fg)" stroke-width="2"/>
+  <path d="M280 144H322" stroke="var(--accent)" stroke-width="2"/>
+  <path d="M598 144H640" stroke="var(--ok-fg)" stroke-width="2"/>
 </svg>
 </div>`;
 

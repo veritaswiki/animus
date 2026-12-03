@@ -142,11 +142,10 @@ function renderSovereigntyCard(topo, summary) {
   }
   card.appendChild(kpiGrid);
 
-  const meta = el(
-    "div",
-    "noema-meta-line muted mono",
-    `Field: ${topo.fieldRootId || "unassigned"} · Prime: ${topo.primeLocusId || "unassigned"} · Nodes: ${summary.hostCount}`,
-  );
+  const meta = el("div", "noema-meta-line muted mono");
+  meta.appendChild(el("span", "noema-meta-item", `Field: ${topo.fieldRootId || "unassigned"}`));
+  meta.appendChild(el("span", "noema-meta-item", `Prime: ${topo.primeLocusId || "unassigned"}`));
+  meta.appendChild(el("span", "noema-meta-item", `Nodes: ${summary.hostCount}`));
   card.appendChild(meta);
 
   return card;

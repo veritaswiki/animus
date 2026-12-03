@@ -114,11 +114,12 @@ export function createNoemaActions({
       }
       recomputeDemoSummary(topo);
       refreshNoemaView();
+      const noun = count === 1 ? "locus" : "loci";
       appendMessage({
         role: "ROLE_AGENT",
         harnessId: "NOEMA Field",
         state: "TASK_STATE_COMPLETED",
-        text: `[Demo] Spawned +${count} ${role} locus${count > 1 ? "es" : ""} with offline Ed25519 lineage delegation (${topo.totalParallelLoci} parallel loci active).`,
+        text: `[Demo] Spawned +${count} ${role} ${noun} with offline Ed25519 lineage delegation (${topo.totalParallelLoci} parallel loci active).`,
         ts: Date.now(),
       });
       return;

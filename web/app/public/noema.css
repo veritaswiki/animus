@@ -66,8 +66,16 @@
   margin-top: 2px;
 }
 .noema-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   font-size: 11px;
-  overflow-wrap: anywhere;
+}
+.noema-meta-item {
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Parallel Locus Fission Action Group */
