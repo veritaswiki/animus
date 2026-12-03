@@ -14,7 +14,12 @@
 //! - [`mcp_gateway`]: FreeHand Data-Plane `0600` UDS zero-schema-tax MCP registry and gateway
 //! - [`memory`]: Pluggable `MemoryProvider` async trait, external HTTP adapter, and `NO_ENTRY` +
 //!   `LearningEdge` writeback gate
+//! - [`ai_memory`]: AI-native 4-layer cognitive memory fabric (Hot Working Attention Frame
+//!   compiler, Episodic Causal Graph, Progressive L0/L1/L2 Skill Index, Federated Gated Bridge)
+//! - [`self_improve`]: Autonomous self-critique scanner, isolated worktree patching, 4-layer
+//!   verification gates, self-PR publication, and post-reload watchdog auto-revert
 
+pub mod ai_memory;
 pub mod context;
 pub mod dag;
 pub mod error;
@@ -25,10 +30,15 @@ pub mod mcp_gateway;
 pub mod memory;
 pub mod profile;
 pub mod secret_proxy;
+pub mod self_improve;
 
 use std::path::{Path, PathBuf};
 
-use animus_protocol::{Channel, ChannelSpec, ProfileConfig, ProtocolError};
+use animus_protocol::{
+    AiMemoryFrame, CausalMemoryEdge, Channel, ChannelSpec, MemoryDecayReport, MemoryDecayRequest,
+    MemoryGraphResponse, ProfileConfig, ProtocolError, SelfCritiqueDefect, SelfImproveRequest,
+    SelfImproveResponse, SelfPrRun, SkillIndexEntry,
+};
 use serde::{Deserialize, Serialize};
 
 pub use error::CoreError;
@@ -201,6 +211,196 @@ impl CoreRuntime {
             profile::vault_file_for(&self.spec),
             allow_env_fallback,
         )
+    }
+
+    /// Opens this runtime's Layer 2 out-of-repo [`ai_memory::CausalGraphStore`].
+    pub fn open_causal_graph(&self) -> Result<ai_memory::CausalGraphStore, CoreError> {
+        ai_memory::CausalGraphStore::open(profile::memory_dir_for(&self.spec))
+    }
+
+    /// Opens this runtime's Layer 3 out-of-repo [`ai_memory::SkillIndexStore`].
+    pub fn open_skill_index(&self) -> Result<ai_memory::SkillIndexStore, CoreError> {
+        ai_memory::SkillIndexStore::open(profile::memory_dir_for(&self.spec))
+    }
+
+    /// Compiles a KV-cache-stable [`AiMemoryFrame`] bounded strictly by `max_bytes`
+    /// (defaults to `config.memory.always_on_max_bytes`, i.e., `3072` bytes).
+    pub fn compile_ai_memory_frame(
+        &self,
+        max_bytes: Option<usize>,
+        active_goal: Option<&str>,
+        task_hint: Option<&str>,
+    ) -> Result<AiMemoryFrame, CoreError> {
+        let budget = max_bytes.unwrap_or(self.config.memory.always_on_max_bytes);
+        let mut identity_slots = Vec::new();
+
+        if let Ok(store) = self.open_gene_store() {
+            if let Ok(Some(manifest)) = store.head() {
+                for (path, entry) in &manifest.entries {
+                    if !entry.component.is_always_on() {
+                        continue;
+                    }
+                    if let Ok(bytes) = store.get_blob(&entry.blob_sha256) {
+                        let text = String::from_utf8_lossy(&bytes).trim().to_string();
+                        if !text.is_empty() {
+                            identity_slots.push(ai_memory::build_identity_slot(
+                                format!("gene-{path}"),
+                                text,
+                                100,
+                                Some(format!("gene://{path}")),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        if identity_slots.is_empty() {
+            identity_slots.push(ai_memory::build_identity_slot(
+                "slot-identity-core",
+                format!(
+                    "Animus ({}) invariant: isolate dev/stable out-of-repo profiles, forbid unsafe code, and require Guarded Diff approval.",
+                    self.spec.channel
+                ),
+                100,
+                Some("core://identity".to_string()),
+            ));
+        }
+
+        let graph = self.open_causal_graph()?;
+        let mut skills = self.open_skill_index()?;
+        ai_memory::compile_cognitive_frame(
+            identity_slots,
+            active_goal,
+            &graph,
+            &mut skills,
+            task_hint,
+            Vec::new(),
+            budget,
+        )
+    }
+
+    /// Lists all Layer 2 [`CausalMemoryEdge`] entries stored in this profile.
+    pub fn list_causal_edges(&self) -> Result<Vec<CausalMemoryEdge>, CoreError> {
+        Ok(self.open_causal_graph()?.list_edges().to_vec())
+    }
+
+    /// Records or deduplicates/merges a [`CausalMemoryEdge`] into the profile causal graph.
+    pub fn record_causal_edge(
+        &self,
+        edge: CausalMemoryEdge,
+    ) -> Result<CausalMemoryEdge, CoreError> {
+        let mut graph = self.open_causal_graph()?;
+        graph.record_edge(edge)
+    }
+
+    /// Recalls matching high-value [`CausalMemoryEdge`] entries by hybrid query ranking.
+    pub fn recall_causal_edges(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<CausalMemoryEdge>, CoreError> {
+        let mut graph = self.open_causal_graph()?;
+        graph.recall_and_touch(query, limit)
+    }
+
+    /// Runs Layer 2 exponential half-life decay and pruning (honoring `req.dry_run`).
+    pub fn decay_ai_memory(
+        &self,
+        req: &MemoryDecayRequest,
+    ) -> Result<MemoryDecayReport, CoreError> {
+        let mut graph = self.open_causal_graph()?;
+        graph.run_decay_and_prune(req)
+    }
+
+    /// Lists all Layer 3 progressive [`SkillIndexEntry`] records in this profile.
+    pub fn list_skill_index(&self) -> Result<Vec<SkillIndexEntry>, CoreError> {
+        Ok(self.open_skill_index()?.list_skills().to_vec())
+    }
+
+    /// Inserts or updates a Layer 3 progressive [`SkillIndexEntry`] in this profile.
+    pub fn upsert_skill_index(&self, entry: SkillIndexEntry) -> Result<SkillIndexEntry, CoreError> {
+        let mut skills = self.open_skill_index()?;
+        skills.upsert_skill(entry)
+    }
+
+    /// Matches Layer 3 skills by query triggers and elevates matches from L0 -> L1 on demand.
+    pub fn match_skills_l1(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SkillIndexEntry>, CoreError> {
+        let mut skills = self.open_skill_index()?;
+        skills.match_skills_l1(query, limit)
+    }
+
+    /// Returns the combined [`MemoryGraphResponse`] (edges + progressive skill index + summary stats).
+    pub fn memory_graph_snapshot(&self) -> Result<MemoryGraphResponse, CoreError> {
+        let graph = self.open_causal_graph()?;
+        let skills = self.open_skill_index()?;
+        Ok(ai_memory::build_memory_graph_response(&graph, &skills))
+    }
+
+    /// Layer 4 gated bridge: validates and marks `edge_id` for federated memory writeback.
+    pub fn promote_causal_edge_to_federated(
+        &self,
+        edge_id: &str,
+        space_id: Option<String>,
+    ) -> Result<ai_memory::FederatedPromotionPayload, CoreError> {
+        let mut graph = self.open_causal_graph()?;
+        ai_memory::promote_to_federated(&mut graph, edge_id, &self.config.memory, space_id)
+    }
+
+    /// Opens the production [`self_improve::SelfImproveOrchestrator`] for this profile.
+    pub fn open_self_improve_orchestrator(&self) -> self_improve::SelfImproveOrchestrator {
+        self_improve::SelfImproveOrchestrator::new(
+            profile::evolution_dir_for(&self.spec),
+            self.config.evolution.clone(),
+            self.config.acp.clone(),
+        )
+    }
+
+    /// Scans transcripts, `RevertTelemetry`, `IMPOSSIBLE.md`, and optional `arch-check` output
+    /// for deduplicated, ranked [`SelfCritiqueDefect`] items.
+    pub fn scan_self_critique_defects(
+        &self,
+        input: &self_improve::SelfCritiqueInput,
+    ) -> Result<Vec<SelfCritiqueDefect>, CoreError> {
+        let engine = self.open_evolution_engine()?;
+        self_improve::SelfCritiqueScanner::scan(input, Some(&engine))
+    }
+
+    /// Executes an autonomous self-improvement cycle (defaults to fail-safe `dry_run: true`).
+    pub async fn run_self_improve(
+        &self,
+        req: &SelfImproveRequest,
+        input: &self_improve::SelfCritiqueInput,
+    ) -> Result<SelfImproveResponse, CoreError> {
+        let orchestrator = self.open_self_improve_orchestrator();
+        orchestrator.execute(req, input).await
+    }
+
+    /// Lists all persisted autonomous self-PR runs under `<profile>/evolution/self-pr-runs.json`.
+    pub fn list_self_improve_runs(&self) -> Result<Vec<SelfPrRun>, CoreError> {
+        self.open_self_improve_orchestrator().list_runs()
+    }
+
+    /// Evaluates post-reload revert telemetry for `run_id`, automatically transitioning to
+    /// `SelfPrStage::AutoReverted` and generating rollback commands on regression spike.
+    pub fn evaluate_self_improve_watchdog(
+        &self,
+        run_id: &str,
+        revert_rate_after: f64,
+        threshold: Option<f64>,
+    ) -> Result<self_improve::WatchdogEvaluation, CoreError> {
+        let delta = threshold.unwrap_or(self_improve::DEFAULT_WATCHDOG_REVERT_THRESHOLD);
+        self.open_self_improve_orchestrator()
+            .evaluate_post_reload_watchdog(
+                run_id,
+                revert_rate_after,
+                delta,
+                self.spec.channel.as_str(),
+            )
     }
 }
 

@@ -566,3 +566,221 @@ async fn end_to_end_core_engine_workflow() {
     let restored_cfg = rollback_latest_config(&spec).unwrap();
     assert_eq!(restored_cfg, backup);
 }
+
+#[tokio::test]
+async fn v02_core_runtime_ai_memory_fabric_and_self_improve_loop() {
+    use animus_core::self_improve::{
+        MockGateRunner, MockPatchExecutor, MockPrPublisher, SelfCritiqueInput,
+        SelfImproveOrchestrator,
+    };
+    use animus_protocol::{
+        AcpProviderKind, CausalMemoryEdge, MemoryDecayRequest, SelfImproveRequest, SelfPrStage,
+        SkillIndexEntry, DEFAULT_AI_MEMORY_FRAME_MAX_BYTES,
+    };
+
+    let tmp = tempfile::Builder::new()
+        .prefix("av2")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let home = tmp.path().join("h");
+    fs::create_dir_all(&home).unwrap();
+
+    let spec = resolve_channel_spec_with_env(&home, Some(Channel::Dev), None, None, None, None)
+        .expect("dev spec");
+    init_profile(&spec, false).expect("init dev profile");
+    let loaded = load_profile(&spec).unwrap();
+    let runtime = CoreRuntime::from_parts(loaded.spec, loaded.config).unwrap();
+
+    // 1. Layer 2 Causal Graph: record + merge boost + protected invariant + stale + confounded.
+    let old_ts = (Utc::now() - Duration::days(50)).to_rfc3339();
+    let now_ts = Utc::now().to_rfc3339();
+    let e_keep = runtime
+        .record_causal_edge(CausalMemoryEdge {
+            edge_id: "edge-kv-prefix".to_string(),
+            symptom: "kv cache prefix invalidated mid-session".to_string(),
+            root_cause: "dynamic goal inserted ahead of identity invariant".to_string(),
+            invariant: "Sort all stable_prefix slots before dynamic slots".to_string(),
+            verification: "AiMemoryFrame::validate_budget()".to_string(),
+            blast_radius: "crates/animus-core/src/ai_memory.rs".to_string(),
+            utility_score: 0.80,
+            surprise_weight: 0.85,
+            prevented_failures: 2,
+            hit_count: 3,
+            created_at: old_ts.clone(),
+            last_used_at: old_ts.clone(),
+            attribution_verdict: AttributionVerdict::Attributed,
+            promoted_to_federated: false,
+        })
+        .unwrap();
+    assert!(e_keep.utility_score >= 0.85);
+
+    runtime
+        .record_causal_edge(CausalMemoryEdge {
+            edge_id: "edge-old-low".to_string(),
+            symptom: "transient lint noise".to_string(),
+            root_cause: "temporary flake".to_string(),
+            invariant: "retry once".to_string(),
+            verification: "cargo check".to_string(),
+            blast_radius: "scripts".to_string(),
+            utility_score: 0.30,
+            surprise_weight: 0.1,
+            prevented_failures: 0,
+            hit_count: 1,
+            created_at: old_ts.clone(),
+            last_used_at: old_ts,
+            attribution_verdict: AttributionVerdict::Attributed,
+            promoted_to_federated: false,
+        })
+        .unwrap();
+
+    runtime
+        .record_causal_edge(CausalMemoryEdge {
+            edge_id: "edge-confounded".to_string(),
+            symptom: "network blip during build".to_string(),
+            root_cause: "external proxy reset".to_string(),
+            invariant: "ignore external confound".to_string(),
+            verification: "none".to_string(),
+            blast_radius: "network".to_string(),
+            utility_score: 0.90,
+            surprise_weight: 0.2,
+            prevented_failures: 0,
+            hit_count: 1,
+            created_at: now_ts.clone(),
+            last_used_at: now_ts,
+            attribution_verdict: AttributionVerdict::Confounded,
+            promoted_to_federated: false,
+        })
+        .unwrap();
+
+    // 2. Layer 3 Progressive Skill Index: L0 -> L1 trigger elevation.
+    runtime
+        .upsert_skill_index(SkillIndexEntry {
+            skill_id: "skill-kv-cache".to_string(),
+            name: "kv-cache-guard".to_string(),
+            l0_summary: "Audit KV-cache prefix stability across attention frames".to_string(),
+            triggers: vec!["kv".to_string(), "prefix".to_string()],
+            l1_outline: Some("1. Check stable_prefix order 2. Verify SHA-256 hash".to_string()),
+            l2_uri: Some("https://example.com/skills/kv-cache-guard.md".to_string()),
+            tier_loaded: 0,
+            usage_count: 0,
+        })
+        .unwrap();
+
+    // 3. Layer 1 Hot Working Attention Frame: <= 3072B and deterministic prefix_hash.
+    let frame_a = runtime
+        .compile_ai_memory_frame(
+            Some(DEFAULT_AI_MEMORY_FRAME_MAX_BYTES),
+            Some("Stabilize v0.2 memory fabric"),
+            Some("kv prefix"),
+        )
+        .unwrap();
+    assert!(frame_a.validate_budget());
+    assert!(frame_a.used_bytes <= DEFAULT_AI_MEMORY_FRAME_MAX_BYTES);
+
+    let frame_b = runtime
+        .compile_ai_memory_frame(
+            Some(DEFAULT_AI_MEMORY_FRAME_MAX_BYTES),
+            Some("Stabilize v0.2 memory fabric"),
+            Some("different dynamic hint"),
+        )
+        .unwrap();
+    assert!(frame_b.validate_budget());
+    assert_eq!(frame_a.prefix_hash, frame_b.prefix_hash);
+
+    // Hybrid recall skips confounded edges; L1 skill match increments usage_count.
+    let recalled = runtime.recall_causal_edges("kv prefix", 5).unwrap();
+    assert_eq!(recalled.len(), 1);
+    assert_eq!(recalled[0].edge_id, "edge-kv-prefix");
+    let matched_skills = runtime.match_skills_l1("prefix audit", 5).unwrap();
+    assert_eq!(matched_skills.len(), 1);
+    assert_eq!(matched_skills[0].tier_loaded, 1);
+
+    // Decay dry-run vs real prune.
+    let dry = runtime
+        .decay_ai_memory(&MemoryDecayRequest {
+            half_life_days: 14.0,
+            prune_threshold: 0.15,
+            dry_run: true,
+        })
+        .unwrap();
+    assert_eq!(dry.preserved_invariants, 1);
+    assert_eq!(dry.pruned_edges, 2);
+    assert_eq!(runtime.list_causal_edges().unwrap().len(), 3);
+
+    let applied = runtime
+        .decay_ai_memory(&MemoryDecayRequest {
+            half_life_days: 14.0,
+            prune_threshold: 0.15,
+            dry_run: false,
+        })
+        .unwrap();
+    assert_eq!(applied.pruned_edges, 2);
+    assert_eq!(runtime.list_causal_edges().unwrap().len(), 1);
+
+    // 4. Layer 4 Federated promotion marks attributed edge cleanly.
+    let promoted = runtime
+        .promote_causal_edge_to_federated("edge-kv-prefix", Some("ops-infra".to_string()))
+        .unwrap();
+    assert_eq!(promoted.edge_id, "edge-kv-prefix");
+    assert!(runtime.list_causal_edges().unwrap()[0].promoted_to_federated);
+
+    // 5. Autonomous self-critique + self-improve orchestrator + watchdog auto-revert.
+    let transcript = tmp.path().join("t.jsonl");
+    fs::write(
+        &transcript,
+        r#"{"type":"error","ok":false,"error":"panic in crates/animus-core/src/ai_memory.rs:99"}"#,
+    )
+    .unwrap();
+    let scan_input = SelfCritiqueInput {
+        workspace_root: None,
+        transcript_paths: vec![transcript],
+        arch_check_output: None,
+        manual_defects: Vec::new(),
+    };
+    let defects = runtime.scan_self_critique_defects(&scan_input).unwrap();
+    assert_eq!(defects.len(), 1);
+
+    // Dry-run via CoreRuntime directly.
+    let dry_si = runtime
+        .run_self_improve(&SelfImproveRequest::default(), &scan_input)
+        .await
+        .unwrap();
+    assert_eq!(dry_si.runs.len(), 1);
+    assert_eq!(dry_si.runs[0].stage, SelfPrStage::DryRunComplete);
+
+    // Live run with pluggable mocks -> PR opened -> watchdog triggers AutoReverted.
+    let evo_dir = animus_core::profile::evolution_dir_for(&runtime.spec);
+    let orch = SelfImproveOrchestrator::with_components(
+        &evo_dir,
+        runtime.config.evolution.clone(),
+        Arc::new(MockPatchExecutor::with_diff(
+            "--- a/crates/animus-core/src/ai_memory.rs\n+++ b/crates/animus-core/src/ai_memory.rs\n@@ -1 +1 @@\n-old\n+new\n",
+        )),
+        Arc::new(MockGateRunner::all_pass()),
+        Arc::new(MockPrPublisher::default()),
+    );
+    let live = orch
+        .execute(
+            &SelfImproveRequest {
+                dry_run: false,
+                auto_open_pr: true,
+                provider: AcpProviderKind::Antigravity,
+                max_defects: 1,
+                target_defect_id: None,
+            },
+            &scan_input,
+        )
+        .await
+        .unwrap();
+    assert_eq!(live.runs.len(), 1);
+    let run_id = live.runs[0].run_id.clone();
+    assert!(live.runs[0].all_gates_passed());
+    assert!(live.runs[0].pr_url.is_some());
+
+    let wd = runtime
+        .evaluate_self_improve_watchdog(&run_id, 0.30, Some(0.05))
+        .unwrap();
+    assert!(wd.auto_reverted);
+    assert_eq!(wd.run.stage, SelfPrStage::AutoReverted);
+    assert!(runtime.list_self_improve_runs().unwrap().len() >= 2);
+}
