@@ -97,6 +97,8 @@ func TestAutoDiscoverLocal0600UDS(t *testing.T) {
 func TestHTTPClientSSEOpsRolloverApprovalsAndA2A(t *testing.T) {
 	var approvalPath string
 	var approvalBody map[string]any
+	var widgetActionPath string
+	var widgetActionBody map[string]any
 	var a2aPaths []string
 	var a2aVersionHeader string
 	var a2aMethod string
@@ -120,17 +122,20 @@ func TestHTTPClientSSEOpsRolloverApprovalsAndA2A(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/ops/status":
 			_, _ = w.Write([]byte(`{
 				"channel": "dev",
-				"daemonVersion": "0.1.0",
+				"daemonVersion": "0.1.1",
 				"harnessId": "dev-ctyun",
 				"bindAddr": "127.0.0.1:17421",
 				"udsSocketPath": "/tmp/dev.sock",
+				"systemdService": "animus-daemon-dev.service",
+				"launchdPlist": "wiki.veritas.animus.dev.daemon.plist",
+				"daemonBinaryName": "animus-daemon-dev",
 				"acpPoolReady": 1,
 				"activeSessions": 2,
 				"activeTasks": 1,
 				"pendingApprovals": 1,
 				"relayConnected": true,
 				"relayEpoch": 9,
-				"rollbackBackups": ["config-v0.1.0"],
+				"rollbackBackups": ["config-v0.1.1"],
 				"uptimeSecs": 900
 			}`))
 
@@ -141,13 +146,31 @@ func TestHTTPClientSSEOpsRolloverApprovalsAndA2A(t *testing.T) {
 				"handoffSummary": "Compacted working context"
 			}`))
 
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/approvals":
+			_, _ = w.Write([]byte(`{
+				"approvals": [{
+					"challenge": {
+						"approvalId": "apr-001",
+						"taskId": "prop-001",
+						"lane": "guarded",
+						"channel": "dev",
+						"action": "apply_patch",
+						"summary": "Enforce stop hook",
+						"diffSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+						"expiresAt": "2026-12-04T00:00:00Z",
+						"nonce": "nonce-42"
+					},
+					"status": "pending"
+				}]
+			}`))
+
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/approvals/") && strings.HasSuffix(r.URL.Path, "/decide"):
 			approvalPath = r.URL.Path
 			_ = json.NewDecoder(r.Body).Decode(&approvalBody)
 			_, _ = w.Write([]byte(`{
 				"challenge": {
-					"approvalId": "prop-001",
-					"taskId": "task-1",
+					"approvalId": "apr-001",
+					"taskId": "prop-001",
 					"lane": "guarded",
 					"channel": "dev",
 					"action": "apply_patch",
@@ -160,11 +183,16 @@ func TestHTTPClientSSEOpsRolloverApprovalsAndA2A(t *testing.T) {
 				"decided_by": "desktop-operator"
 			}`))
 
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") && strings.HasSuffix(r.URL.Path, "/action"):
+			widgetActionPath = r.URL.Path
+			_ = json.NewDecoder(r.Body).Decode(&widgetActionBody)
+			_, _ = w.Write([]byte(`{"accepted":true,"artifactId":"ui-art-1"}`))
+
 		case r.Method == http.MethodGet && r.URL.Path == protocol.AgentCardWellKnownPath:
 			_ = json.NewEncoder(w).Encode(protocol.AgentCard{
 				Name:        "Animus Harness (dev)",
 				Description: "Local dev harness",
-				Version:     "0.1.0",
+				Version:     "0.1.1",
 				SupportedInterfaces: []protocol.AgentInterface{
 					{URL: "http://127.0.0.1:17421/a2a", ProtocolBinding: "JSONRPC", ProtocolVersion: "1.0"},
 				},
@@ -221,7 +249,7 @@ func TestHTTPClientSSEOpsRolloverApprovalsAndA2A(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpsStatus error: %v", err)
 	}
-	if ops.DaemonVersion != "0.1.0" || ops.AcpPoolReady != 1 || len(ops.RollbackBackups) != 1 || ops.UptimeSecs != 900 {
+	if ops.DaemonVersion != "0.1.1" || ops.AcpPoolReady != 1 || len(ops.RollbackBackups) != 1 || ops.UptimeSecs != 900 || ops.SystemdService != "animus-daemon-dev.service" {
 		t.Fatalf("unexpected OpsStatus: %+v", ops)
 	}
 
@@ -234,26 +262,45 @@ func TestHTTPClientSSEOpsRolloverApprovalsAndA2A(t *testing.T) {
 		t.Fatalf("unexpected RolloverResponse: %+v", roll)
 	}
 
-	// 4. Test Approval submission via POST /api/v1/approvals/{id}/decide with camelCase body.
+	// 4. Test ListApprovals + SubmitApproval via POST /api/v1/approvals/{id}/decide with real approvalId + nonce.
+	approvals, err := client.ListApprovals(ctx)
+	if err != nil || len(approvals) != 1 || approvals[0].Challenge == nil || approvals[0].Challenge.ApprovalID != "apr-001" {
+		t.Fatalf("ListApprovals failed: approvals=%+v err=%v", approvals, err)
+	}
 	fullHexSHA := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	resp, err := client.SubmitApproval(ctx, ApprovalRequest{
-		ApprovalID: "prop-001",
+		ApprovalID: approvals[0].Challenge.ApprovalID,
 		Decision:   "approve",
 		DiffSHA256: fullHexSHA,
-		Nonce:      "nonce-42",
+		Nonce:      approvals[0].Challenge.Nonce,
 		Approver:   "desktop-operator",
 	})
 	if err != nil {
 		t.Fatalf("SubmitApproval error: %v", err)
 	}
-	if approvalPath != "/api/v1/approvals/prop-001/decide" {
-		t.Fatalf("approval path = %q, want /api/v1/approvals/prop-001/decide", approvalPath)
+	if approvalPath != "/api/v1/approvals/apr-001/decide" {
+		t.Fatalf("approval path = %q, want /api/v1/approvals/apr-001/decide", approvalPath)
 	}
 	if approvalBody["diffSha256"] != fullHexSHA || approvalBody["decision"] != "approve" || approvalBody["nonce"] != "nonce-42" {
 		t.Fatalf("unexpected camelCase approval payload: %+v", approvalBody)
 	}
-	if resp.Status != "approved" || resp.Challenge == nil || resp.Challenge.ApprovalID != "prop-001" || resp.DecidedBy == nil || *resp.DecidedBy != "desktop-operator" {
+	if resp.Status != "approved" || resp.Challenge == nil || resp.Challenge.ApprovalID != "apr-001" || resp.DecidedBy == nil || *resp.DecidedBy != "desktop-operator" {
 		t.Fatalf("unexpected ApprovalResponse: %+v", resp)
+	}
+
+	// 4b. Test SubmitWidgetAction sends canonical actionId (never artifact_id).
+	wResp, err := client.SubmitWidgetAction(ctx, "ui-art-1", "", json.RawMessage(`{"cmd":"refresh_metrics"}`))
+	if err != nil {
+		t.Fatalf("SubmitWidgetAction error: %v", err)
+	}
+	if widgetActionPath != "/api/v1/artifacts/ui-art-1/action" || !wResp.Accepted || wResp.ArtifactID != "ui-art-1" {
+		t.Fatalf("unexpected widget action response: path=%q resp=%+v", widgetActionPath, wResp)
+	}
+	if widgetActionBody["actionId"] != "refresh_metrics" {
+		t.Fatalf("widget action must send actionId, got %+v", widgetActionBody)
+	}
+	if _, hasLegacy := widgetActionBody["artifact_id"]; hasLegacy {
+		t.Fatalf("widget action must NOT send legacy artifact_id field: %+v", widgetActionBody)
 	}
 
 	// 5. Test A2A AgentCard + SendMessage routing:

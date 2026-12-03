@@ -5,11 +5,13 @@
 # Strict guarantees:
 #   - Installs ONLY official GitHub Release artifacts (verifies SHA256SUMS).
 #   - Targets ONLY the `stable` channel:
-#       App:     /Applications/Animus.app (wiki.veritas.animus)
-#       Profile: $HOME/.animus/
-#   - Atomically preserves /Applications/Animus.prev.app and
-#     $HOME/.animus/backups/config-<prev-version>/ before upgrading.
-#   - Supports `--rollback` for instant recovery.
+#       App:      /Applications/Animus.app (wiki.veritas.animus)
+#       Profile:  $HOME/.animus/
+#       Binaries: $HOME/.local/bin/{animus,animus-daemon,animus-hook}
+#   - Atomically preserves /Applications/Animus.prev.app,
+#     $HOME/.animus/backups/bin-<prev-ver>/, and
+#     $HOME/.animus/backups/config-<prev-ver>-<stamp>/ before upgrading.
+#   - Supports `--rollback` for instant atomic recovery of App + CLI/Daemon/Hook + config.
 #   - NEVER touches `Animus Dev.app` or `$HOME/.animus-dev/`.
 # ==============================================================================
 set -euo pipefail
@@ -24,7 +26,9 @@ APP_PREV="/Applications/Animus.prev.app"
 PROFILE_DIR="${HOME}/.animus"
 BACKUP_ROOT="${PROFILE_DIR}/backups"
 VERSION_FILE="${PROFILE_DIR}/stable-version.txt"
+PREV_VERSION_FILE="${BACKUP_ROOT}/prev-version.txt"
 BIN_DIR="${HOME}/.local/bin"
+BINARIES=(animus animus-daemon animus-hook)
 
 usage() {
   cat <<EOF
@@ -33,7 +37,7 @@ Usage: $0 [--version vX.Y.Z] [--repo owner/name] [--rollback] [--dry-run]
 Options:
   --version vX.Y.Z   Install a specific SemVer release tag (default: latest stable Release)
   --repo owner/name  GitHub repository (default: veritaswiki/animus)
-  --rollback         Atomically restore /Applications/Animus.prev.app and latest config backup
+  --rollback         Atomically restore /Applications/Animus.prev.app, CLI/Daemon/Hook binaries & latest config backup
   --dry-run          Print planned operations without modifying disk
 EOF
 }
@@ -75,35 +79,95 @@ if [[ "$(uname -s)" != "Darwin" && "${DRY_RUN}" != "true" ]]; then
   exit 1
 fi
 
+atomic_install_binary() {
+  local src="$1"
+  local dst="$2"
+  local dst_dir
+  dst_dir="$(dirname "${dst}")"
+  local base
+  base="$(basename "${dst}")"
+  local stage="${dst_dir}/.${base}.staging.$$"
+  install -m 0755 "${src}" "${stage}"
+  mv -f "${stage}" "${dst}"
+}
+
+resolve_rollback_bin_backup() {
+  if [[ -f "${PREV_VERSION_FILE}" ]]; then
+    local prev_ver
+    prev_ver="$(tr -cd 'A-Za-z0-9._-' < "${PREV_VERSION_FILE}")"
+    if [[ -n "${prev_ver}" && -d "${BACKUP_ROOT}/bin-${prev_ver}" ]]; then
+      printf '%s\n' "${BACKUP_ROOT}/bin-${prev_ver}"
+      return 0
+    fi
+  fi
+  if [[ -d "${BACKUP_ROOT}" ]]; then
+    ls -1dt "${BACKUP_ROOT}"/bin-* 2>/dev/null | head -n 1 || true
+  fi
+}
+
 do_rollback() {
+  local tmp_swap="/Applications/Animus.rollback-tmp.app"
+  local latest_bin_backup=""
+  latest_bin_backup="$(resolve_rollback_bin_backup)"
+  local latest_config_backup=""
+  if [[ -d "${BACKUP_ROOT}" ]]; then
+    latest_config_backup="$(ls -1dt "${BACKUP_ROOT}"/config-* 2>/dev/null | head -n 1 || true)"
+  fi
+
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    local app_status="missing"
+    [[ -d "${APP_PREV}" ]] && app_status="present"
+    cat <<EOF
+[dry-run] Channel:       stable (ANIMUS_CHANNEL=stable)
+[dry-run] App rollback:  ${APP_TARGET} <- ${APP_PREV} (${app_status})
+                         mv ${APP_TARGET} -> ${tmp_swap}; mv ${APP_PREV} -> ${APP_TARGET}; rm -rf ${tmp_swap}
+[dry-run] Bin rollback:  ${BIN_DIR}/{animus,animus-daemon,animus-hook} <- ${latest_bin_backup:-${BACKUP_ROOT}/bin-<prev-ver>}
+[dry-run] Config restore: ${PROFILE_DIR}/config.toml <- ${latest_config_backup:-${BACKUP_ROOT}/config-<prev-ver>-<stamp>}/config.toml
+[dry-run] Version file:  ${VERSION_FILE} <- ${PREV_VERSION_FILE}
+EOF
+    return 0
+  fi
+
   if [[ ! -d "${APP_PREV}" ]]; then
     echo "[install-stable] ERROR: no previous backup app found at ${APP_PREV}." >&2
     exit 1
   fi
 
-  local tmp_swap="/Applications/Animus.rollback-tmp.app"
   echo "[install-stable] Rolling back ${APP_TARGET} <- ${APP_PREV}"
-  if [[ "${DRY_RUN}" == "true" ]]; then
-    echo "[dry-run] mv ${APP_TARGET} -> ${tmp_swap}; mv ${APP_PREV} -> ${APP_TARGET}; rm -rf ${tmp_swap}"
-  else
-    rm -rf "${tmp_swap}"
-    if [[ -d "${APP_TARGET}" ]]; then
-      mv "${APP_TARGET}" "${tmp_swap}"
+  rm -rf "${tmp_swap}"
+  if [[ -d "${APP_TARGET}" ]]; then
+    mv "${APP_TARGET}" "${tmp_swap}"
+  fi
+  mv "${APP_PREV}" "${APP_TARGET}"
+  rm -rf "${tmp_swap}"
+
+  if [[ -n "${latest_bin_backup}" && -d "${latest_bin_backup}" ]]; then
+    mkdir -p "${BIN_DIR}"
+    local restored_count=0
+    for bin_name in "${BINARIES[@]}"; do
+      if [[ -f "${latest_bin_backup}/${bin_name}" ]]; then
+        echo "[install-stable] Restoring binary ${BIN_DIR}/${bin_name} <- ${latest_bin_backup}/${bin_name}"
+        atomic_install_binary "${latest_bin_backup}/${bin_name}" "${BIN_DIR}/${bin_name}"
+        restored_count=$((restored_count + 1))
+      fi
+    done
+    if [[ "${restored_count}" -eq 0 ]]; then
+      echo "[install-stable] WARNING: backup directory ${latest_bin_backup} contained no binaries to restore." >&2
     fi
-    mv "${APP_PREV}" "${APP_TARGET}"
-    rm -rf "${tmp_swap}"
+  else
+    echo "[install-stable] WARNING: no CLI/Daemon/Hook binary backup found under ${BACKUP_ROOT}/bin-*." >&2
   fi
 
-  if [[ -d "${BACKUP_ROOT}" ]]; then
-    local latest_backup
-    latest_backup="$(ls -1dt "${BACKUP_ROOT}"/config-* 2>/dev/null | head -n 1 || true)"
-    if [[ -n "${latest_backup}" && -f "${latest_backup}/config.toml" ]]; then
-      echo "[install-stable] Restoring config from ${latest_backup}/config.toml"
-      if [[ "${DRY_RUN}" == "true" ]]; then
-        echo "[dry-run] cp ${latest_backup}/config.toml ${PROFILE_DIR}/config.toml"
-      else
-        cp "${latest_backup}/config.toml" "${PROFILE_DIR}/config.toml"
-      fi
+  if [[ -n "${latest_config_backup}" && -f "${latest_config_backup}/config.toml" ]]; then
+    echo "[install-stable] Restoring config from ${latest_config_backup}/config.toml"
+    cp "${latest_config_backup}/config.toml" "${PROFILE_DIR}/config.toml"
+  fi
+
+  if [[ -f "${PREV_VERSION_FILE}" ]]; then
+    local restored_ver
+    restored_ver="$(tr -cd 'A-Za-z0-9._-' < "${PREV_VERSION_FILE}")"
+    if [[ -n "${restored_ver}" && "${restored_ver}" != "initial" ]]; then
+      printf '%s\n' "${restored_ver}" > "${VERSION_FILE}"
     fi
   fi
 
@@ -117,7 +181,8 @@ fi
 
 resolve_latest_version() {
   if command -v gh >/dev/null 2>&1; then
-    gh release view --repo "${REPO}" --json tagName --jq '.tagName'
+    gh release view --repo "${REPO}" --json tagName,isPrerelease \
+      --jq 'if .isPrerelease then error("prerelease rejected") else .tagName end'
   else
     curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
       | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d.get("prerelease"), "prerelease rejected"; print(d["tag_name"])'
@@ -144,6 +209,12 @@ APP_ARCHIVE="Animus-${VERSION}-darwin-arm64.tar.gz"
 RUST_ARCHIVE="animus-${VERSION}-aarch64-apple-darwin.tar.gz"
 SUMS_FILE="SHA256SUMS"
 
+PREV_VER="initial"
+if [[ -f "${VERSION_FILE}" ]]; then
+  PREV_VER="$(tr -cd 'A-Za-z0-9._-' < "${VERSION_FILE}")"
+  [[ -z "${PREV_VER}" ]] && PREV_VER="initial"
+fi
+
 if [[ "${DRY_RUN}" == "true" ]]; then
   cat <<EOF
 [dry-run] Channel:       stable (ANIMUS_CHANNEL=stable)
@@ -152,7 +223,8 @@ if [[ "${DRY_RUN}" == "true" ]]; then
                          ${BASE_URL}/${APP_ARCHIVE}
                          ${BASE_URL}/${RUST_ARCHIVE}
 [dry-run] App target:    ${APP_TARGET} (previous saved to ${APP_PREV})
-[dry-run] Profile dir:   ${PROFILE_DIR} (config backed up under ${BACKUP_ROOT})
+[dry-run] Bin target:    ${BIN_DIR}/{animus,animus-daemon,animus-hook} (previous backed up to ${BACKUP_ROOT}/bin-${PREV_VER}/)
+[dry-run] Profile dir:   ${PROFILE_DIR} (config backed up under ${BACKUP_ROOT}/config-${PREV_VER}-<stamp>/)
 EOF
   exit 0
 fi
@@ -179,16 +251,32 @@ echo "[install-stable] Verifying SHA256SUMS..."
 mkdir -p "${PROFILE_DIR}" "${PROFILE_DIR}/run" "${PROFILE_DIR}/gemini" "${BACKUP_ROOT}" "${BIN_DIR}"
 chmod 700 "${PROFILE_DIR}/run"
 
-PREV_VER="initial"
-if [[ -f "${VERSION_FILE}" ]]; then
-  PREV_VER="$(tr -cd 'A-Za-z0-9._-' < "${VERSION_FILE}")"
-fi
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_DIR="${BACKUP_ROOT}/config-${PREV_VER}-${STAMP}"
 mkdir -p "${BACKUP_DIR}"
 if [[ -f "${PROFILE_DIR}/config.toml" ]]; then
   cp "${PROFILE_DIR}/config.toml" "${BACKUP_DIR}/config.toml"
   echo "[install-stable] Backed up config.toml to ${BACKUP_DIR}/"
+fi
+
+# Atomically back up existing CLI/Daemon/Hook binaries before overwriting
+BIN_BACKUP_DIR="${BACKUP_ROOT}/bin-${PREV_VER}"
+BIN_BACKUP_STAGE="${BACKUP_ROOT}/.bin-${PREV_VER}.staging.$$"
+rm -rf "${BIN_BACKUP_STAGE}"
+mkdir -p "${BIN_BACKUP_STAGE}"
+backed_up_bins=0
+for bin_name in "${BINARIES[@]}"; do
+  if [[ -f "${BIN_DIR}/${bin_name}" ]]; then
+    cp -p "${BIN_DIR}/${bin_name}" "${BIN_BACKUP_STAGE}/${bin_name}"
+    backed_up_bins=$((backed_up_bins + 1))
+  fi
+done
+if [[ "${backed_up_bins}" -gt 0 ]]; then
+  rm -rf "${BIN_BACKUP_DIR}"
+  mv "${BIN_BACKUP_STAGE}" "${BIN_BACKUP_DIR}"
+  echo "[install-stable] Backed up ${backed_up_bins} binary(ies) to ${BIN_BACKUP_DIR}/"
+else
+  rm -rf "${BIN_BACKUP_STAGE}"
 fi
 
 echo "[install-stable] Extracting verified archives..."
@@ -212,12 +300,13 @@ if [[ -d "${APP_TARGET}" ]]; then
 fi
 mv "${STAGE_APP}" "${APP_TARGET}"
 
-for bin_name in animus-daemon animus-hook animus; do
+for bin_name in "${BINARIES[@]}"; do
   if [[ -f "${WORKDIR}/bin/${bin_name}" ]]; then
-    install -m 0755 "${WORKDIR}/bin/${bin_name}" "${BIN_DIR}/${bin_name}"
+    atomic_install_binary "${WORKDIR}/bin/${bin_name}" "${BIN_DIR}/${bin_name}"
   fi
 done
 
+printf '%s\n' "${PREV_VER}" > "${PREV_VERSION_FILE}"
 printf '%s\n' "${VERSION}" > "${VERSION_FILE}"
 echo "[install-stable] Installed Animus ${VERSION} to ${APP_TARGET} and ${BIN_DIR}."
-echo "[install-stable] Previous version preserved at ${APP_PREV} (run '$0 --rollback' to revert)."
+echo "[install-stable] Previous version preserved at ${APP_PREV} and ${BIN_BACKUP_DIR} (run '$0 --rollback' to revert)."

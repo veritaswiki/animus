@@ -7,23 +7,22 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use animus_protocol::config::DEFAULT_ROLLOVER_FALLBACK_TOKENS;
+use animus_protocol::security::sha256_hex;
 use animus_protocol::{ContextMeter, DaemonStreamEvent, UiArtifactRef};
+pub use animus_protocol::{
+    RolloverReason, DEFAULT_ROLLOVER_UTILIZATION_THRESHOLD, SHORT_TASK_TURN_PROTECTION,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
-use crate::gene_store::sha256_hex;
-use crate::profile::{set_permissions_mode, write_private_file, DIR_MODE_PRIVATE};
-
-/// Minimum turns before low-KV-cache heuristics recommend rollover (protects short tasks).
-pub const SHORT_TASK_TURN_PROTECTION: u32 = 15;
-
-/// Default utilization ratio threshold (`85%`) recommending rollover.
-pub const DEFAULT_ROLLOVER_UTILIZATION_THRESHOLD: f64 = 0.85;
+use crate::fs_util::{
+    append_jsonl_private, canonical_or_lexical, read_jsonl_file, sanitize_identifier,
+    set_permissions_mode, write_private_file, DIR_MODE_PRIVATE,
+};
 
 // ============================================================================
 // Track 1: Working Context (.animus/working_context.md) & Rollover Handoff
@@ -95,17 +94,6 @@ impl WorkingContext {
     }
 }
 
-/// Reason a session rollover was recommended or executed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RolloverReason {
-    ModelAutonomous,
-    FallbackTokenThreshold,
-    ContextWindowPressure,
-    KvCacheCollapse,
-    OperatorRequested,
-}
-
 /// Handoff artifact generated when performing `context_rollover` into a clean ACP `session/new`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RolloverHandoff {
@@ -131,26 +119,13 @@ impl RolloverHandoff {
 
 /// Evaluates whether `context_rollover` should be recommended.
 ///
-/// Protects short tasks (`turn < 15`) from premature rollover unless the extreme fallback token
-/// cap (default `500,000`) or `85%` window pressure is reached.
+/// Delegates to canonical [`ContextMeter::evaluate_rollover`].
 pub fn evaluate_rollover_recommendation(
     meter: &ContextMeter,
     fallback_tokens: u64,
     consecutive_low_cache_turns: u32,
 ) -> Option<RolloverReason> {
-    if meter.input_tokens >= fallback_tokens {
-        return Some(RolloverReason::FallbackTokenThreshold);
-    }
-    if meter.utilization_ratio() >= DEFAULT_ROLLOVER_UTILIZATION_THRESHOLD {
-        return Some(RolloverReason::ContextWindowPressure);
-    }
-    if meter.turn >= SHORT_TASK_TURN_PROTECTION
-        && consecutive_low_cache_turns >= 3
-        && meter.cache_hit_ratio() < 0.35
-    {
-        return Some(RolloverReason::KvCacheCollapse);
-    }
-    None
+    meter.evaluate_rollover(fallback_tokens, consecutive_low_cache_turns)
 }
 
 /// Executes a `context_rollover`: updates `.animus/working_context.md`, records a rollover entry
@@ -266,8 +241,8 @@ impl OutOfBandTraceStore {
     ) -> Result<Self, CoreError> {
         let traces_root = traces_root.as_ref().to_path_buf();
         if let Some(ws) = workspace_root {
-            let norm_traces = canonical_or_abs(&traces_root);
-            let norm_ws = canonical_or_abs(ws);
+            let norm_traces = canonical_or_lexical(&traces_root);
+            let norm_ws = canonical_or_lexical(ws);
             if norm_traces == norm_ws || norm_traces.starts_with(&norm_ws) {
                 return Err(CoreError::ProfileInRepo {
                     path: format!(
@@ -287,7 +262,7 @@ impl OutOfBandTraceStore {
     pub fn session_dir(&self, session_id: &str) -> PathBuf {
         self.traces_root
             .join("trace")
-            .join(sanitize_session_id(session_id))
+            .join(sanitize_identifier(session_id, "default"))
     }
 
     /// Deduplicates and appends a blob to `trace/<sid>/blobs.jsonl`, returning its SHA-256 hash.
@@ -490,7 +465,7 @@ impl DirectoryTrustGate {
 
     /// Grants trust to `dir` (canonicalized when existing) and persists the allowlist (`0600`).
     pub fn trust(&mut self, dir: impl AsRef<Path>) -> Result<PathBuf, CoreError> {
-        let canon = canonical_or_abs(dir.as_ref());
+        let canon = canonical_or_lexical(dir.as_ref());
         self.trusted.insert(canon.clone());
         self.save()?;
         Ok(canon)
@@ -498,7 +473,7 @@ impl DirectoryTrustGate {
 
     /// Revokes trust from `dir` and persists the allowlist.
     pub fn revoke(&mut self, dir: impl AsRef<Path>) -> Result<bool, CoreError> {
-        let canon = canonical_or_abs(dir.as_ref());
+        let canon = canonical_or_lexical(dir.as_ref());
         let removed = self.trusted.remove(&canon);
         if removed {
             self.save()?;
@@ -508,7 +483,7 @@ impl DirectoryTrustGate {
 
     /// Returns `true` if `dir` or any ancestor directory is explicitly trusted.
     pub fn is_trusted(&self, dir: impl AsRef<Path>) -> bool {
-        let canon = canonical_or_abs(dir.as_ref());
+        let canon = canonical_or_lexical(dir.as_ref());
         self.trusted
             .iter()
             .any(|t| canon == *t || canon.starts_with(t))
@@ -870,7 +845,7 @@ fn collect_skill_files(
     visited: &mut HashSet<PathBuf>,
     out: &mut Vec<SkillFrontMatter>,
 ) -> Result<(), CoreError> {
-    let canon = canonical_or_abs(dir);
+    let canon = canonical_or_lexical(dir);
     if !visited.insert(canon) {
         return Ok(());
     }
@@ -913,69 +888,6 @@ fn parse_inline_yaml_list(raw: &str) -> Vec<String> {
         .map(unquote_yaml)
         .filter(|s| !s.is_empty())
         .collect()
-}
-
-fn sanitize_session_id(raw: &str) -> String {
-    let clean: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if clean.is_empty() {
-        "default".to_string()
-    } else {
-        clean
-    }
-}
-
-fn canonical_or_abs(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn append_jsonl_private<T: Serialize>(path: &Path, value: &T) -> Result<(), CoreError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let line = serde_json::to_string(value)?;
-
-    #[cfg(unix)]
-    let mut file = {
-        use std::os::unix::fs::OpenOptionsExt;
-        fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(crate::profile::FILE_MODE_PRIVATE)
-            .open(path)?
-    };
-    #[cfg(not(unix))]
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-
-    writeln!(file, "{line}")?;
-    file.sync_all()?;
-    Ok(())
-}
-
-fn read_jsonl_file<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>, CoreError> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let raw = fs::read_to_string(path)?;
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        out.push(serde_json::from_str(line)?);
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

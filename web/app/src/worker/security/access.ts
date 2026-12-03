@@ -10,6 +10,7 @@
 
 import type { AuthPrincipal, Env } from "../types.ts";
 import { base64UrlDecode, bytesToUtf8, toArrayBuffer, utf8ToBytes } from "./crypto.ts";
+import { isUnsafeDevNoAuthEnabled } from "./env.ts";
 
 interface JwksDocument {
   keys: Array<JsonWebKey & { kid?: string; alg?: string; use?: string }>;
@@ -25,14 +26,6 @@ const JWKS_TTL_MS = 5 * 60 * 1000;
 
 export function clearJwksCache(): void {
   jwksCache.clear();
-}
-
-export function isUnsafeDevNoAuthEnabled(env: Env): boolean {
-  const environment = (env.ENVIRONMENT ?? "production").trim().toLowerCase();
-  if (environment === "production") {
-    return false;
-  }
-  return env.ANIMUS_DEV_UNSAFE_NO_AUTH === "true";
 }
 
 export function extractAccessJwtFromRequest(request: Request): string | null {

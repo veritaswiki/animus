@@ -35,6 +35,7 @@ export ANIMUS_UDS_PATH="${DEV_PROFILE_DIR}/run/animus-daemon.sock"
 export ANIMUS_GEMINI_DIR="${DEV_PROFILE_DIR}/gemini"
 export ANIMUS_APP_DATA_DIR="antigravity-acp-dev"
 export ANIMUS_SYSTEMD_UNIT="animus-daemon-dev.service"
+export RUST_LOG="${RUST_LOG:-info}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_DIR="${HOME}/.local/bin"
@@ -44,8 +45,14 @@ init_dev_dirs() {
            "${DEV_PROFILE_DIR}/cas" "${DEV_PROFILE_DIR}/traces" "${DEV_PROFILE_DIR}/plugins"
   chmod 700 "${DEV_PROFILE_DIR}/run"
   if [[ ! -f "${DEV_PROFILE_DIR}/config.toml" ]]; then
-    sed 's/^mode = "stable"/mode = "dev"/; s/127\.0\.0\.1:17420/127.0.0.1:17421/' \
-      "${REPO_ROOT}/config.example.toml" > "${DEV_PROFILE_DIR}/config.toml"
+    if [[ -x "${BIN_DIR}/animus-dev" ]]; then
+      "${BIN_DIR}/animus-dev" --channel dev init-profile >/dev/null
+    elif [[ -x "${REPO_ROOT}/target/debug/animus" ]]; then
+      "${REPO_ROOT}/target/debug/animus" --channel dev init-profile >/dev/null
+    else
+      sed 's/^mode = "stable"/mode = "dev"/; s/127\.0\.0\.1:17420/127.0.0.1:17421/' \
+        "${REPO_ROOT}/config.example.toml" > "${DEV_PROFILE_DIR}/config.toml"
+    fi
     echo "[dev-ctyun] Created isolated dev config at ${DEV_PROFILE_DIR}/config.toml"
   fi
 }
@@ -67,6 +74,7 @@ EOF
   check)
     cd "${REPO_ROOT}"
     "${REPO_ROOT}/scripts/privacy-scan.sh" --all
+    "${REPO_ROOT}/scripts/arch-check.sh"
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace

@@ -18,7 +18,7 @@ export interface Env {
    */
   ANIMUS_DEV_UNSAFE_NO_AUTH?: string;
   /**
-   * Base64-encoded PKCS#8 private key (Ed25519 or ECDSA P-256) injected via `wrangler secret put`.
+   * Base64-encoded Ed25519 PKCS#8 private key (`alg: "EdDSA"`) injected via `wrangler secret put`.
    */
   ANIMUS_HUB_SIGNING_KEY_PKCS8?: string;
   ANIMUS_HUB_SIGNING_KEY_ID?: string;

@@ -12,6 +12,7 @@
  */
 
 export const AGENT_CARD_WELL_KNOWN_PATH = "/.well-known/agent-card.json";
+export const ANIMUS_VERSION = "0.1.1";
 export const A2A_WIRE_VERSION = "1.0";
 export const A2A_SPEC_RELEASE = "1.0.1";
 export const A2A_MEDIA_TYPE = "application/a2a+json";
@@ -718,7 +719,7 @@ export function buildHubAgentCard(
       organization: "Animus Open Source",
       url: "https://animus.wiki",
     },
-    version: "0.1.0",
+    version: ANIMUS_VERSION,
     documentationUrl: "https://animus.wiki/docs/a2a",
     capabilities: {
       streaming: true,

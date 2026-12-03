@@ -142,8 +142,10 @@ export function buildDeployConfig({ target, baseConfig, domain = "", r2Bucket = 
     const vars = { ...(merged.vars || {}) };
     const teamDomain = (env.CF_ACCESS_TEAM_DOMAIN || "").trim();
     const accessAud = (env.CF_ACCESS_AUD || "").trim();
+    const hubSigningKeyId = (env.ANIMUS_HUB_SIGNING_KEY_ID || "").trim();
     if (teamDomain) vars.CF_ACCESS_TEAM_DOMAIN = teamDomain;
     if (accessAud) vars.CF_ACCESS_AUD = accessAud;
+    if (hubSigningKeyId) vars.ANIMUS_HUB_SIGNING_KEY_ID = hubSigningKeyId;
     merged.vars = vars;
 
     if (r2Bucket) {

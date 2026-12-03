@@ -1,34 +1,29 @@
 //! Cryptographic primitives for Animus:
-//! - Per-channel isolated `0600` Ed25519 device identity (`~/.animus[-dev]/keys/relay-ed25519.key`)
-//! - RFC 8785 JSON Canonicalization Scheme (JCS)
+//! - Per-channel isolated atomic `0600` Ed25519 device identity (`~/.animus[-dev]/keys/relay-ed25519.key`)
 //! - RFC 7515 JWS detached `EdDSA` signatures on A2A v1.0.1 [`AgentCard`]
 //! - Domain-separated Relay WebSocket challenge signatures (`animus-relay-auth-v1`)
 //! - Hub Approval Attestation verification & short-lived Harness-to-Harness Ed25519 Bearer JWTs
+//!
+//! Stateless hashing (`sha256_hex`), RFC 8785 JCS (`canonicalize_json_jcs`), and wire DTOs
+//! (`HubApprovalAttestation`) are re-exported from their canonical SSOT in `animus-protocol`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use animus_protocol::{AgentCard, AgentCardSignature, Channel};
+use animus_core::fs_util::{ensure_private_dir, verify_private_file_mode, write_private_bytes};
+pub use animus_protocol::security::{
+    canonicalize_json_jcs, format_relay_auth_transcript, sha256_hex,
+    ANIMUS_APPROVAL_ATTESTATION_DOMAIN as HUB_APPROVAL_ATTESTATION_DOMAIN,
+};
+pub use animus_protocol::{
+    AgentCard, AgentCardSignature, Channel, HubApprovalAttestation, HubApprovalAttestationPayload,
+};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::DaemonError;
-
-/// Computes lowercase hex SHA-256 of arbitrary bytes.
-pub fn sha256_hex(data: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
 
 /// Computes base64url (unpadded) SHA-256 of arbitrary bytes.
 pub fn sha256_b64url(data: &[u8]) -> String {
@@ -45,7 +40,7 @@ pub fn random_b64url(len: usize) -> Result<String, DaemonError> {
     Ok(URL_SAFE_NO_PAD.encode(buf))
 }
 
-/// Per-channel Ed25519 device identity persisted with strict POSIX `0600` permissions.
+/// Per-channel Ed25519 device identity persisted atomically with strict POSIX `0600` permissions.
 #[derive(Clone)]
 pub struct DeviceIdentity {
     signing_key: SigningKey,
@@ -64,17 +59,16 @@ impl std::fmt::Debug for DeviceIdentity {
 
 impl DeviceIdentity {
     /// Loads an existing `0600` Ed25519 key from `<profile_dir>/keys/relay-ed25519.key`
-    /// or generates and atomically writes a new `0600` keypair.
+    /// or generates and atomically writes a new `0600` keypair via `animus-core::fs_util`.
     ///
     /// Refuses to load any existing key file whose Unix mode exposes group/other permissions (`mode & 0o077 != 0`).
     pub fn load_or_generate(profile_dir: &Path, channel: Channel) -> Result<Self, DaemonError> {
         let keys_dir = profile_dir.join("keys");
-        fs::create_dir_all(&keys_dir)?;
-        set_dir_mode_0700(&keys_dir)?;
+        ensure_private_dir(&keys_dir)?;
 
         let key_path = keys_dir.join("relay-ed25519.key");
         let signing_key = if key_path.exists() {
-            verify_file_mode_0600(&key_path)?;
+            verify_private_file_mode(&key_path)?;
             let raw = fs::read_to_string(&key_path)?;
             let decoded = URL_SAFE_NO_PAD
                 .decode(raw.trim())
@@ -88,7 +82,7 @@ impl DeviceIdentity {
             getrandom::getrandom(&mut seed)
                 .map_err(|e| DaemonError::Crypto(format!("Ed25519 keygen CSPRNG failed: {e}")))?;
             let key = SigningKey::from_bytes(&seed);
-            write_secret_file_0600(&key_path, URL_SAFE_NO_PAD.encode(seed).as_bytes())?;
+            write_private_bytes(&key_path, URL_SAFE_NO_PAD.encode(seed).as_bytes())?;
             key
         };
 
@@ -150,7 +144,7 @@ impl DeviceIdentity {
         nonce: &str,
         ts: i64,
     ) -> String {
-        let canonical = format_relay_challenge_payload(hub_origin, harness_id, channel, nonce, ts);
+        let canonical = format_relay_auth_transcript(hub_origin, harness_id, channel, nonce, ts);
         self.sign_b64url(canonical.as_bytes())
     }
 
@@ -211,24 +205,6 @@ impl DeviceIdentity {
     }
 }
 
-/// Formats the exact domain-separated relay challenge string per `spec-a2a-cloudflare.md` §4.2.3.
-pub fn format_relay_challenge_payload(
-    hub_origin: &str,
-    harness_id: &str,
-    channel: Channel,
-    nonce: &str,
-    ts: i64,
-) -> String {
-    format!(
-        "animus-relay-auth-v1\n{}\n{}\n{}\n{}\n{}",
-        hub_origin,
-        harness_id,
-        channel.as_str(),
-        nonce,
-        ts
-    )
-}
-
 /// Decodes a raw 32-byte Ed25519 public key from unpadded base64url.
 pub fn decode_verifying_key_b64url(pubkey_b64: &str) -> Result<VerifyingKey, DaemonError> {
     let bytes = URL_SAFE_NO_PAD
@@ -267,7 +243,7 @@ pub fn verify_relay_challenge_signature(
     ts: i64,
     sig_b64: &str,
 ) -> Result<bool, DaemonError> {
-    let payload = format_relay_challenge_payload(hub_origin, harness_id, channel, nonce, ts);
+    let payload = format_relay_auth_transcript(hub_origin, harness_id, channel, nonce, ts);
     verify_ed25519_b64url(verifying_key, payload.as_bytes(), sig_b64)
 }
 
@@ -294,201 +270,23 @@ pub fn verify_agent_card_signature(
     )
 }
 
-/// Domain separation prefix matching `web/app/src/worker/security/crypto.ts`.
-pub const HUB_APPROVAL_ATTESTATION_DOMAIN: &str = "animus-approval-attestation-v1\n";
-
-/// Signed inner payload of a [`HubApprovalAttestation`].
-///
-/// `issued_at` and `expires_at` preserve exact RFC 3339 strings (e.g. JS `Date.toISOString()`
-/// `.000Z` precision) so RFC 8785 JCS canonicalization is byte-for-byte identical across Rust & TS.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HubApprovalAttestationPayload {
-    pub approval_id: String,
-    pub task_id: String,
-    pub diff_sha256: String,
-    pub decision: String,
-    pub approver_sub: String,
-    pub nonce: String,
-    pub issued_at: String,
-    pub expires_at: String,
-}
-
-/// Cryptographically attested human approval envelope issued by the Hub (or local operator).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HubApprovalAttestation {
-    pub payload: HubApprovalAttestationPayload,
-    pub key_id: String,
-    pub alg: String,
-    pub signature: String,
-}
-
-impl HubApprovalAttestation {
-    /// Produces the domain-separated JCS canonical byte payload covered by `signature`:
-    /// `animus-approval-attestation-v1\n<JCS(payload)>`
-    pub fn canonical_signing_bytes(&self) -> Vec<u8> {
-        let obj = serde_json::json!({
-            "approvalId": self.payload.approval_id,
-            "taskId": self.payload.task_id,
-            "diffSha256": self.payload.diff_sha256,
-            "decision": self.payload.decision,
-            "approverSub": self.payload.approver_sub,
-            "nonce": self.payload.nonce,
-            "issuedAt": self.payload.issued_at,
-            "expiresAt": self.payload.expires_at,
-        });
-        format!(
-            "{HUB_APPROVAL_ATTESTATION_DOMAIN}{}",
-            canonicalize_json_jcs(&obj)
-        )
-        .into_bytes()
+/// Verifies `alg == "EdDSA"`, RFC 3339 timestamps/expiry, and the Hub Ed25519 signature over
+/// a [`HubApprovalAttestation`].
+pub fn verify_hub_approval_attestation(
+    att: &HubApprovalAttestation,
+    hub_key: &VerifyingKey,
+) -> Result<bool, DaemonError> {
+    if att.alg != "EdDSA" {
+        return Ok(false);
     }
-
-    /// Verifies `alg == "EdDSA"`, RFC 3339 expiry, and the Hub Ed25519 signature over `payload`.
-    pub fn verify(&self, hub_key: &VerifyingKey) -> Result<bool, DaemonError> {
-        if self.alg != "EdDSA" {
-            return Ok(false);
-        }
-        let _issued =
-            chrono::DateTime::parse_from_rfc3339(&self.payload.issued_at).map_err(|e| {
-                DaemonError::Crypto(format!("invalid attestation issuedAt RFC3339: {e}"))
-            })?;
-        let expires =
-            chrono::DateTime::parse_from_rfc3339(&self.payload.expires_at).map_err(|e| {
-                DaemonError::Crypto(format!("invalid attestation expiresAt RFC3339: {e}"))
-            })?;
-        if chrono::Utc::now() > expires.with_timezone(&chrono::Utc) {
-            return Ok(false);
-        }
-        verify_ed25519_b64url(hub_key, &self.canonical_signing_bytes(), &self.signature)
+    let _issued = chrono::DateTime::parse_from_rfc3339(&att.payload.issued_at)
+        .map_err(|e| DaemonError::Crypto(format!("invalid attestation issuedAt RFC3339: {e}")))?;
+    let expires = chrono::DateTime::parse_from_rfc3339(&att.payload.expires_at)
+        .map_err(|e| DaemonError::Crypto(format!("invalid attestation expiresAt RFC3339: {e}")))?;
+    if chrono::Utc::now() > expires.with_timezone(&chrono::Utc) {
+        return Ok(false);
     }
-}
-
-/// RFC 8785 JSON Canonicalization Scheme (JCS) deterministic serializer.
-///
-/// Sorts object keys recursively by UTF-16 code unit order (RFC 8785 §3.2.3) with no
-/// superfluous whitespace.
-pub fn canonicalize_json_jcs(value: &serde_json::Value) -> String {
-    let mut out = String::new();
-    write_jcs(value, &mut out);
-    out
-}
-
-fn write_jcs(value: &serde_json::Value, out: &mut String) {
-    match value {
-        serde_json::Value::Null => out.push_str("null"),
-        serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                out.push_str(&i.to_string());
-            } else if let Some(u) = n.as_u64() {
-                out.push_str(&u.to_string());
-            } else if let Some(f) = n.as_f64() {
-                if f == 0.0 {
-                    out.push('0');
-                } else {
-                    out.push_str(&serde_json::to_string(&f).unwrap_or_else(|_| n.to_string()));
-                }
-            } else {
-                out.push_str(&n.to_string());
-            }
-        }
-        serde_json::Value::String(s) => {
-            out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()));
-        }
-        serde_json::Value::Array(arr) => {
-            out.push('[');
-            for (i, item) in arr.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_jcs(item, out);
-            }
-            out.push(']');
-        }
-        serde_json::Value::Object(map) => {
-            out.push('{');
-            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
-            // RFC 8785 §3.2.3: sort property names by UTF-16 code unit sequence.
-            entries.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
-            for (i, (k, v)) in entries.into_iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&serde_json::to_string(k).unwrap_or_else(|_| "\"\"".to_string()));
-                out.push(':');
-                write_jcs(v, out);
-            }
-            out.push('}');
-        }
-    }
-}
-
-#[cfg(unix)]
-pub fn set_dir_mode_0700(path: &Path) -> Result<(), DaemonError> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-pub fn set_dir_mode_0700(_path: &Path) -> Result<(), DaemonError> {
-    Ok(())
-}
-
-#[cfg(unix)]
-pub fn set_file_mode_0600(path: &Path) -> Result<(), DaemonError> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-pub fn set_file_mode_0600(_path: &Path) -> Result<(), DaemonError> {
-    Ok(())
-}
-
-#[cfg(unix)]
-pub fn verify_file_mode_0600(path: &Path) -> Result<(), DaemonError> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = fs::metadata(path)?.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return Err(DaemonError::SecurityViolation(format!(
-            "refusing to load private key '{}' with insecure permissions {:04o}; expected 0600",
-            path.display(),
-            mode
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-pub fn verify_file_mode_0600(_path: &Path) -> Result<(), DaemonError> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn write_secret_file_0600(path: &Path, content: &[u8]) -> Result<(), DaemonError> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(content)?;
-    file.sync_all()?;
-    set_file_mode_0600(path)?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_secret_file_0600(path: &Path, content: &[u8]) -> Result<(), DaemonError> {
-    fs::write(path, content)?;
-    Ok(())
+    verify_ed25519_b64url(hub_key, &att.canonical_signing_bytes(), &att.signature)
 }
 
 #[cfg(test)]
@@ -498,19 +296,6 @@ mod tests {
     };
 
     use super::*;
-
-    #[test]
-    fn jcs_canonicalizer_sorts_keys_recursively_and_strips_whitespace() {
-        let val = serde_json::json!({
-            "z": 1,
-            "a": { "d": true, "b": [3, 2, 1], "c": null },
-            "m": "hello"
-        });
-        assert_eq!(
-            canonicalize_json_jcs(&val),
-            r#"{"a":{"b":[3,2,1],"c":null,"d":true},"m":"hello","z":1}"#
-        );
-    }
 
     #[test]
     fn agent_card_jws_signature_detects_tampering() {
@@ -525,7 +310,7 @@ mod tests {
                 tenant: Some("dev".to_string()),
             }],
             provider: None,
-            version: "0.1.0".to_string(),
+            version: animus_protocol::ANIMUS_VERSION.to_string(),
             documentation_url: None,
             icon_url: None,
             capabilities: AgentCapabilities::default(),
@@ -651,16 +436,16 @@ mod tests {
         };
 
         assert_eq!(att.canonical_signing_bytes(), js_transcript.as_bytes());
-        assert!(att.verify(&hub_id.verifying_key()).unwrap());
+        assert!(verify_hub_approval_attestation(&att, &hub_id.verifying_key()).unwrap());
 
         // Wrong algorithm must fail verification
         att.alg = "ES256".to_string();
-        assert!(!att.verify(&hub_id.verifying_key()).unwrap());
+        assert!(!verify_hub_approval_attestation(&att, &hub_id.verifying_key()).unwrap());
 
         // Expired timestamp must fail verification
         att.alg = "EdDSA".to_string();
         att.payload.expires_at = "2020-01-01T00:00:00.000Z".to_string();
         att.signature = hub_id.sign_b64url(&att.canonical_signing_bytes());
-        assert!(!att.verify(&hub_id.verifying_key()).unwrap());
+        assert!(!verify_hub_approval_attestation(&att, &hub_id.verifying_key()).unwrap());
     }
 }

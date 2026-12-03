@@ -1,47 +1,82 @@
-//! Shared protocol contracts for the Animus ecosystem.
+//! Shared protocol contracts and canonical stateless primitives for the Animus ecosystem.
 //!
 //! All Rust crates, Go desktop clients, and Web/Cloudflare Relay components
-//! align against the schemas defined in this crate:
+//! align against the schemas and deterministic golden vectors rooted in this crate:
 //! - [`channel`]: Deterministic `dev` / `stable` isolation paths, ports, bundle IDs, and services.
 //! - [`config`]: Out-of-repo profile, external memory provider, A2A relay, and Varlock proxy config.
 //! - [`genui`]: Tier 1 declarative `CardSchema`, Tier 2 `Tier2Widget`, and trajectory-safe `UiArtifactRef`.
 //! - [`a2a`]: Google A2A v1.0.1 (`A2A-Version: 1.0`, ProtoJSON) Agent Card, Task/Message/Part/Artifact,
-//!   StreamResponse, JSON-RPC 2.0, and outbound `RelayEnvelope`/`RelayFrame`.
+//!   StreamResponse, JSON-RPC 2.0, `HubApprovalAttestation`, and outbound `RelayEnvelope`/`RelayFrame`.
 //! - [`harness`]: Harness² `c1..c8` gene evolution, approval lanes, 5-field rework, 3-field learning edge,
 //!   FreeHand `ContextMeter`, and streaming `DaemonStreamEvent`.
+//! - [`hook`]: Antigravity synchronous lifecycle hook DTOs and stateless security gates.
+//! - [`daemon_api`]: Unified cross-client `/api/v1/*` daemon Control API DTOs.
+//! - [`security`]: `sha256_hex`, UTF-8-safe byte truncation, unified `SCRUB_ENV`, `--agent` guardrail,
+//!   and RFC 8785 JCS canonicalization.
+
+/// Canonical Animus workspace release version (SSOT from root `Cargo.toml`).
+pub const ANIMUS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod a2a;
 pub mod channel;
 pub mod config;
+pub mod daemon_api;
 pub mod error;
 pub mod genui;
 pub mod harness;
+pub mod hook;
+pub mod security;
 
+pub use a2a::extensions::MEDIA_TYPE_APPROVAL_DECISION;
 pub use a2a::{
     A2aErrorInfo, A2aStructuredError, AgentCapabilities, AgentCard, AgentCardSignature,
     AgentExtension, AgentInterface, AgentProvider, AgentSkill, ApiKeySecurityScheme,
-    ApprovalChallenge, Artifact, HarnessHealth, HttpAuthSecurityScheme, JsonRpcError, JsonRpcId,
-    JsonRpcRequest, JsonRpcResponse, Message, MessageRole, MutualTlsSecurityScheme,
-    OAuth2SecurityScheme, OpenIdConnectSecurityScheme, Part, PartContent, PushAuthenticationInfo,
-    RelayCaller, RelayEnvelope, RelayFrame, Role, SecurityRequirement, SecurityScheme,
-    SendMessageConfiguration, SendMessageRequest, SendMessageResponse, StreamResponse, StringList,
-    Task, TaskArtifactUpdateEvent, TaskPushNotificationConfig, TaskState, TaskStatus,
+    ApprovalChallenge, Artifact, HarnessHealth, HttpAuthSecurityScheme, HubApprovalAttestation,
+    HubApprovalAttestationPayload, JsonRpcError, JsonRpcId, JsonRpcRequest, JsonRpcResponse,
+    Message, MessageRole, MutualTlsSecurityScheme, OAuth2SecurityScheme,
+    OpenIdConnectSecurityScheme, Part, PartContent, PushAuthenticationInfo, RelayCaller,
+    RelayEnvelope, RelayFrame, Role, SecurityRequirement, SecurityScheme, SendMessageConfiguration,
+    SendMessageRequest, SendMessageResponse, StreamResponse, StringList, Task,
+    TaskArtifactUpdateEvent, TaskPushNotificationConfig, TaskState, TaskStatus,
     TaskStatusUpdateEvent, A2A_HEADER_EXTENSIONS, A2A_HEADER_VERSION, A2A_MEDIA_TYPE,
     A2A_SPEC_RELEASE, A2A_WIRE_VERSION, AGENT_CARD_WELL_KNOWN_PATH,
 };
-pub use channel::{Channel, ChannelSpec, ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR};
+pub use channel::{
+    canonicalize_existing_ancestor, ensure_path_outside_repo, expand_tilde, normalize_lexical_path,
+    Channel, ChannelSpec, ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR,
+};
 pub use config::{
     A2aRelayConfig, AcpConfig, ChannelConfig, DaemonConfig, EvolutionConfig, GenUiConfig,
     McpPlaneConfig, MemoryConfig, MemoryProviderConfig, MemoryProviderKind, ProfileConfig,
     SecurityConfig, VarlockProxyConfig, VarlockRoute,
 };
+pub use daemon_api::{
+    ApprovalDecideRequest, HealthResponse, OpsActionRequest, OpsActionResponse, OpsStatusResponse,
+    RolloverRequest, RolloverResponse, WidgetActionRequest, WidgetActionResponse,
+};
 pub use error::ProtocolError;
 pub use genui::{
     validate_tier2_html, ActionButton, ActionStyle, CardBlock, CardSchema, DagNodeView,
     DiffFileSummary, GenUiMode, KpiItem, KpiTone, RenderUiPayload, Severity, Tier2Widget,
-    UiArtifactKind, UiArtifactRef,
+    UiArtifactKind, UiArtifactRef, MAX_TIER2_HTML_BYTES, TIER2_FORBIDDEN_PATTERNS,
+    TIER2_IFRAME_SANDBOX, TIER2_SRCDOC_CSP,
 };
 pub use harness::{
     ApprovalLane, AttributionVerdict, ContextMeter, DaemonStreamEvent, DagNodeKind, DagNodeState,
-    EvolutionProposal, GeneComponent, LearningEdge, UnitReworkTicket, MAX_UNIT_REWORK_ROUNDS,
+    EvolutionProposal, GeneComponent, LearningEdge, RolloverReason, UnitReworkTicket,
+    DEFAULT_LOW_CACHE_CONSECUTIVE_TURNS, DEFAULT_LOW_CACHE_HIT_THRESHOLD,
+    DEFAULT_ROLLOVER_UTILIZATION_THRESHOLD, MAX_UNIT_REWORK_ROUNDS, SHORT_TASK_TURN_PROTECTION,
+};
+pub use hook::{
+    args_target_sensitive_secret_file, detect_leaked_secret_in_str, detect_leaked_secret_in_value,
+    evaluate_post_tool_use, evaluate_pre_tool_use, evaluate_stop, fail_safe_local_response,
+    generate_antigravity_hooks_json, is_render_ui_tool, HookDecision, HookEvent, HookInput,
+    HookOutput, HookPayload, HookToolCall, SENSITIVE_SECRET_FILE_PATTERNS,
+};
+pub use security::{
+    canonicalize_json_jcs, contains_forbidden_agent_flag_in_text, format_enroll_pop_transcript,
+    format_relay_auth_transcript, is_sensitive_env_key, scrub_env, sha256_hex, truncate_utf8_bytes,
+    validate_no_custom_agent_flag, ANIMUS_APPROVAL_ATTESTATION_DOMAIN, ANIMUS_ENROLL_DOMAIN,
+    ANIMUS_RELAY_AUTH_DOMAIN, DEFAULT_VARLOCK_PLACEHOLDER_PREFIX, ENV_SECRET_PREFIX,
+    SCRUB_ENV_ALLOWLIST, SCRUB_ENV_ALLOW_PREFIXES, SCRUB_ENV_FORBIDDEN_SUBSTRINGS,
 };

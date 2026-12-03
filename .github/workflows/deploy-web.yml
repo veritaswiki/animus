@@ -22,6 +22,8 @@ on:
     paths:
       - "web/docs/**"
       - "web/app/**"
+      - "web/shared/**"
+      - "contracts/golden/**"
       - "scripts/deploy-cf.mjs"
       - ".github/workflows/deploy-web.yml"
   push:
@@ -29,6 +31,8 @@ on:
     paths:
       - "web/docs/**"
       - "web/app/**"
+      - "web/shared/**"
+      - "contracts/golden/**"
       - "scripts/deploy-cf.mjs"
       - ".github/workflows/deploy-web.yml"
 
@@ -108,6 +112,8 @@ jobs:
 
       - name: Typecheck, build & test web/app
         working-directory: web/app
+        env:
+          CI: "true"
         run: npm run check
 
       - name: Wrangler offline dry-run (app)

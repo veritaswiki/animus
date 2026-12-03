@@ -3,6 +3,8 @@
 //! Used for Harness-to-Harness peer invocation (direct or via `app.animus.wiki/a2a/<harnessId>`)
 //! and end-to-end verification tests.
 
+use std::time::Duration;
+
 use animus_protocol::a2a::{
     methods, AgentCard, JsonRpcId, JsonRpcRequest, JsonRpcResponse, SendMessageRequest,
     SendMessageResponse, StreamResponse, Task, A2A_HEADER_EXTENSIONS, A2A_HEADER_VERSION,
@@ -11,9 +13,15 @@ use animus_protocol::a2a::{
 use ed25519_dalek::VerifyingKey;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 
-use crate::a2a_server::ListTasksResponse;
+use crate::a2a::ListTasksResponse;
 use crate::crypto::{verify_agent_card_signature, DeviceIdentity};
 use crate::error::DaemonError;
+
+/// Default TCP/TLS connect timeout for outbound A2A requests.
+pub const DEFAULT_A2A_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Default overall request timeout for outbound A2A requests (prevents unbounded hangs).
+pub const DEFAULT_A2A_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Typed Google A2A `v1.0.1` client supporting Discovery, JSON-RPC 2.0, HTTP+JSON, and SSE streaming.
 #[derive(Clone)]
@@ -30,13 +38,39 @@ impl Default for A2aClient {
 }
 
 impl A2aClient {
-    /// Creates an A2A v1.0.1 client with default rustls HTTP configuration.
+    /// Creates an A2A v1.0.1 client with explicit connect (`10s`) & request (`30s`) timeouts
+    /// and `.no_proxy()` parity across `animus-core` / `animus-cli`.
     pub fn new() -> Self {
-        Self {
-            http: reqwest::Client::new(),
+        Self::with_timeouts(DEFAULT_A2A_CONNECT_TIMEOUT, DEFAULT_A2A_REQUEST_TIMEOUT)
+            .unwrap_or_else(|_| Self {
+                http: reqwest::Client::new(),
+                identity: None,
+                extensions: Vec::new(),
+            })
+    }
+
+    /// Creates an A2A v1.0.1 client with an explicit overall request timeout.
+    pub fn with_timeout(request_timeout: Duration) -> Result<Self, DaemonError> {
+        let connect_timeout = request_timeout.min(DEFAULT_A2A_CONNECT_TIMEOUT);
+        Self::with_timeouts(connect_timeout, request_timeout)
+    }
+
+    /// Creates an A2A v1.0.1 client with explicit connect and request timeouts.
+    pub fn with_timeouts(
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, DaemonError> {
+        let http = reqwest::Client::builder()
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout)
+            .no_proxy()
+            .build()
+            .map_err(|e| DaemonError::Internal(format!("failed to build A2A HTTP client: {e}")))?;
+        Ok(Self {
+            http,
             identity: None,
             extensions: Vec::new(),
-        }
+        })
     }
 
     /// Configures a Harness [`DeviceIdentity`] so every outbound request carries a fresh

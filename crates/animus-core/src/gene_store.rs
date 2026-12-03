@@ -6,32 +6,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use animus_protocol::config::{DEFAULT_ALWAYS_ON_MAX_BYTES, MAX_CONTROL_PLANE_TOOLS};
+use animus_protocol::security::{contains_forbidden_agent_flag_in_text, sha256_hex};
 use animus_protocol::GeneComponent;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::error::CoreError;
-use crate::profile::{
-    set_permissions_mode, write_private_bytes, write_private_file, DIR_MODE_PRIVATE,
+use crate::fs_util::{
+    append_jsonl_private, read_jsonl_file, set_permissions_mode, write_private_bytes,
+    write_private_file, DIR_MODE_PRIVATE,
 };
-
-/// Computes the canonical lowercase hexadecimal SHA-256 digest of `bytes`.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
 
 /// Input gene asset to commit into a Harness² CAS tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,19 +367,7 @@ impl GeneStore {
 
     /// Returns the ordered audit history of commits and rollbacks.
     pub fn history(&self) -> Result<Vec<GeneHistoryEntry>, CoreError> {
-        let path = self.history_path();
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let raw = fs::read_to_string(path)?;
-        let mut entries = Vec::new();
-        for line in raw.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            entries.push(serde_json::from_str(line)?);
-        }
-        Ok(entries)
+        read_jsonl_file(&self.history_path())
     }
 
     /// Atomically rolls back `HEAD` to either an explicit `target_hash` or the current `HEAD`'s
@@ -471,19 +446,12 @@ impl GeneStore {
     ) -> Result<CompiledPromptView, CoreError> {
         let manifest = self.get_manifest(tree_hash)?;
 
-        let mut always_on_entries: Vec<&GeneManifestEntry> = manifest
+        let mut items: Vec<(GeneComponent, String, String)> = Vec::new();
+        for entry in manifest
             .entries
             .values()
             .filter(|e| e.component.is_always_on())
-            .collect();
-        always_on_entries.sort_by(|a, b| {
-            component_order(a.component)
-                .cmp(&component_order(b.component))
-                .then_with(|| a.path.cmp(&b.path))
-        });
-
-        let mut sections = Vec::with_capacity(always_on_entries.len());
-        for entry in always_on_entries {
+        {
             let bytes = self.get_blob(&entry.blob_sha256)?;
             let text = String::from_utf8(bytes).map_err(|e| {
                 CoreError::ValidationFailed(vec![format!(
@@ -491,15 +459,10 @@ impl GeneStore {
                     entry.path
                 )])
             })?;
-            sections.push(format!(
-                "<!-- {}:{} -->\n{}",
-                component_label(entry.component),
-                entry.path,
-                text.trim_end()
-            ));
+            items.push((entry.component, entry.path.clone(), text));
         }
 
-        let always_on_text = sections.join("\n\n");
+        let always_on_text = format_always_on_sections(items);
         let always_on_bytes = always_on_text.len();
         if always_on_bytes > max_bytes {
             return Err(CoreError::BudgetExceeded {
@@ -561,15 +524,7 @@ impl GeneStore {
     }
 
     fn append_history(&self, entry: &GeneHistoryEntry) -> Result<(), CoreError> {
-        let path = self.history_path();
-        let line = serde_json::to_string(entry)?;
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
-        writeln!(file, "{line}")?;
-        file.sync_all()?;
-        Ok(())
+        append_jsonl_private(&self.history_path(), entry)
     }
 }
 
@@ -653,7 +608,7 @@ pub fn validate_gene_assets(
         if let Ok(text) = std::str::from_utf8(&asset.content) {
             // Guard against ACP `--agent` custom flag trap in deterministic scripts/hooks.
             if asset.component.is_deterministic_asset()
-                && (text.contains("--agent ") || text.contains("--agent="))
+                && contains_forbidden_agent_flag_in_text(text).is_some()
             {
                 errors.push(format!(
                     "asset '{}' references forbidden '--agent' CLI flag",
@@ -724,31 +679,37 @@ fn validate_sha256_hex(hash: &str) -> Result<(), CoreError> {
 }
 
 fn render_always_on_from_assets(assets: &[GeneAsset]) -> Result<String, CoreError> {
-    let mut always_on: Vec<&GeneAsset> = assets
-        .iter()
-        .filter(|a| a.component.is_always_on())
-        .collect();
-    always_on.sort_by(|a, b| {
-        component_order(a.component)
-            .cmp(&component_order(b.component))
-            .then_with(|| a.path.cmp(&b.path))
-    });
-    let mut sections = Vec::with_capacity(always_on.len());
-    for asset in always_on {
+    let mut items = Vec::new();
+    for asset in assets.iter().filter(|a| a.component.is_always_on()) {
         let text = std::str::from_utf8(&asset.content).map_err(|e| {
             CoreError::ValidationFailed(vec![format!(
                 "always-on asset '{}' must be valid UTF-8: {e}",
                 asset.path
             )])
         })?;
-        sections.push(format!(
-            "<!-- {}:{} -->\n{}",
-            component_label(asset.component),
-            asset.path,
-            text.trim_end()
-        ));
+        items.push((asset.component, asset.path.clone(), text.to_string()));
     }
-    Ok(sections.join("\n\n"))
+    Ok(format_always_on_sections(items))
+}
+
+fn format_always_on_sections(mut items: Vec<(GeneComponent, String, String)>) -> String {
+    items.sort_by(|a, b| {
+        component_order(a.0)
+            .cmp(&component_order(b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    let sections: Vec<String> = items
+        .into_iter()
+        .map(|(comp, path, text)| {
+            format!(
+                "<!-- {}:{} -->\n{}",
+                component_label(comp),
+                path,
+                text.trim_end()
+            )
+        })
+        .collect();
+    sections.join("\n\n")
 }
 
 fn compute_tree_hash(

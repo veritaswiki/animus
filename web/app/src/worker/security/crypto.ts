@@ -4,7 +4,7 @@
  * - Dual-path `workerd` Ed25519 verification (`Ed25519` + `NODE-ED25519`)
  * - RFC 7515 AgentCard detached JWS verification (`alg: "EdDSA"`)
  * - Harness-to-Harness Ed25519 short-lived Bearer JWT verification (`b256`, `jti`, `aud`, `exp`)
- * - Hub PKCS#8 Guarded Approval Attestation signing & verification (`Ed25519` / `ECDSA P-256`)
+ * - Hub PKCS#8 Guarded Approval Attestation signing & verification (`EdDSA` / Ed25519 ONLY, fail-closed)
  */
 
 import type {
@@ -13,6 +13,9 @@ import type {
   ApprovalAttestationPayload,
   Channel,
 } from "../../shared/a2a.ts";
+import { isUnsafeDevNoAuthEnabled } from "./env.ts";
+
+export const APPROVAL_ATTESTATION_DOMAIN = "animus-approval-attestation-v1\n";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -147,6 +150,39 @@ export function buildEnrollPopTranscript(
   keyId: string,
 ): string {
   return `animus-enroll-v1\n${token}\n${harnessId}\n${channel}\n${keyId}`;
+}
+
+/**
+ * Domain-separated RFC 8785 JCS transcript signed by the Relay Hub for Guarded Approval Attestations.
+ * Byte-for-byte aligned with `crates/animus-protocol/src/security.rs` and `contracts/golden/approval-attestation-vector.json`.
+ */
+export function buildApprovalAttestationTranscript(payload: ApprovalAttestationPayload): string {
+  return `${APPROVAL_ATTESTATION_DOMAIN}${canonicalizeJson(payload)}`;
+}
+
+/**
+ * Verifies a Guarded Approval Attestation against a raw 32-byte Ed25519 public key.
+ * Enforces `alg === "EdDSA"` (strictly matching Rust `animus-daemon` verification).
+ */
+export async function verifyApprovalAttestationWithPublicKey(
+  attestation: ApprovalAttestation,
+  pubKeyRaw: Uint8Array,
+  expectedKeyId?: string,
+): Promise<boolean> {
+  if (attestation.alg !== "EdDSA") {
+    return false;
+  }
+  if (expectedKeyId && attestation.keyId !== expectedKeyId) {
+    return false;
+  }
+  let sigBytes: Uint8Array;
+  try {
+    sigBytes = base64UrlDecode(attestation.signature);
+  } catch {
+    return false;
+  }
+  const transcript = utf8ToBytes(buildApprovalAttestationTranscript(attestation.payload));
+  return verifyEd25519(pubKeyRaw, sigBytes, transcript);
 }
 
 /**
@@ -342,7 +378,7 @@ export async function verifyHarnessPeerJwt(
 export interface HubPublicKeyInfo {
   hubKeyId: string;
   hubPubKeyB64: string;
-  alg: "EdDSA" | "ES256";
+  alg: "EdDSA";
   jwk: JsonWebKey & { kid?: string };
 }
 
@@ -358,8 +394,8 @@ export class HubSigner {
   }
 
   /**
-   * Loads the Hub signing key from base64 PKCS#8 DER (Ed25519 or ECDSA P-256).
-   * Never accepts raw private keys (compatible with Cloudflare `workerd` PKCS#8 requirement).
+   * Loads the Hub signing key from base64 PKCS#8 DER (Ed25519 ONLY — `alg: "EdDSA"`).
+   * Rejects ECDSA/P-256 or raw private keys to maintain strict byte-level parity with Rust `animus-daemon`.
    */
   static async fromPkcs8Base64(pkcs8Base64: string, keyId?: string): Promise<HubSigner> {
     const clean = pkcs8Base64
@@ -368,103 +404,59 @@ export class HubSigner {
       .replace(/\s+/g, "");
     const pkcs8Bytes = base64Decode(clean);
 
-    // Attempt Ed25519 PKCS#8 first (preferred per spec 4.2)
+    let priv: CryptoKey;
     try {
-      const priv = await crypto.subtle.importKey(
+      priv = await crypto.subtle.importKey(
         "pkcs8",
         toArrayBuffer(pkcs8Bytes),
         { name: "Ed25519" },
         true,
         ["sign"],
       );
-      const jwk = (await crypto.subtle.exportKey("jwk", priv)) as JsonWebKey;
-      const pubJwk: JsonWebKey = {
-        kty: jwk.kty,
-        crv: jwk.crv,
-        x: jwk.x,
-        ext: true,
-      };
-      const pub = await crypto.subtle.importKey("jwk", pubJwk, { name: "Ed25519" }, true, ["verify"]);
-      const rawPub = new Uint8Array((await crypto.subtle.exportKey("raw", pub)) as ArrayBuffer);
-      const computedKid = keyId || `hub-ed25519-${(await sha256Hex(rawPub)).slice(0, 12)}`;
-      return new HubSigner(priv, pub, {
-        hubKeyId: computedKid,
-        hubPubKeyB64: base64UrlEncode(rawPub),
-        alg: "EdDSA",
-        jwk: { ...pubJwk, kid: computedKid, alg: "EdDSA", use: "sig" },
-      });
-    } catch {
-      // Fallback to ECDSA P-256 PKCS#8
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `ANIMUS_HUB_SIGNING_KEY_PKCS8 must be a valid Ed25519 PKCS#8 private key (only EdDSA is supported to match animus-daemon): ${detail}`,
+      );
     }
 
-    const priv = await crypto.subtle.importKey(
-      "pkcs8",
-      toArrayBuffer(pkcs8Bytes),
-      { name: "ECDSA", namedCurve: "P-256" },
-      true,
-      ["sign"],
-    );
     const jwk = (await crypto.subtle.exportKey("jwk", priv)) as JsonWebKey;
     const pubJwk: JsonWebKey = {
       kty: jwk.kty,
       crv: jwk.crv,
       x: jwk.x,
-      y: jwk.y,
       ext: true,
     };
-    const pub = await crypto.subtle.importKey(
-      "jwk",
-      pubJwk,
-      { name: "ECDSA", namedCurve: "P-256" },
-      true,
-      ["verify"],
-    );
+    const pub = await crypto.subtle.importKey("jwk", pubJwk, { name: "Ed25519" }, true, ["verify"]);
     const rawPub = new Uint8Array((await crypto.subtle.exportKey("raw", pub)) as ArrayBuffer);
-    const computedKid = keyId || `hub-es256-${(await sha256Hex(rawPub)).slice(0, 12)}`;
+    const computedKid = keyId || `hub-ed25519-${(await sha256Hex(rawPub)).slice(0, 12)}`;
     return new HubSigner(priv, pub, {
       hubKeyId: computedKid,
       hubPubKeyB64: base64UrlEncode(rawPub),
-      alg: "ES256",
-      jwk: { ...pubJwk, kid: computedKid, alg: "ES256", use: "sig" },
+      alg: "EdDSA",
+      jwk: { ...pubJwk, kid: computedKid, alg: "EdDSA", use: "sig" },
     });
   }
 
   /**
-   * Generates an ephemeral keypair for local non-production development & automated tests.
+   * Generates an ephemeral Ed25519 keypair exclusively for explicit local dev mode (`ANIMUS_DEV_UNSAFE_NO_AUTH=true`)
+   * and automated tests.
    */
   static async generateEphemeral(keyId = "hub-dev-ephemeral"): Promise<HubSigner> {
-    try {
-      const kp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
-        "sign",
-        "verify",
-      ])) as CryptoKeyPair;
-      const rawPub = new Uint8Array(
-        (await crypto.subtle.exportKey("raw", kp.publicKey)) as ArrayBuffer,
-      );
-      const pubJwk = (await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey;
-      return new HubSigner(kp.privateKey, kp.publicKey, {
-        hubKeyId: keyId,
-        hubPubKeyB64: base64UrlEncode(rawPub),
-        alg: "EdDSA",
-        jwk: { ...pubJwk, kid: keyId, alg: "EdDSA", use: "sig" },
-      });
-    } catch {
-      const kp = (await crypto.subtle.generateKey(
-        { name: "ECDSA", namedCurve: "P-256" },
-        true,
-        ["sign", "verify"],
-      )) as CryptoKeyPair;
-      const rawPub = new Uint8Array(
-        (await crypto.subtle.exportKey("raw", kp.publicKey)) as ArrayBuffer,
-      );
-      const pubJwk = (await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey;
-      return new HubSigner(kp.privateKey, kp.publicKey, {
-        hubKeyId: keyId,
-        hubPubKeyB64: base64UrlEncode(rawPub),
-        alg: "ES256",
-        jwk: { ...pubJwk, kid: keyId, alg: "ES256", use: "sig" },
-      });
-    }
+    const kp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const rawPub = new Uint8Array(
+      (await crypto.subtle.exportKey("raw", kp.publicKey)) as ArrayBuffer,
+    );
+    const pubJwk = (await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey;
+    return new HubSigner(kp.privateKey, kp.publicKey, {
+      hubKeyId: keyId,
+      hubPubKeyB64: base64UrlEncode(rawPub),
+      alg: "EdDSA",
+      jwk: { ...pubJwk, kid: keyId, alg: "EdDSA", use: "sig" },
+    });
   }
 
   getPublicKeyInfo(): HubPublicKeyInfo {
@@ -472,39 +464,38 @@ export class HubSigner {
   }
 
   /**
-   * Signs a Guarded Approval Attestation canonically bound to `diffSha256` & `nonce`.
+   * Signs a Guarded Approval Attestation canonically bound to `diffSha256` & `nonce` using Ed25519 (`EdDSA`).
    */
   async signApprovalAttestation(
     payload: ApprovalAttestationPayload,
   ): Promise<ApprovalAttestation> {
-    const transcript = utf8ToBytes(`animus-approval-attestation-v1\n${canonicalizeJson(payload)}`);
-    const signAlgo =
-      this.info.alg === "EdDSA"
-        ? { name: "Ed25519" }
-        : { name: "ECDSA", hash: { name: "SHA-256" } };
-    const sigBuf = await crypto.subtle.sign(signAlgo, this.privateKey, toArrayBuffer(transcript));
+    const transcript = utf8ToBytes(buildApprovalAttestationTranscript(payload));
+    const sigBuf = await crypto.subtle.sign(
+      { name: "Ed25519" },
+      this.privateKey,
+      toArrayBuffer(transcript),
+    );
     return {
       payload,
       keyId: this.info.hubKeyId,
-      alg: this.info.alg,
+      alg: "EdDSA",
       signature: base64UrlEncode(new Uint8Array(sigBuf)),
     };
   }
 
   async verifyApprovalAttestation(attestation: ApprovalAttestation): Promise<boolean> {
-    if (attestation.keyId !== this.info.hubKeyId || attestation.alg !== this.info.alg) {
+    if (attestation.keyId !== this.info.hubKeyId || attestation.alg !== "EdDSA") {
       return false;
     }
-    const transcript = utf8ToBytes(
-      `animus-approval-attestation-v1\n${canonicalizeJson(attestation.payload)}`,
-    );
-    const sigBytes = base64UrlDecode(attestation.signature);
-    const verifyAlgo =
-      this.info.alg === "EdDSA"
-        ? { name: "Ed25519" }
-        : { name: "ECDSA", hash: { name: "SHA-256" } };
+    const transcript = utf8ToBytes(buildApprovalAttestationTranscript(attestation.payload));
+    let sigBytes: Uint8Array;
+    try {
+      sigBytes = base64UrlDecode(attestation.signature);
+    } catch {
+      return false;
+    }
     return crypto.subtle.verify(
-      verifyAlgo,
+      { name: "Ed25519" },
       this.publicKey,
       toArrayBuffer(sigBytes),
       toArrayBuffer(transcript),
@@ -512,32 +503,42 @@ export class HubSigner {
   }
 }
 
-let cachedProdSignerKey: string | null = null;
+let cachedProdSignerFingerprint: string | null = null;
 let cachedProdSigner: HubSigner | null = null;
 let cachedDevSigner: HubSigner | null = null;
 
+export function clearHubSignerCache(): void {
+  cachedProdSignerFingerprint = null;
+  cachedProdSigner = null;
+  cachedDevSigner = null;
+}
+
+/**
+ * Resolves the active Ed25519 Hub signing key (strictly Fail-Closed):
+ * - When `ANIMUS_HUB_SIGNING_KEY_PKCS8` is configured, loads & caches by SHA-256 digest fingerprint.
+ * - When unconfigured, returns `null` (refuses signing) UNLESS `isUnsafeDevNoAuthEnabled(env)` is true
+ *   (i.e. non-production `ENVIRONMENT` AND explicit `ANIMUS_DEV_UNSAFE_NO_AUTH === "true"`).
+ */
 export async function resolveHubSigner(env: {
   ENVIRONMENT?: string;
   ANIMUS_HUB_SIGNING_KEY_PKCS8?: string;
   ANIMUS_HUB_SIGNING_KEY_ID?: string;
   ANIMUS_DEV_UNSAFE_NO_AUTH?: string;
 }): Promise<HubSigner | null> {
-  if (env.ANIMUS_HUB_SIGNING_KEY_PKCS8 && env.ANIMUS_HUB_SIGNING_KEY_PKCS8.trim().length > 0) {
-    const cacheKey = `${env.ANIMUS_HUB_SIGNING_KEY_ID ?? ""}:${env.ANIMUS_HUB_SIGNING_KEY_PKCS8}`;
-    if (cachedProdSigner && cachedProdSignerKey === cacheKey) {
+  const rawPkcs8 = env.ANIMUS_HUB_SIGNING_KEY_PKCS8?.trim();
+  if (rawPkcs8 && rawPkcs8.length > 0) {
+    const keyFingerprint = await sha256Hex(`${env.ANIMUS_HUB_SIGNING_KEY_ID ?? ""}:${rawPkcs8}`);
+    if (cachedProdSigner && cachedProdSignerFingerprint === keyFingerprint) {
       return cachedProdSigner;
     }
-    const signer = await HubSigner.fromPkcs8Base64(
-      env.ANIMUS_HUB_SIGNING_KEY_PKCS8,
-      env.ANIMUS_HUB_SIGNING_KEY_ID,
-    );
+    const signer = await HubSigner.fromPkcs8Base64(rawPkcs8, env.ANIMUS_HUB_SIGNING_KEY_ID);
     cachedProdSigner = signer;
-    cachedProdSignerKey = cacheKey;
+    cachedProdSignerFingerprint = keyFingerprint;
     return signer;
   }
 
-  // Only allow ephemeral signing key outside production!
-  if (env.ENVIRONMENT !== "production") {
+  // Fail-closed by default: ephemeral keys are ONLY allowed when explicit unsafe dev mode is active.
+  if (isUnsafeDevNoAuthEnabled(env)) {
     if (!cachedDevSigner) {
       cachedDevSigner = await HubSigner.generateEphemeral();
     }
@@ -545,4 +546,19 @@ export async function resolveHubSigner(env: {
   }
 
   return null;
+}
+
+export async function requireHubSigner(env: {
+  ENVIRONMENT?: string;
+  ANIMUS_HUB_SIGNING_KEY_PKCS8?: string;
+  ANIMUS_HUB_SIGNING_KEY_ID?: string;
+  ANIMUS_DEV_UNSAFE_NO_AUTH?: string;
+}): Promise<HubSigner> {
+  const signer = await resolveHubSigner(env);
+  if (!signer) {
+    throw new Error(
+      "Fail-closed: ANIMUS_HUB_SIGNING_KEY_PKCS8 (Ed25519 PKCS#8) is not configured",
+    );
+  }
+  return signer;
 }

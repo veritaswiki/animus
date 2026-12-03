@@ -1,0 +1,327 @@
+//! `animus doctor` subcommand auditing dual-channel isolation, permissions, binaries, and daemon health.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use animus_core::profile::{
+    ensure_outside_repo, load_profile_or_default, verify_profile_permissions,
+};
+use animus_protocol::{Channel, ChannelSpec, ProfileConfig};
+use anyhow::{bail, Result};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum CheckStatus {
+    Pass,
+    Warn,
+    Fail,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DoctorCheck {
+    name: String,
+    status: CheckStatus,
+    detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DoctorReport {
+    channel: Channel,
+    profile_dir: PathBuf,
+    passed: usize,
+    warned: usize,
+    failed: usize,
+    checks: Vec<DoctorCheck>,
+}
+
+pub async fn run(spec: &ChannelSpec, strict: bool, json: bool) -> Result<()> {
+    let mut checks = Vec::new();
+
+    // 1. Dual-channel & out-of-repo isolation.
+    match ensure_outside_repo(&spec.profile_dir, None) {
+        Ok(()) => checks.push(DoctorCheck {
+            name: "channel_isolation".to_string(),
+            status: CheckStatus::Pass,
+            detail: format!(
+                "channel={} profile_dir={} port={} (isolated outside repo)",
+                spec.channel,
+                spec.profile_dir.display(),
+                spec.http_port
+            ),
+        }),
+        Err(e) => checks.push(DoctorCheck {
+            name: "channel_isolation".to_string(),
+            status: CheckStatus::Fail,
+            detail: e.to_string(),
+        }),
+    }
+
+    // 2. Profile config load & validation + strict `--agent` guardrail check.
+    let loaded_config: Option<ProfileConfig> = if spec.config_file.exists() {
+        let raw_text = std::fs::read_to_string(&spec.config_file).unwrap_or_default();
+        let has_agent_flag_literal =
+            animus_protocol::security::contains_forbidden_agent_flag_in_text(&raw_text).is_some();
+        match load_profile_or_default(spec) {
+            Ok(loaded) => {
+                checks.push(DoctorCheck {
+                    name: "profile_config".to_string(),
+                    status: CheckStatus::Pass,
+                    detail: format!("valid config.toml at {}", spec.config_file.display()),
+                });
+                if !loaded.config.acp.forbid_custom_agent_flag || has_agent_flag_literal {
+                    checks.push(DoctorCheck {
+                        name: "forbid_custom_agent_flag".to_string(),
+                        status: CheckStatus::Fail,
+                        detail: "config violates forbidden `--agent` quota-trap guardrail"
+                            .to_string(),
+                    });
+                } else {
+                    checks.push(DoctorCheck {
+                        name: "forbid_custom_agent_flag".to_string(),
+                        status: CheckStatus::Pass,
+                        detail: "forbid_custom_agent_flag=true and no `--agent` flag configured"
+                            .to_string(),
+                    });
+                }
+                Some(loaded.config)
+            }
+            Err(e) => {
+                checks.push(DoctorCheck {
+                    name: "profile_config".to_string(),
+                    status: CheckStatus::Fail,
+                    detail: e.to_string(),
+                });
+                checks.push(DoctorCheck {
+                    name: "forbid_custom_agent_flag".to_string(),
+                    status: if has_agent_flag_literal {
+                        CheckStatus::Fail
+                    } else {
+                        CheckStatus::Warn
+                    },
+                    detail: if has_agent_flag_literal {
+                        "raw config.toml contains forbidden `--agent` flag".to_string()
+                    } else {
+                        "could not verify config.toml due to parse/validation failure".to_string()
+                    },
+                });
+                None
+            }
+        }
+    } else {
+        checks.push(DoctorCheck {
+            name: "profile_config".to_string(),
+            status: CheckStatus::Warn,
+            detail: format!(
+                "profile not initialized at {}; run `animus init-profile --channel {}`",
+                spec.config_file.display(),
+                spec.channel
+            ),
+        });
+        checks.push(DoctorCheck {
+            name: "forbid_custom_agent_flag".to_string(),
+            status: CheckStatus::Pass,
+            detail: "default config enforces forbid_custom_agent_flag=true".to_string(),
+        });
+        None
+    };
+
+    // 3. Profile POSIX 0700/0600 permissions audit.
+    if spec.profile_dir.exists() {
+        let audit = verify_profile_permissions(spec);
+        let bad: Vec<String> = audit
+            .iter()
+            .filter(|a| a.exists && !a.ok)
+            .map(|a| {
+                format!(
+                    "{} (got {:04o}, expected {:04o})",
+                    a.path.display(),
+                    a.actual_mode.unwrap_or(0),
+                    a.expected_mode
+                )
+            })
+            .collect();
+        if bad.is_empty() {
+            checks.push(DoctorCheck {
+                name: "profile_permissions".to_string(),
+                status: CheckStatus::Pass,
+                detail: "all existing profile dirs/files satisfy 0700/0600 policy".to_string(),
+            });
+        } else {
+            checks.push(DoctorCheck {
+                name: "profile_permissions".to_string(),
+                status: CheckStatus::Fail,
+                detail: format!("permission mismatch: {}", bad.join(", ")),
+            });
+        }
+    } else {
+        checks.push(DoctorCheck {
+            name: "profile_permissions".to_string(),
+            status: CheckStatus::Warn,
+            detail: "profile directory does not exist yet".to_string(),
+        });
+    }
+
+    // 4. `agy` ACP binary check.
+    let agy_bin = loaded_config
+        .as_ref()
+        .map(|c| c.acp.binary.as_str())
+        .unwrap_or("agy");
+    checks.push(probe_binary("agy_binary", agy_bin, &["--version"], None));
+
+    // 5. `mygo` desktop build binary check (checks PATH and $HOME/go/bin/mygo).
+    let home_mygo = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("go/bin/mygo"));
+    checks.push(probe_binary(
+        "mygo_binary",
+        "mygo",
+        &["version"],
+        home_mygo.as_deref(),
+    ));
+
+    // 6. Daemon health check (HTTP /api/v1/health + UDS presence).
+    let bind_addr = loaded_config
+        .as_ref()
+        .map(|c| c.daemon.bind_addr.as_str())
+        .unwrap_or(&spec.http_bind_addr);
+    checks.push(probe_daemon_health(spec, bind_addr).await);
+
+    let passed = checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Pass)
+        .count();
+    let warned = checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Warn)
+        .count();
+    let failed = checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Fail)
+        .count();
+
+    let report = DoctorReport {
+        channel: spec.channel,
+        profile_dir: spec.profile_dir.clone(),
+        passed,
+        warned,
+        failed,
+        checks,
+    };
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Animus Doctor ({}) — {} pass, {} warn, {} fail",
+            report.channel, report.passed, report.warned, report.failed
+        );
+        for c in &report.checks {
+            let tag = match c.status {
+                CheckStatus::Pass => "PASS",
+                CheckStatus::Warn => "WARN",
+                CheckStatus::Fail => "FAIL",
+            };
+            println!("  [{tag:4}] {:26} {}", c.name, c.detail);
+        }
+    }
+
+    if report.failed > 0 || (strict && report.warned > 0) {
+        bail!(
+            "doctor reported {} failure(s) and {} warning(s)",
+            report.failed,
+            report.warned
+        );
+    }
+    Ok(())
+}
+
+fn probe_binary(
+    check_name: &str,
+    bin: &str,
+    args: &[&str],
+    fallback_path: Option<&Path>,
+) -> DoctorCheck {
+    let resolved = find_executable(bin, fallback_path);
+    match resolved {
+        Some(path) => match Command::new(&path).args(args).output() {
+            Ok(out) => {
+                let raw = if !out.stdout.is_empty() {
+                    String::from_utf8_lossy(&out.stdout).to_string()
+                } else {
+                    String::from_utf8_lossy(&out.stderr).to_string()
+                };
+                let first_line = raw.lines().next().unwrap_or("installed").trim();
+                DoctorCheck {
+                    name: check_name.to_string(),
+                    status: CheckStatus::Pass,
+                    detail: format!("{} ({})", path.display(), first_line),
+                }
+            }
+            Err(e) => DoctorCheck {
+                name: check_name.to_string(),
+                status: CheckStatus::Warn,
+                detail: format!("found {} but failed to execute: {e}", path.display()),
+            },
+        },
+        None => DoctorCheck {
+            name: check_name.to_string(),
+            status: CheckStatus::Warn,
+            detail: format!("'{bin}' not found on PATH"),
+        },
+    }
+}
+
+fn find_executable(bin: &str, fallback_path: Option<&Path>) -> Option<PathBuf> {
+    let direct = Path::new(bin);
+    if direct.is_absolute() && direct.is_file() {
+        return Some(direct.to_path_buf());
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(fb) = fallback_path {
+        if fb.is_file() {
+            return Some(fb.to_path_buf());
+        }
+    }
+    None
+}
+
+async fn probe_daemon_health(spec: &ChannelSpec, bind_addr: &str) -> DoctorCheck {
+    let uds_exists = spec.uds_socket_path.exists();
+    let health_url = format!("http://{bind_addr}/api/v1/health");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(500))
+        .no_proxy()
+        .build();
+
+    let http_ok = match client {
+        Ok(c) => matches!(c.get(&health_url).send().await, Ok(resp) if resp.status().is_success()),
+        Err(_) => false,
+    };
+
+    if http_ok {
+        DoctorCheck {
+            name: "daemon_health".to_string(),
+            status: CheckStatus::Pass,
+            detail: format!(
+                "healthy at {health_url} (uds_present={uds_exists}, socket={})",
+                spec.uds_socket_path.display()
+            ),
+        }
+    } else {
+        DoctorCheck {
+            name: "daemon_health".to_string(),
+            status: CheckStatus::Warn,
+            detail: format!(
+                "daemon offline at {health_url} (uds_present={uds_exists}, socket={})",
+                spec.uds_socket_path.display()
+            ),
+        }
+    }
+}

@@ -23,6 +23,12 @@ pub enum ProtocolError {
     #[error("unsafe Generative UI payload: {0}")]
     UnsafeGenUiPayload(String),
 
+    /// Hard guardrail rejected a forbidden custom `--agent` CLI flag.
+    #[error(
+        "forbidden custom --agent flag detected ('{0}'): custom --agent invocations are prohibited"
+    )]
+    ForbiddenAgentFlag(String),
+
     /// JSON serialization or deserialization failure.
     #[error("JSON serialization error: {0}")]
     Json(#[from] serde_json::Error),

@@ -81,11 +81,13 @@ impl AcpClient {
                         .await;
                     }
                     Ok(None) => {
+                        tracing::debug!("ACP transport reached EOF; failing pending RPC requests");
                         Self::fail_all_pending(&reader_pending, AcpError::Closed).await;
                         break;
                     }
                     Err(err) => {
                         let msg = err.to_string();
+                        tracing::warn!(error = %msg, "ACP transport read error; failing pending RPC requests");
                         Self::fail_all_pending(&reader_pending, AcpError::Transport(msg)).await;
                         break;
                     }
@@ -184,7 +186,9 @@ impl AcpClient {
                         }
                     }
                 });
-                let _ = transport.send(&reply).await;
+                if let Err(err) = transport.send(&reply).await {
+                    tracing::warn!(error = %err, "failed to send ACP session/request_permission reply");
+                }
             }
         }
     }
@@ -382,12 +386,17 @@ impl AcpWarmPool {
             tokio::spawn(async move {
                 let current_len = ready.lock().await.len();
                 if current_len < config.warm_pool_size {
-                    if let Ok(fresh) = Self::spawn_initialized_with(&config, &factory).await {
-                        let mut guard = ready.lock().await;
-                        if guard.len() < config.warm_pool_size {
-                            guard.push_back(fresh);
-                        } else {
-                            let _ = fresh.close().await;
+                    match Self::spawn_initialized_with(&config, &factory).await {
+                        Ok(fresh) => {
+                            let mut guard = ready.lock().await;
+                            if guard.len() < config.warm_pool_size {
+                                guard.push_back(fresh);
+                            } else {
+                                let _ = fresh.close().await;
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(error = %err, "background ACP warm-pool refill failed");
                         }
                     }
                 }

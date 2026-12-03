@@ -1,0 +1,65 @@
+{
+  "alg": "EdDSA",
+  "attestation": {
+    "alg": "EdDSA",
+    "keyId": "hub-test-vector-only-01",
+    "payload": {
+      "approvalId": "apr-golden-001",
+      "approverSub": "operator@animus.wiki",
+      "decision": "approve",
+      "diffSha256": "0de7c50922417434fb30b6114f1563955608fca789fa5f742f3d3abaaad4eb17",
+      "expiresAt": "2026-06-01T12:10:00.000Z",
+      "issuedAt": "2026-06-01T12:00:00.000Z",
+      "nonce": "nonce-golden-001",
+      "taskId": "task-golden-001"
+    },
+    "signature": "HChmS-MOxJ9Bk52SMArYbN8gx0hhHUAa7eHbq_CqjceC2-1eg6QPW3K_cY05FdB-sEXhorHMcGY6likbaBiJDg"
+  },
+  "canonicalJcsPayload": "{\"approvalId\":\"apr-golden-001\",\"approverSub\":\"operator@animus.wiki\",\"decision\":\"approve\",\"diffSha256\":\"0de7c50922417434fb30b6114f1563955608fca789fa5f742f3d3abaaad4eb17\",\"expiresAt\":\"2026-06-01T12:10:00.000Z\",\"issuedAt\":\"2026-06-01T12:00:00.000Z\",\"nonce\":\"nonce-golden-001\",\"taskId\":\"task-golden-001\"}",
+  "diffContent": "--- a/hooks/stop.toml\n+++ b/hooks/stop.toml\n@@ -1 +1 @@\n-enforce = false\n+enforce = true\n",
+  "diffSha256": "0de7c50922417434fb30b6114f1563955608fca789fa5f742f3d3abaaad4eb17",
+  "domain": "animus-approval-attestation-v1\n",
+  "jcsEdgeCases": [
+    {
+      "expectedJcs": "{\"a\":{\"b\":[3,2,1],\"c\":null,\"d\":true},\"m\":\"hello\",\"z\":1}",
+      "id": "nested-key-sort",
+      "input": {
+        "a": {
+          "b": [
+            3,
+            2,
+            1
+          ],
+          "c": null,
+          "d": true
+        },
+        "m": "hello",
+        "z": 1
+      }
+    },
+    {
+      "expectedJcs": "{\"n\":0}",
+      "id": "negative-zero",
+      "input": {
+        "n": -0.0
+      }
+    },
+    {
+      "expectedJcs": "{\"😀\":2,\"\":1}",
+      "id": "unicode-utf16-order",
+      "input": {
+        "": 1,
+        "😀": 2
+      }
+    }
+  ],
+  "keyId": "hub-test-vector-only-01",
+  "publicKeyB64Url": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+  "schemaVersion": "1.0",
+  "signatureB64Url": "HChmS-MOxJ9Bk52SMArYbN8gx0hhHUAa7eHbq_CqjceC2-1eg6QPW3K_cY05FdB-sEXhorHMcGY6likbaBiJDg",
+  "signingInputSha256Hex": "296d3e780599ef15e138b1388913c024edc1eacd5e5a93ba0f24bfcb084516f1",
+  "signingInputUtf8": "animus-approval-attestation-v1\n{\"approvalId\":\"apr-golden-001\",\"approverSub\":\"operator@animus.wiki\",\"decision\":\"approve\",\"diffSha256\":\"0de7c50922417434fb30b6114f1563955608fca789fa5f742f3d3abaaad4eb17\",\"expiresAt\":\"2026-06-01T12:10:00.000Z\",\"issuedAt\":\"2026-06-01T12:00:00.000Z\",\"nonce\":\"nonce-golden-001\",\"taskId\":\"task-golden-001\"}",
+  "sourceOfTruth": "crates/animus-protocol/src/security.rs",
+  "testSeedB64Url": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+  "warning": "TEST_VECTOR_ONLY — deterministic Ed25519 test vector for cross-language verification; NEVER use in production"
+}

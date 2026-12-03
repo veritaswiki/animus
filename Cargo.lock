@@ -26,7 +26,6 @@ version = "0.1.1"
 dependencies = [
  "animus-protocol",
  "async-trait",
- "chrono",
  "serde",
  "serde_json",
  "tempfile",
@@ -49,7 +48,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "toml",
 ]
 
 [[package]]
@@ -63,12 +61,10 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "thiserror",
  "tokio",
  "toml",
- "tracing",
  "url",
 ]
 
@@ -78,7 +74,6 @@ version = "0.1.1"
 dependencies = [
  "animus-acp",
  "animus-core",
- "animus-hook",
  "animus-protocol",
  "anyhow",
  "axum",
@@ -122,9 +117,12 @@ dependencies = [
 name = "animus-protocol"
 version = "0.1.1"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "ed25519-dalek",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "toml",
 ]

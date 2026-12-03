@@ -1,0 +1,73 @@
+{
+  "channels": {
+    "dev": {
+      "app_data_dir": "antigravity-acp-dev",
+      "backups_dir": "/tmp/animus-golden-home/.animus-dev/backups",
+      "cas_dir": "/tmp/animus-golden-home/.animus-dev/cas",
+      "channel": "dev",
+      "config_file": "/tmp/animus-golden-home/.animus-dev/config.toml",
+      "daemon_binary_name": "animus-daemon-dev",
+      "gemini_dir": "/tmp/animus-golden-home/.animus-dev/gemini",
+      "http_bind_addr": "127.0.0.1:17421",
+      "http_port": 17421,
+      "launchd_plist": "wiki.veritas.animus.dev.daemon.plist",
+      "macos_app_name": "Animus Dev.app",
+      "macos_bundle_id": "wiki.veritas.animus.dev",
+      "mcp_uds_socket_path": "/tmp/animus-golden-home/.animus-dev/run/animus-mcp.sock",
+      "plugins_dir": "/tmp/animus-golden-home/.animus-dev/plugins",
+      "profile_dir": "/tmp/animus-golden-home/.animus-dev",
+      "run_dir": "/tmp/animus-golden-home/.animus-dev/run",
+      "systemd_service": "animus-daemon-dev.service",
+      "traces_dir": "/tmp/animus-golden-home/.animus-dev/traces",
+      "uds_socket_path": "/tmp/animus-golden-home/.animus-dev/run/animus-daemon.sock"
+    },
+    "stable": {
+      "app_data_dir": "antigravity-acp-stable",
+      "backups_dir": "/tmp/animus-golden-home/.animus/backups",
+      "cas_dir": "/tmp/animus-golden-home/.animus/cas",
+      "channel": "stable",
+      "config_file": "/tmp/animus-golden-home/.animus/config.toml",
+      "daemon_binary_name": "animus-daemon",
+      "gemini_dir": "/tmp/animus-golden-home/.animus/gemini",
+      "http_bind_addr": "127.0.0.1:17420",
+      "http_port": 17420,
+      "launchd_plist": "wiki.veritas.animus.daemon.plist",
+      "macos_app_name": "Animus.app",
+      "macos_bundle_id": "wiki.veritas.animus",
+      "mcp_uds_socket_path": "/tmp/animus-golden-home/.animus/run/animus-mcp.sock",
+      "plugins_dir": "/tmp/animus-golden-home/.animus/plugins",
+      "profile_dir": "/tmp/animus-golden-home/.animus",
+      "run_dir": "/tmp/animus-golden-home/.animus/run",
+      "systemd_service": "animus-daemon.service",
+      "traces_dir": "/tmp/animus-golden-home/.animus/traces",
+      "uds_socket_path": "/tmp/animus-golden-home/.animus/run/animus-daemon.sock"
+    }
+  },
+  "crossChannelRejectCases": [
+    {
+      "candidateProfileDir": "/tmp/animus-golden-home/.animus",
+      "channel": "dev"
+    },
+    {
+      "candidateProfileDir": "/tmp/animus-golden-home/.animus-dev/sub",
+      "channel": "stable"
+    },
+    {
+      "candidateProfileDir": "/tmp/animus-golden-home/.animus-dev/../.animus",
+      "channel": "dev"
+    }
+  ],
+  "envVars": {
+    "channel": "ANIMUS_CHANNEL",
+    "profileDir": "ANIMUS_PROFILE_DIR"
+  },
+  "invalidChannelInputs": [
+    "",
+    "canary",
+    "prod",
+    "staging"
+  ],
+  "sampleHomeDir": "/tmp/animus-golden-home",
+  "schemaVersion": "1.0",
+  "sourceOfTruth": "crates/animus-protocol/src/channel.rs"
+}

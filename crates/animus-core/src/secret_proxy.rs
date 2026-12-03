@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::time::Duration;
 
+use animus_protocol::security::scrub_env;
+pub use animus_protocol::security::ENV_SECRET_PREFIX;
 use animus_protocol::VarlockProxyConfig;
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
@@ -17,57 +19,8 @@ use tokio::process::Command as TokioCommand;
 use url::Url;
 
 use crate::error::CoreError;
-use crate::profile::{ensure_outside_repo, read_permissions_mode, FILE_MODE_PRIVATE};
-
-/// Environment variable prefix for out-of-repo secret resolution (`ANIMUS_SECRET_<UPPER_NAME>`).
-pub const ENV_SECRET_PREFIX: &str = "ANIMUS_SECRET_";
-
-/// Strict allowlist of non-sensitive baseline environment variables preserved by `SCRUB_ENV`.
-const SCRUB_ENV_BASE_ALLOWLIST: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "TERM",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
-    "TZ",
-    "SHELL",
-    "ANIMUS_CHANNEL",
-    "ANIMUS_PROFILE_DIR",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
-];
-
-/// Substrings that ALWAYS force an environment variable to be stripped from child processes.
-const FORBIDDEN_ENV_SUBSTRINGS: &[&str] = &[
-    "SECRET",
-    "TOKEN",
-    "API_KEY",
-    "APIKEY",
-    "PASSWORD",
-    "PASSWD",
-    "PRIVATE_KEY",
-    "CREDENTIAL",
-    "COOKIE",
-    "AUTH",
-    "AWS_ACCESS",
-    "AWS_SESSION",
-    "OPENAI_",
-    "ANTHROPIC_",
-    "GEMINI_",
-    "CLOUDFLARE_",
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-];
+use crate::fs_util::verify_private_file_mode;
+use crate::profile::ensure_outside_repo;
 
 /// Wrapper around resolved secret material whose [`Debug`] and [`Display`] always redact.
 #[derive(Clone, PartialEq, Eq)]
@@ -130,15 +83,7 @@ impl SecretStore {
 
         let mut entries = BTreeMap::new();
         if path.exists() {
-            if let Some(mode) = read_permissions_mode(path)? {
-                if mode & 0o077 != 0 {
-                    return Err(CoreError::PermissionViolation {
-                        path: path.display().to_string(),
-                        actual: mode,
-                        expected: FILE_MODE_PRIVATE,
-                    });
-                }
-            }
+            verify_private_file_mode(path)?;
             let raw = fs::read_to_string(path)?;
             if !raw.trim().is_empty() {
                 let table: BTreeMap<String, toml::Value> = toml::from_str(&raw)?;
@@ -214,29 +159,12 @@ impl SecretStore {
 
 /// Builds a minimal sanitized environment map (`SCRUB_ENV`) for ACP/tool child processes.
 ///
-/// Keeps only strictly allowlisted baseline variables (plus any safe `extra_allowlist` keys) and
-/// unconditionally strips all secret/token/key/auth variables.
+/// Delegates to canonical [`animus_protocol::security::scrub_env`].
 pub fn build_scrubbed_env<I>(source_env: I, extra_allowlist: &[&str]) -> BTreeMap<String, String>
 where
     I: IntoIterator<Item = (String, String)>,
 {
-    let mut allowed: BTreeSet<&str> = SCRUB_ENV_BASE_ALLOWLIST.iter().copied().collect();
-    for &extra in extra_allowlist {
-        if !is_sensitive_env_key(extra) {
-            allowed.insert(extra);
-        }
-    }
-
-    let mut clean = BTreeMap::new();
-    for (k, v) in source_env {
-        if is_sensitive_env_key(&k) {
-            continue;
-        }
-        if allowed.contains(k.as_str()) {
-            clean.insert(k, v);
-        }
-    }
-    clean
+    scrub_env(source_env, extra_allowlist, &BTreeMap::new())
 }
 
 /// Applies `SCRUB_ENV` to a standard blocking [`std::process::Command`].
@@ -251,16 +179,6 @@ pub fn apply_scrubbed_tokio_env(cmd: &mut TokioCommand, extra_allowlist: &[&str]
     let clean = build_scrubbed_env(std::env::vars(), extra_allowlist);
     cmd.env_clear();
     cmd.envs(clean);
-}
-
-fn is_sensitive_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    if upper.starts_with(ENV_SECRET_PREFIX) {
-        return true;
-    }
-    FORBIDDEN_ENV_SUBSTRINGS
-        .iter()
-        .any(|needle| upper.contains(needle))
 }
 
 /// Outbound HTTP request carrying optional `@secret:<name>` placeholders before boundary signing.

@@ -1,0 +1,490 @@
+{
+  "agentCard": {
+    "capabilities": {
+      "extendedAgentCard": true,
+      "extensions": [
+        {
+          "description": "Tier 1/2 Always-On Generative UI",
+          "required": false,
+          "uri": "https://animus.wiki/extensions/genui/v1"
+        },
+        {
+          "description": "Guarded HITL Approval Attestations",
+          "required": false,
+          "uri": "https://animus.wiki/extensions/guarded-approval/v1"
+        },
+        {
+          "description": "Channel-Isolated Ops Lifecycle Control",
+          "required": false,
+          "uri": "https://animus.wiki/extensions/ops-control/v1"
+        }
+      ],
+      "pushNotifications": false,
+      "streaming": true
+    },
+    "defaultInputModes": [
+      "text/plain",
+      "application/json"
+    ],
+    "defaultOutputModes": [
+      "text/plain",
+      "application/vnd.animus.card+json",
+      "application/vnd.animus.approval-decision+json"
+    ],
+    "description": "Self-evolving ACP + Generative UI harness",
+    "documentationUrl": "https://animus.wiki/docs/a2a",
+    "iconUrl": "https://animus.wiki/favicon.svg",
+    "name": "Animus Harness (dev)",
+    "provider": {
+      "organization": "Animus Open Source",
+      "url": "https://animus.wiki"
+    },
+    "securityRequirements": [
+      {
+        "schemes": {
+          "animusBearer": {
+            "list": [
+              "a2a:invoke"
+            ]
+          }
+        }
+      }
+    ],
+    "securitySchemes": {
+      "animusBearer": {
+        "httpAuthSecurityScheme": {
+          "bearerFormat": "JWT",
+          "description": "Ed25519 JWT or Cloudflare Access",
+          "scheme": "Bearer"
+        }
+      }
+    },
+    "skills": [
+      {
+        "description": "Executes tasks via isolated ACP",
+        "examples": [
+          "Audit dependency DAG"
+        ],
+        "id": "coding-session",
+        "inputModes": [
+          "text/plain"
+        ],
+        "name": "ACP Coding Session",
+        "outputModes": [
+          "application/vnd.animus.card+json"
+        ],
+        "tags": [
+          "acp",
+          "genui"
+        ]
+      }
+    ],
+    "supportedInterfaces": [
+      {
+        "protocolBinding": "JSONRPC",
+        "protocolVersion": "1.0",
+        "tenant": "dev-golden",
+        "url": "https://app.animus.wiki/a2a/dev-golden"
+      },
+      {
+        "protocolBinding": "HTTP+JSON",
+        "protocolVersion": "1.0",
+        "tenant": "dev-golden",
+        "url": "https://app.animus.wiki/a2a/dev-golden"
+      }
+    ],
+    "version": "0.1.1"
+  },
+  "approvalChallenge": {
+    "action": "evolution.apply",
+    "approvalId": "apr-golden-001",
+    "channel": "dev",
+    "diffPreview": "-enforce = false\n+enforce = true",
+    "diffSha256": "9652347a31c145aafc73efa095e9bfbc3fbb055f4c1aebaa61b0881631cae2f2",
+    "expiresAt": "2026-06-01T12:10:00Z",
+    "lane": "guarded",
+    "nonce": "nonce-golden-001",
+    "summary": "Enforce Stop hook GenUI gate",
+    "taskId": "task-golden-001"
+  },
+  "constants": {
+    "agentCardWellKnownPath": "/.well-known/agent-card.json",
+    "errorCodes": {
+      "approvalRequired": -32011,
+      "contentTypeNotSupported": -32005,
+      "extendedAgentCardNotConfigured": -32007,
+      "extensionSupportRequired": -32008,
+      "harnessOffline": -32010,
+      "internalError": -32603,
+      "invalidAgentResponse": -32006,
+      "invalidParams": -32602,
+      "invalidRequest": -32600,
+      "jsonParseError": -32700,
+      "methodNotFound": -32601,
+      "pushNotificationNotSupported": -32003,
+      "taskNotCancelable": -32002,
+      "taskNotFound": -32001,
+      "unsupportedOperation": -32004,
+      "versionNotSupported": -32009
+    },
+    "extensions": {
+      "bindingRelayWsV1": "https://animus.wiki/bindings/relay-ws/v1",
+      "genuiV1": "https://animus.wiki/extensions/genui/v1",
+      "guardedApprovalV1": "https://animus.wiki/extensions/guarded-approval/v1",
+      "opsControlV1": "https://animus.wiki/extensions/ops-control/v1"
+    },
+    "headerExtensions": "A2A-Extensions",
+    "headerVersion": "A2A-Version",
+    "jsonRpcVersion": "2.0",
+    "mediaType": "application/a2a+json",
+    "mediaTypes": {
+      "approvalChallenge": "application/vnd.animus.approval-challenge+json",
+      "approvalDecision": "application/vnd.animus.approval-decision+json",
+      "card": "application/vnd.animus.card+json",
+      "htmlWidgetRef": "application/vnd.animus.html-widget-ref+json",
+      "uiTemplate": "application/vnd.animus.ui-template+json"
+    },
+    "methods": {
+      "cancelTask": "CancelTask",
+      "createTaskPushNotificationConfig": "CreateTaskPushNotificationConfig",
+      "deleteTaskPushNotificationConfig": "DeleteTaskPushNotificationConfig",
+      "getExtendedAgentCard": "GetExtendedAgentCard",
+      "getTask": "GetTask",
+      "getTaskPushNotificationConfig": "GetTaskPushNotificationConfig",
+      "listTaskPushNotificationConfigs": "ListTaskPushNotificationConfigs",
+      "listTasks": "ListTasks",
+      "sendMessage": "SendMessage",
+      "sendStreamingMessage": "SendStreamingMessage",
+      "subscribeToTask": "SubscribeToTask"
+    },
+    "specRelease": "1.0.1",
+    "wireVersion": "1.0"
+  },
+  "parts": [
+    {
+      "mediaType": "text/plain",
+      "text": "Approve guarded patch?"
+    },
+    {
+      "filename": "patch.bin",
+      "mediaType": "application/octet-stream",
+      "raw": "YW5pbXVz"
+    },
+    {
+      "filename": "widget.html",
+      "mediaType": "text/html",
+      "url": "https://app.animus.wiki/api/v1/artifacts/ui-golden-001"
+    },
+    {
+      "data": {
+        "approvalId": "apr-golden-001",
+        "decision": "approve"
+      },
+      "mediaType": "application/vnd.animus.approval-decision+json"
+    }
+  ],
+  "roles": [
+    "ROLE_UNSPECIFIED",
+    "ROLE_USER",
+    "ROLE_AGENT"
+  ],
+  "schemaVersion": "1.0",
+  "sendMessageRequest": {
+    "configuration": {
+      "acceptedOutputModes": [
+        "text/plain",
+        "application/vnd.animus.card+json"
+      ],
+      "historyLength": 10,
+      "returnImmediately": false
+    },
+    "message": {
+      "contextId": "ctx-golden-001",
+      "extensions": [
+        "https://animus.wiki/extensions/genui/v1"
+      ],
+      "messageId": "msg-user-001",
+      "parts": [
+        {
+          "mediaType": "text/plain",
+          "text": "Run architecture audit"
+        }
+      ],
+      "role": "ROLE_USER"
+    },
+    "tenant": "dev-golden"
+  },
+  "sendMessageResponses": {
+    "message": {
+      "message": {
+        "contextId": "ctx-golden-001",
+        "extensions": [
+          "https://animus.wiki/extensions/guarded-approval/v1"
+        ],
+        "messageId": "msg-agent-001",
+        "parts": [
+          {
+            "mediaType": "text/plain",
+            "text": "Approve guarded patch?"
+          },
+          {
+            "filename": "patch.bin",
+            "mediaType": "application/octet-stream",
+            "raw": "YW5pbXVz"
+          },
+          {
+            "filename": "widget.html",
+            "mediaType": "text/html",
+            "url": "https://app.animus.wiki/api/v1/artifacts/ui-golden-001"
+          },
+          {
+            "data": {
+              "approvalId": "apr-golden-001",
+              "decision": "approve"
+            },
+            "mediaType": "application/vnd.animus.approval-decision+json"
+          }
+        ],
+        "role": "ROLE_AGENT",
+        "taskId": "task-golden-001"
+      }
+    },
+    "task": {
+      "task": {
+        "artifacts": [
+          {
+            "artifactId": "art-golden-001",
+            "description": "Declarative Tier 1 card",
+            "extensions": [
+              "https://animus.wiki/extensions/genui/v1"
+            ],
+            "name": "summary-card",
+            "parts": [
+              {
+                "data": {
+                  "blocks": [],
+                  "schema_version": "1.0"
+                },
+                "mediaType": "application/vnd.animus.card+json"
+              }
+            ]
+          }
+        ],
+        "contextId": "ctx-golden-001",
+        "history": [
+          {
+            "contextId": "ctx-golden-001",
+            "extensions": [
+              "https://animus.wiki/extensions/genui/v1"
+            ],
+            "messageId": "msg-user-001",
+            "parts": [
+              {
+                "mediaType": "text/plain",
+                "text": "Run architecture audit"
+              }
+            ],
+            "role": "ROLE_USER"
+          }
+        ],
+        "id": "task-golden-001",
+        "status": {
+          "message": {
+            "contextId": "ctx-golden-001",
+            "extensions": [
+              "https://animus.wiki/extensions/guarded-approval/v1"
+            ],
+            "messageId": "msg-agent-001",
+            "parts": [
+              {
+                "mediaType": "text/plain",
+                "text": "Approve guarded patch?"
+              },
+              {
+                "filename": "patch.bin",
+                "mediaType": "application/octet-stream",
+                "raw": "YW5pbXVz"
+              },
+              {
+                "filename": "widget.html",
+                "mediaType": "text/html",
+                "url": "https://app.animus.wiki/api/v1/artifacts/ui-golden-001"
+              },
+              {
+                "data": {
+                  "approvalId": "apr-golden-001",
+                  "decision": "approve"
+                },
+                "mediaType": "application/vnd.animus.approval-decision+json"
+              }
+            ],
+            "role": "ROLE_AGENT",
+            "taskId": "task-golden-001"
+          },
+          "state": "TASK_STATE_INPUT_REQUIRED",
+          "timestamp": "2026-06-01T12:00:00Z"
+        }
+      }
+    }
+  },
+  "sourceOfTruth": "crates/animus-protocol/src/a2a.rs",
+  "streamResponses": [
+    {
+      "task": {
+        "artifacts": [
+          {
+            "artifactId": "art-golden-001",
+            "description": "Declarative Tier 1 card",
+            "extensions": [
+              "https://animus.wiki/extensions/genui/v1"
+            ],
+            "name": "summary-card",
+            "parts": [
+              {
+                "data": {
+                  "blocks": [],
+                  "schema_version": "1.0"
+                },
+                "mediaType": "application/vnd.animus.card+json"
+              }
+            ]
+          }
+        ],
+        "contextId": "ctx-golden-001",
+        "history": [
+          {
+            "contextId": "ctx-golden-001",
+            "extensions": [
+              "https://animus.wiki/extensions/genui/v1"
+            ],
+            "messageId": "msg-user-001",
+            "parts": [
+              {
+                "mediaType": "text/plain",
+                "text": "Run architecture audit"
+              }
+            ],
+            "role": "ROLE_USER"
+          }
+        ],
+        "id": "task-golden-001",
+        "status": {
+          "message": {
+            "contextId": "ctx-golden-001",
+            "extensions": [
+              "https://animus.wiki/extensions/guarded-approval/v1"
+            ],
+            "messageId": "msg-agent-001",
+            "parts": [
+              {
+                "mediaType": "text/plain",
+                "text": "Approve guarded patch?"
+              },
+              {
+                "filename": "patch.bin",
+                "mediaType": "application/octet-stream",
+                "raw": "YW5pbXVz"
+              },
+              {
+                "filename": "widget.html",
+                "mediaType": "text/html",
+                "url": "https://app.animus.wiki/api/v1/artifacts/ui-golden-001"
+              },
+              {
+                "data": {
+                  "approvalId": "apr-golden-001",
+                  "decision": "approve"
+                },
+                "mediaType": "application/vnd.animus.approval-decision+json"
+              }
+            ],
+            "role": "ROLE_AGENT",
+            "taskId": "task-golden-001"
+          },
+          "state": "TASK_STATE_INPUT_REQUIRED",
+          "timestamp": "2026-06-01T12:00:00Z"
+        }
+      }
+    },
+    {
+      "message": {
+        "contextId": "ctx-golden-001",
+        "extensions": [
+          "https://animus.wiki/extensions/guarded-approval/v1"
+        ],
+        "messageId": "msg-agent-001",
+        "parts": [
+          {
+            "mediaType": "text/plain",
+            "text": "Approve guarded patch?"
+          },
+          {
+            "filename": "patch.bin",
+            "mediaType": "application/octet-stream",
+            "raw": "YW5pbXVz"
+          },
+          {
+            "filename": "widget.html",
+            "mediaType": "text/html",
+            "url": "https://app.animus.wiki/api/v1/artifacts/ui-golden-001"
+          },
+          {
+            "data": {
+              "approvalId": "apr-golden-001",
+              "decision": "approve"
+            },
+            "mediaType": "application/vnd.animus.approval-decision+json"
+          }
+        ],
+        "role": "ROLE_AGENT",
+        "taskId": "task-golden-001"
+      }
+    },
+    {
+      "statusUpdate": {
+        "contextId": "ctx-golden-001",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "timestamp": "2026-06-01T12:00:00Z"
+        },
+        "taskId": "task-golden-001"
+      }
+    },
+    {
+      "artifactUpdate": {
+        "append": false,
+        "artifact": {
+          "artifactId": "art-golden-001",
+          "description": "Declarative Tier 1 card",
+          "extensions": [
+            "https://animus.wiki/extensions/genui/v1"
+          ],
+          "name": "summary-card",
+          "parts": [
+            {
+              "data": {
+                "blocks": [],
+                "schema_version": "1.0"
+              },
+              "mediaType": "application/vnd.animus.card+json"
+            }
+          ]
+        },
+        "contextId": "ctx-golden-001",
+        "lastChunk": true,
+        "taskId": "task-golden-001"
+      }
+    }
+  ],
+  "taskStates": [
+    "TASK_STATE_UNSPECIFIED",
+    "TASK_STATE_SUBMITTED",
+    "TASK_STATE_WORKING",
+    "TASK_STATE_COMPLETED",
+    "TASK_STATE_FAILED",
+    "TASK_STATE_CANCELED",
+    "TASK_STATE_INPUT_REQUIRED",
+    "TASK_STATE_REJECTED",
+    "TASK_STATE_AUTH_REQUIRED"
+  ]
+}

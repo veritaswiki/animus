@@ -8,82 +8,12 @@
 
 use std::sync::Arc;
 
-use animus_protocol::Channel;
+pub use animus_protocol::daemon_api::{OpsActionRequest, OpsActionResponse, OpsStatusResponse};
+use animus_protocol::{Channel, GeneComponent, ANIMUS_VERSION};
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
 
 use crate::error::DaemonError;
 use crate::state::{DaemonState, OpsAuditEntry};
-
-/// Operational status snapshot returned by `GET /api/v1/ops/status` and A2A `ops.status`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsStatusResponse {
-    pub channel: Channel,
-    pub daemon_version: String,
-    pub harness_id: String,
-    pub bind_addr: String,
-    pub uds_socket_path: String,
-    pub systemd_service: String,
-    pub launchd_plist: String,
-    pub daemon_binary_name: String,
-    pub acp_pool_ready: usize,
-    pub active_sessions: usize,
-    pub active_tasks: usize,
-    pub pending_approvals: usize,
-    pub relay_connected: bool,
-    pub relay_epoch: u64,
-    pub rollback_backups: Vec<String>,
-    pub uptime_secs: i64,
-}
-
-/// Request body for `POST /api/v1/ops/action` and A2A `ops-control/v1` skill invocations.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsActionRequest {
-    /// `"ops.status"` | `"ops.restart"` | `"ops.deploy"` | `"ops.rollback"`
-    pub op: String,
-    /// Optional explicit target channel; MUST match the running daemon's channel.
-    #[serde(default, alias = "channel")]
-    pub target_channel: Option<Channel>,
-    /// Release tag for `ops.deploy` (on `stable`, MUST be strict SemVer `vX.Y.Z`).
-    #[serde(default)]
-    pub release_tag: Option<String>,
-    /// Git branch (allowed on `dev` only; strictly forbidden on `stable`).
-    #[serde(default)]
-    pub branch: Option<String>,
-    /// Release artifact SHA-256 checksum (`SHA256SUMS` entry, required on `stable`).
-    #[serde(default)]
-    pub sha256_sums: Option<String>,
-    /// Cryptographic release signature / provenance attestation (required on `stable`).
-    #[serde(default)]
-    pub release_signature: Option<String>,
-    /// Whether the target build originates from a signed GitHub Release.
-    #[serde(default)]
-    pub signed_release: bool,
-    /// Whether the source tree was dirty (always rejected on `stable`).
-    #[serde(default)]
-    pub dirty_worktree: bool,
-    /// Optional approved Guarded approval ID authorizing high-risk ops.
-    #[serde(default)]
-    pub approval_id: Option<String>,
-    /// Optional rollback target backup identifier.
-    #[serde(default)]
-    pub rollback_target: Option<String>,
-}
-
-/// Response body returned by `POST /api/v1/ops/action`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsActionResponse {
-    pub accepted: bool,
-    pub op: String,
-    pub channel: Channel,
-    pub service_unit: String,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<OpsStatusResponse>,
-}
 
 /// Builds the current [`OpsStatusResponse`] for `state`.
 pub async fn build_ops_status(state: &Arc<DaemonState>) -> OpsStatusResponse {
@@ -105,9 +35,9 @@ pub async fn build_ops_status(state: &Arc<DaemonState>) -> OpsStatusResponse {
 
     OpsStatusResponse {
         channel: state.spec.channel,
-        daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+        daemon_version: ANIMUS_VERSION.to_string(),
         harness_id: state.harness_id.clone(),
-        bind_addr: state.spec.http_bind_addr.clone(),
+        bind_addr: state.bind_addr.clone(),
         uds_socket_path: state.spec.uds_socket_path.display().to_string(),
         systemd_service: state.spec.systemd_service.clone(),
         launchd_plist: state.spec.launchd_plist.clone(),
@@ -216,22 +146,54 @@ pub async fn execute_ops_action(
             }
         }
         "ops.rollback" => {
-            let target = req
-                .rollback_target
-                .as_deref()
-                .unwrap_or("previous-release");
+            let target = parse_rollback_target(req.rollback_target.as_deref())?;
+
+            let report = match state.core.rollback_atomic(
+                target.gene_hash,
+                target.config_backup,
+                target.config_only,
+                target.genes_only,
+            ) {
+                Ok(report) => report,
+                Err(err) => {
+                    record_audit(
+                        state,
+                        "ops.rollback",
+                        false,
+                        format!("atomic rollback rejected: {err}"),
+                    )
+                    .await;
+                    return Err(err.into());
+                }
+            };
+
+            let mut details = Vec::new();
+            if let Some(ref gene_rb) = report.gene_rollback {
+                record_gene_rollback_telemetry(state, &gene_rb.previous_hash, &gene_rb.restored_hash);
+                details.push(format!(
+                    "genes {} -> {} ({} verified blobs)",
+                    &gene_rb.previous_hash[..12],
+                    &gene_rb.restored_hash[..12],
+                    gene_rb.verified_blobs
+                ));
+            }
+            if let Some(ref cfg_path) = report.config_restored_from {
+                details.push(format!("config restored from {}", cfg_path.display()));
+            }
             let msg = format!(
-                "Accepted channel-scoped atomic rollback to '{target}' under '{}'",
-                state.spec.backups_dir.display()
+                "Completed channel-scoped atomic rollback on '{}': {}",
+                current,
+                details.join("; ")
             );
             record_audit(state, "ops.rollback", true, msg.clone()).await;
+            let status = build_ops_status(state).await;
             Ok(OpsActionResponse {
                 accepted: true,
                 op: "ops.rollback".to_string(),
                 channel: current,
                 service_unit: state.spec.systemd_service.clone(),
                 message: msg,
-                status: None,
+                status: Some(status),
             })
         }
         other => Err(DaemonError::BadRequest(format!(
@@ -295,14 +257,100 @@ pub fn is_strict_semver_release_tag(tag: &str) -> bool {
         .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
+struct RollbackTargetSpec<'a> {
+    gene_hash: Option<&'a str>,
+    config_backup: Option<&'a str>,
+    config_only: bool,
+    genes_only: bool,
+}
+
+fn parse_rollback_target(raw: Option<&str>) -> Result<RollbackTargetSpec<'_>, DaemonError> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty());
+    match trimmed {
+        None | Some("previous-release" | "latest" | "all") => Ok(RollbackTargetSpec {
+            gene_hash: None,
+            config_backup: None,
+            config_only: false,
+            genes_only: false,
+        }),
+        Some("config" | "config-only") => Ok(RollbackTargetSpec {
+            gene_hash: None,
+            config_backup: None,
+            config_only: true,
+            genes_only: false,
+        }),
+        Some("genes" | "genes-only") => Ok(RollbackTargetSpec {
+            gene_hash: None,
+            config_backup: None,
+            config_only: false,
+            genes_only: true,
+        }),
+        Some(t) if t.starts_with("config-") && t.ends_with(".toml") => Ok(RollbackTargetSpec {
+            gene_hash: None,
+            config_backup: Some(t),
+            config_only: true,
+            genes_only: false,
+        }),
+        Some(t) if t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Ok(RollbackTargetSpec {
+                gene_hash: Some(t),
+                config_backup: None,
+                config_only: false,
+                genes_only: true,
+            })
+        }
+        Some(other) => Err(DaemonError::BadRequest(format!(
+            "unsupported rollbackTarget '{other}'; expected 'previous-release', 'latest', 'config', 'genes', a 64-hex CAS hash, or a 'config-*.toml' backup name"
+        ))),
+    }
+}
+
+fn record_gene_rollback_telemetry(
+    state: &Arc<DaemonState>,
+    previous_hash: &str,
+    restored_hash: &str,
+) {
+    let note = Some(format!(
+        "ops.rollback {} -> {}",
+        &previous_hash[..12],
+        &restored_hash[..12]
+    ));
+    let matched = state
+        .evolution
+        .list_proposals(None)
+        .ok()
+        .and_then(|proposals| {
+            proposals
+                .into_iter()
+                .find(|p| p.proposal.candidate_cas_hash.as_deref() == Some(previous_hash))
+        });
+
+    let (proposal_id, component) = match matched {
+        Some(rec) => (rec.proposal.proposal_id, rec.proposal.component),
+        None => (
+            format!("rollback-{}", &previous_hash[..12]),
+            GeneComponent::C1,
+        ),
+    };
+
+    if let Err(err) = state
+        .evolution
+        .record_applied_outcome(proposal_id, component, true, note)
+    {
+        tracing::warn!(error = %err, "failed to record rollback revert telemetry");
+    }
+}
+
 async fn record_audit(state: &Arc<DaemonState>, op: &str, accepted: bool, detail: String) {
-    state.ops_audit.write().await.push(OpsAuditEntry {
-        timestamp: Utc::now(),
-        channel: state.spec.channel,
-        op: op.to_string(),
-        accepted,
-        detail,
-    });
+    state
+        .record_ops_audit(OpsAuditEntry {
+            timestamp: Utc::now(),
+            channel: state.spec.channel,
+            op: op.to_string(),
+            accepted,
+            detail,
+        })
+        .await;
 }
 
 #[cfg(test)]

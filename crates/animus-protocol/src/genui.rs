@@ -269,40 +269,57 @@ pub struct UiArtifactRef {
     pub content_sha256: Option<String>,
 }
 
+/// Maximum permitted raw Tier 2 HTML payload size in bytes (256 KiB).
+pub const MAX_TIER2_HTML_BYTES: usize = 256 * 1024;
+
+/// Mandatory Tier 2 iframe sandbox attribute (`allow-scripts` only; `allow-same-origin` forbidden).
+pub const TIER2_IFRAME_SANDBOX: &str = "allow-scripts";
+
+/// Mandatory Content-Security-Policy injected inside every Tier 2 `srcdoc` iframe.
+pub const TIER2_SRCDOC_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none';";
+
+/// Canonical forbidden case-insensitive substrings rejected inside offline Tier 2 HTML widgets.
+pub const TIER2_FORBIDDEN_PATTERNS: &[(&str, &str)] = &[
+    (
+        "100vh",
+        "viewport height '100vh' breaks embedded containers",
+    ),
+    (
+        "h-screen",
+        "utility class 'h-screen' breaks embedded containers",
+    ),
+    (
+        "allow-same-origin",
+        "'allow-same-origin' weakens untrusted iframe isolation",
+    ),
+    (
+        "http://",
+        "external HTTP resources are forbidden in offline Tier 2 widgets",
+    ),
+    (
+        "https://",
+        "external HTTPS CDN resources are forbidden in offline Tier 2 widgets",
+    ),
+];
+
 /// Performs deterministic static hygiene checks on Tier 2 HTML widgets (usable inside `PreToolUse`).
 ///
 /// Rejects:
+/// - Payloads larger than [`MAX_TIER2_HTML_BYTES`] (256 KiB)
 /// - External `<script src="http...">` or `<link href="http...">` CDN dependencies
 /// - Viewport-height trap tokens (`100vh`, `h-screen`)
 /// - Sandbox escape tokens (`allow-same-origin`)
 pub fn validate_tier2_html(html: &str) -> Result<(), ProtocolError> {
+    if html.len() > MAX_TIER2_HTML_BYTES {
+        return Err(ProtocolError::UnsafeGenUiPayload(format!(
+            "Tier 2 HTML exceeds {MAX_TIER2_HTML_BYTES} byte limit (got {} bytes)",
+            html.len()
+        )));
+    }
     let lower = html.to_ascii_lowercase();
-    let forbidden_tokens = [
-        (
-            "100vh",
-            "viewport height '100vh' breaks embedded containers",
-        ),
-        (
-            "h-screen",
-            "utility class 'h-screen' breaks embedded containers",
-        ),
-        (
-            "allow-same-origin",
-            "'allow-same-origin' weakens untrusted iframe isolation",
-        ),
-        (
-            "http://",
-            "external HTTP resources are forbidden in offline Tier 2 widgets",
-        ),
-        (
-            "https://",
-            "external HTTPS CDN resources are forbidden in offline Tier 2 widgets",
-        ),
-    ];
-
-    for (token, reason) in forbidden_tokens {
+    for (token, reason) in TIER2_FORBIDDEN_PATTERNS {
         if lower.contains(token) {
-            return Err(ProtocolError::UnsafeGenUiPayload(reason.to_string()));
+            return Err(ProtocolError::UnsafeGenUiPayload((*reason).to_string()));
         }
     }
     Ok(())

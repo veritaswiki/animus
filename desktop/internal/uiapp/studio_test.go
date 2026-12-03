@@ -325,7 +325,7 @@ func TestStreamEventsRolloverAndTier2CaptureSelfCheck(t *testing.T) {
 	if !strings.HasPrefix(studio.activeSession().ID, "sess-r") {
 		t.Fatalf("expected rolled-over session ID, got %q", studio.activeSession().ID)
 	}
-	if studio.meter.RolloverRecommended {
+	if studio.activeMeter().RolloverRecommended {
 		t.Fatal("expected rollover recommendation reset after rollover")
 	}
 }

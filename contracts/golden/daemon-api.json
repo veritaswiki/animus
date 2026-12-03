@@ -1,0 +1,313 @@
+{
+  "approvalDecideRequest": {
+    "approver": "operator@animus.wiki",
+    "attestation": {
+      "alg": "EdDSA",
+      "keyId": "hub-test-vector-only-01",
+      "payload": {
+        "approvalId": "apr-golden-001",
+        "approverSub": "operator@animus.wiki",
+        "decision": "approve",
+        "diffSha256": "0de7c50922417434fb30b6114f1563955608fca789fa5f742f3d3abaaad4eb17",
+        "expiresAt": "2026-06-01T12:10:00.000Z",
+        "issuedAt": "2026-06-01T12:00:00.000Z",
+        "nonce": "nonce-golden-001",
+        "taskId": "task-golden-001"
+      },
+      "signature": "HChmS-MOxJ9Bk52SMArYbN8gx0hhHUAa7eHbq_CqjceC2-1eg6QPW3K_cY05FdB-sEXhorHMcGY6likbaBiJDg"
+    },
+    "decision": "approve",
+    "diffSha256": "0de7c50922417434fb30b6114f1563955608fca789fa5f742f3d3abaaad4eb17",
+    "nonce": "nonce-golden-001",
+    "reason": "Verified diff hash and tests"
+  },
+  "healthResponse": {
+    "acpPoolReady": 1,
+    "activeSessions": 2,
+    "activeTasks": 1,
+    "bindAddr": "127.0.0.1:17421",
+    "channel": "dev",
+    "harnessId": "dev-golden-harness",
+    "pendingApprovals": 1,
+    "relayConnected": true,
+    "relayEpoch": 4,
+    "status": "ok",
+    "udsSocketPath": "/tmp/animus-golden-home/.animus-dev/run/animus-daemon.sock",
+    "uptimeSecs": 3600,
+    "version": "0.1.1"
+  },
+  "opsStatusResponse": {
+    "acpPoolReady": 1,
+    "activeSessions": 2,
+    "activeTasks": 1,
+    "bindAddr": "127.0.0.1:17421",
+    "channel": "dev",
+    "daemonBinaryName": "animus-daemon-dev",
+    "daemonVersion": "0.1.1",
+    "harnessId": "dev-golden-harness",
+    "launchdPlist": "wiki.veritas.animus.dev.daemon.plist",
+    "pendingApprovals": 1,
+    "relayConnected": true,
+    "relayEpoch": 4,
+    "rollbackBackups": [
+      "config-20260601T110000Z.toml"
+    ],
+    "systemdService": "animus-daemon-dev.service",
+    "udsSocketPath": "/tmp/animus-golden-home/.animus-dev/run/animus-daemon.sock",
+    "uptimeSecs": 3600
+  },
+  "rolloverRequest": {
+    "handoffSummary": "Completed Wave 0 protocol SSOT."
+  },
+  "rolloverResponse": {
+    "handoffSummary": "Completed Wave 0 protocol SSOT.",
+    "newSessionId": "sess-golden-002",
+    "oldSessionId": "sess-golden-001"
+  },
+  "schemaVersion": "1.0",
+  "sourceOfTruth": "crates/animus-protocol/src/daemon_api.rs",
+  "streamEvents": [
+    {
+      "channel": "dev",
+      "event": "session_started",
+      "genui_mode": "strict_genui",
+      "session_id": "sess-golden-001"
+    },
+    {
+      "delta": "Verifying golden contracts...",
+      "event": "text_delta",
+      "session_id": "sess-golden-001",
+      "turn": 1
+    },
+    {
+      "event": "tool_call_started",
+      "session_id": "sess-golden-001",
+      "tool_call_id": "tc-001",
+      "tool_name": "animus_render_ui",
+      "turn": 1
+    },
+    {
+      "event": "tool_call_completed",
+      "ok": true,
+      "session_id": "sess-golden-001",
+      "summary": "Rendered Tier 1 summary card",
+      "tool_call_id": "tc-001",
+      "turn": 1
+    },
+    {
+      "artifact_ref": {
+        "content_sha256": "2b5fb8868c07cc3ad6fcefea4d195b0c407674e24fa81f6f3020a9542d84196a",
+        "kind": "card_schema",
+        "summary": "Protocol governance summary card",
+        "ui_artifact_id": "ui-golden-001"
+      },
+      "card": {
+        "blocks": [
+          {
+            "badges": [
+              "dev",
+              "ssot"
+            ],
+            "body": "All cross-language wire schemas match contracts/golden/.",
+            "headline": "Protocol SSOT Synchronized",
+            "severity": "success",
+            "type": "summary"
+          },
+          {
+            "items": [
+              {
+                "delta": "+5",
+                "label": "Contracts",
+                "tone": "positive",
+                "value": "5/5"
+              },
+              {
+                "delta": "-0.2ms",
+                "label": "Hook Cold Start",
+                "tone": "neutral",
+                "value": "1.4ms"
+              }
+            ],
+            "type": "kpi_row"
+          },
+          {
+            "caption": "Dual-channel physical isolation",
+            "columns": [
+              "Channel",
+              "HTTP Bind",
+              "Profile Dir"
+            ],
+            "highlight_column": 1,
+            "rows": [
+              [
+                "dev",
+                "127.0.0.1:17421",
+                "~/.animus-dev"
+              ],
+              [
+                "stable",
+                "127.0.0.1:17420",
+                "~/.animus"
+              ]
+            ],
+            "type": "compare_table"
+          },
+          {
+            "approve_action_id": "approve:prop-golden-001",
+            "files": [
+              {
+                "additions": 1,
+                "deletions": 1,
+                "path": "hooks/stop.toml",
+                "preview": "-enforce = false\n+enforce = true"
+              }
+            ],
+            "lane": "guarded",
+            "proposal_id": "prop-golden-001",
+            "reject_action_id": "reject:prop-golden-001",
+            "summary": "Require animus_render_ui before final NO_TOOL_CALL turns.",
+            "title": "Enforce Stop hook GenUI gate",
+            "type": "diff_approval"
+          },
+          {
+            "active_rework_rounds": 1,
+            "dag_id": "dag-golden-001",
+            "nodes": [
+              {
+                "kind": "code",
+                "label": "arch-check",
+                "node_id": "n-code",
+                "rework_round": 0,
+                "state": "succeeded"
+              },
+              {
+                "kind": "agent",
+                "label": "verifier",
+                "node_id": "n-agent",
+                "rework_round": 1,
+                "state": "running"
+              }
+            ],
+            "type": "dag_status"
+          },
+          {
+            "code": "pub fn ok() -> bool { true }",
+            "filename": "security.rs",
+            "language": "rust",
+            "max_lines": 20,
+            "type": "code_block"
+          },
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "id": "action:rerun-golden",
+                "label": "Verify Golden Suite",
+                "payload": {
+                  "scope": "contracts"
+                },
+                "style": "primary"
+              }
+            ],
+            "type": "action_bar"
+          }
+        ],
+        "schema_version": "1.0",
+        "subtitle": "Tier 1 Deterministic Card Schema (All 7 Blocks)",
+        "title": "Animus Architecture Governance"
+      },
+      "event": "gen_ui_card",
+      "session_id": "sess-golden-001",
+      "turn": 1
+    },
+    {
+      "artifact_ref": {
+        "content_sha256": "d4dc56669143034f31aa309635d4113d9ad76a02b1739da22c965ed2049be9e6",
+        "kind": "html_widget",
+        "summary": "Sparkline widget",
+        "ui_artifact_id": "ui-golden-002"
+      },
+      "event": "gen_ui_widget",
+      "session_id": "sess-golden-001",
+      "turn": 1,
+      "widget": {
+        "html": "<svg viewBox=\"0 0 100 30\"></svg>",
+        "kind": "html_widget",
+        "max_height_px": 200,
+        "summary": "Sparkline widget",
+        "title": "Sparkline"
+      }
+    },
+    {
+      "event": "context_meter_updated",
+      "meter": {
+        "cache_read_tokens": 96000,
+        "context_window_tokens": 1000000,
+        "input_tokens": 120000,
+        "output_tokens": 4500,
+        "rollover_recommended": false,
+        "session_id": "sess-golden-001",
+        "turn": 4
+      }
+    },
+    {
+      "event": "approval_requested",
+      "proposal": {
+        "candidate_cas_hash": "2b5aa4aaeeafbd68b98ecb3ce7ba486c592c507f7d29adafc48338f7f3138be8",
+        "component": "c8",
+        "created_at": "2026-06-01T12:00:00Z",
+        "experimental": true,
+        "kill_date": "2026-06-22T12:00:00Z",
+        "lane": "guarded",
+        "parent_cas_hash": "59d93e1d14938f9ea271be2478a26ad533f0f34b393af50c13b5d91ac7dd39a9",
+        "proposal_id": "prop-golden-001",
+        "quantified_goal": "0 missed GenUI turns across 50 sessions",
+        "rationale": "Ensure deterministic card rendering on NO_TOOL_CALL turns.",
+        "revert_rate": 0.02,
+        "target_path": "hooks/stop.toml",
+        "title": "Enforce Stop hook GenUI gate",
+        "unified_diff": "-enforce = false\n+enforce = true\n",
+        "verdict": "attributed"
+      }
+    },
+    {
+      "event": "unit_rework_issued",
+      "ticket": {
+        "evidence": "unused import in lib.rs",
+        "failed_gate": "clippy",
+        "fix_instruction": "Remove unused import and re-run clippy",
+        "round": 1,
+        "unit_id": "unit-protocol"
+      }
+    },
+    {
+      "dag_id": "dag-golden-001",
+      "event": "dag_node_updated",
+      "node_id": "n-code",
+      "state": "succeeded"
+    },
+    {
+      "event": "session_rollover",
+      "handoff_summary": "Completed Wave 0 protocol SSOT.",
+      "new_session_id": "sess-golden-002",
+      "old_session_id": "sess-golden-001"
+    },
+    {
+      "code": "TRANSIENT_UPSTREAM",
+      "event": "error",
+      "message": "Upstream relay reconnecting",
+      "session_id": "sess-golden-001"
+    }
+  ],
+  "widgetActionRequest": {
+    "actionId": "approve:prop-golden-001",
+    "payload": {
+      "confirm": true,
+      "proposalId": "prop-golden-001"
+    }
+  },
+  "widgetActionResponse": {
+    "accepted": true,
+    "artifactId": "ui-golden-001"
+  }
+}

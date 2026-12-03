@@ -7,10 +7,10 @@
 //! - `IMPOSSIBLE.md`: capability-boundary regression registry for safe crutch deletion
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use animus_protocol::security::sha256_hex;
 use animus_protocol::{
     ApprovalLane, AttributionVerdict, EvolutionConfig, EvolutionProposal, GeneComponent,
 };
@@ -18,8 +18,10 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
-use crate::gene_store::sha256_hex;
-use crate::profile::{set_permissions_mode, write_private_file, DIR_MODE_PRIVATE};
+use crate::fs_util::{
+    append_jsonl_private, read_jsonl_file, set_permissions_mode, write_private_file,
+    DIR_MODE_PRIVATE,
+};
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -204,7 +206,7 @@ impl RevertTelemetry {
         let step_down_triggered = breached_cap || rising_near_cap;
 
         let recommended_lane = if step_down_triggered {
-            step_down_lane(current_lane)
+            current_lane.step_down()
         } else {
             current_lane
         };
@@ -246,13 +248,6 @@ impl RevertTelemetry {
     }
 }
 
-const fn step_down_lane(lane: ApprovalLane) -> ApprovalLane {
-    match lane {
-        ApprovalLane::Open => ApprovalLane::Guarded,
-        ApprovalLane::Guarded | ApprovalLane::Closed => ApprovalLane::Closed,
-    }
-}
-
 /// Summary produced by [`EvolutionEngine::polish_and_prune`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PruneReport {
@@ -285,13 +280,12 @@ impl EvolutionEngine {
 
     /// Appends a zero-rollout fast-loop trace sample.
     pub fn record_trace(&self, sample: &EvolutionTraceSample) -> Result<(), CoreError> {
-        let path = self.fast_traces_path();
-        append_jsonl(&path, sample)
+        append_jsonl_private(&self.fast_traces_path(), sample)
     }
 
     /// Reads all captured fast-loop trace samples.
     pub fn read_traces(&self) -> Result<Vec<EvolutionTraceSample>, CoreError> {
-        read_jsonl(&self.fast_traces_path())
+        read_jsonl_file(&self.fast_traces_path())
     }
 
     /// Creates and persists a new Guarded [`EvolutionProposal`] with mandatory `Kill Date` and
@@ -476,7 +470,7 @@ impl EvolutionEngine {
             recorded_at: Utc::now(),
             note,
         };
-        append_jsonl(&self.telemetry_path(), &outcome)?;
+        append_jsonl_private(&self.telemetry_path(), &outcome)?;
 
         if let Ok(mut rec) = self.get_proposal(&proposal_id) {
             let all = self.read_outcomes()?;
@@ -583,7 +577,7 @@ impl EvolutionEngine {
     }
 
     fn read_outcomes(&self) -> Result<Vec<AppliedOutcome>, CoreError> {
-        read_jsonl(&self.telemetry_path())
+        read_jsonl_file(&self.telemetry_path())
     }
 }
 
@@ -774,35 +768,6 @@ fn parse_impossible_markdown(raw: &str) -> Vec<ImpossibleEntry> {
 
 fn escape_cell(raw: &str) -> String {
     raw.replace('|', "/").replace('\n', " ")
-}
-
-fn append_jsonl<T: Serialize>(path: &Path, item: &T) -> Result<(), CoreError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let line = serde_json::to_string(item)?;
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    writeln!(file, "{line}")?;
-    file.sync_all()?;
-    Ok(())
-}
-
-fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>, CoreError> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let raw = fs::read_to_string(path)?;
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        out.push(serde_json::from_str(line)?);
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

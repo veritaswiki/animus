@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use animus_protocol::ANIMUS_VERSION;
 use serde::{Deserialize, Serialize};
 
 /// Canonical 2-line minimal system prompt contract injected via
@@ -25,7 +26,7 @@ impl Default for AcpInitializeParams {
             protocol_version: 1,
             client_info: AcpClientInfo {
                 name: "animus-daemon".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
+                version: ANIMUS_VERSION.to_string(),
             },
             client_capabilities: Some(serde_json::json!({
                 "fs": { "readTextFile": false, "writeTextFile": false }
@@ -107,10 +108,8 @@ impl AcpAgentCapabilities {
         self.meta
             .as_ref()
             .and_then(|m| m.get("antigravity"))
-            .and_then(|a| a.get("systemPrompt"))
-            .and_then(|sp| sp.get("append"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
+            .and_then(|a| serde_json::from_value::<AntigravityMetaCapabilities>(a.clone()).ok())
+            .is_some_and(|caps| caps.system_prompt.append)
     }
 }
 

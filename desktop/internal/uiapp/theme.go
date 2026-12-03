@@ -8,6 +8,46 @@ import (
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 )
 
+// Design system scale tokens (single source of truth for desktop/internal/uiapp).
+// Only theme.go may call ui.Hex() to define raw palette colors.
+const (
+	SpaceXXS float32 = 2
+	SpaceXS  float32 = 4
+	SpaceSM  float32 = 6
+	SpaceMD  float32 = 8
+	SpaceLG  float32 = 12
+	SpaceXL  float32 = 16
+
+	RadiusSM float32 = 6
+	RadiusMD float32 = 8
+	RadiusLG float32 = 10
+
+	FontMicro   float32 = 10.5
+	FontCaption float32 = 11
+	FontBody    float32 = 12
+	FontSubhead float32 = 13
+	FontTitle   float32 = 14
+	FontMetric  float32 = 17
+
+	AlphaTint   float32 = 0.10
+	AlphaBadge  float32 = 0.16
+	AlphaBorder float32 = 0.45
+)
+
+// Tone represents semantic color intent mapped consistently onto light and dark themes.
+type Tone int
+
+const (
+	ToneNeutral Tone = iota
+	ToneMuted
+	ToneAccent
+	ToneSuccess
+	ToneWarning
+	ToneDanger
+
+	ToneInfo = ToneAccent
+)
+
 // ThemeMode selects system-following or explicit light/dark appearance.
 type ThemeMode int
 
@@ -69,8 +109,8 @@ func ApplyChannelTheme(c *ui.Context, mode ThemeMode, spec channel.Spec) *ui.The
 	}
 
 	derived := *base.WithPreferences(c.Preferences()).WithAccent(accent)
-	derived.Radius = 8
-	derived.Spacing = 4
+	derived.Radius = RadiusMD
+	derived.Spacing = SpaceXS
 	c.SetTheme(&derived)
 	return c.Theme()
 }
@@ -88,68 +128,102 @@ func channelBadgeColors(t *ui.Theme, ch channel.Channel) (bg, fg ui.Color) {
 	return ui.Hex("#e0f2fe"), ui.Hex("#075985")
 }
 
-func severityColor(t *ui.Theme, sev *protocol.Severity) ui.Color {
-	if sev == nil {
-		return t.Accent
-	}
-	switch *sev {
-	case protocol.SeveritySuccess:
-		return t.Success
-	case protocol.SeverityWarning:
-		return t.Warning
-	case protocol.SeverityError:
-		return t.Danger
-	default:
-		return t.Accent
-	}
-}
-
-func kpiToneColor(t *ui.Theme, tone protocol.KpiTone) ui.Color {
+func toneColor(t *ui.Theme, tone Tone) ui.Color {
 	switch tone {
-	case protocol.KpiTonePositive:
+	case ToneAccent:
+		return t.Accent
+	case ToneSuccess:
 		return t.Success
-	case protocol.KpiToneWarning:
+	case ToneWarning:
 		return t.Warning
-	case protocol.KpiToneNegative:
+	case ToneDanger:
 		return t.Danger
+	case ToneNeutral:
+		return t.Text
 	default:
 		return t.TextMuted
 	}
 }
 
-func dagStateColors(t *ui.Theme, st protocol.DagNodeState) (bg, fg ui.Color) {
+func toneBadgeColors(t *ui.Theme, tone Tone) (bg, fg ui.Color) {
+	switch tone {
+	case ToneAccent:
+		return t.Accent.Alpha(AlphaBadge), t.Accent
+	case ToneSuccess:
+		return t.Success.Alpha(AlphaBadge), t.Success
+	case ToneWarning:
+		return t.Warning.Alpha(AlphaBadge), t.Warning
+	case ToneDanger:
+		return t.Danger.Alpha(AlphaBadge), t.Danger
+	case ToneNeutral:
+		return t.Surface, t.Text
+	default:
+		return t.Surface, t.TextMuted
+	}
+}
+
+func severityTone(sev *protocol.Severity) Tone {
+	if sev == nil {
+		return ToneAccent
+	}
+	switch *sev {
+	case protocol.SeveritySuccess:
+		return ToneSuccess
+	case protocol.SeverityWarning:
+		return ToneWarning
+	case protocol.SeverityError:
+		return ToneDanger
+	default:
+		return ToneAccent
+	}
+}
+
+func kpiTone(tone protocol.KpiTone) Tone {
+	switch tone {
+	case protocol.KpiTonePositive:
+		return ToneSuccess
+	case protocol.KpiToneWarning:
+		return ToneWarning
+	case protocol.KpiToneNegative:
+		return ToneDanger
+	default:
+		return ToneMuted
+	}
+}
+
+func dagStateTone(st protocol.DagNodeState) Tone {
 	switch st {
 	case protocol.DagNodeStateSucceeded:
-		return t.Success.Alpha(0.18), t.Success
+		return ToneSuccess
 	case protocol.DagNodeStateRunning:
-		return t.Accent.Alpha(0.18), t.Accent
+		return ToneAccent
 	case protocol.DagNodeStateGateFailed, protocol.DagNodeStateCircuitBroken:
-		return t.Danger.Alpha(0.18), t.Danger
+		return ToneDanger
 	case protocol.DagNodeStateSkipped:
-		return t.Border, t.TextMuted
+		return ToneMuted
 	default:
-		return t.Warning.Alpha(0.16), t.Warning
+		return ToneWarning
 	}
 }
 
-func laneColors(t *ui.Theme, lane protocol.ApprovalLane) (bg, fg ui.Color) {
+func laneTone(lane protocol.ApprovalLane) Tone {
 	switch lane {
 	case protocol.ApprovalLaneOpen:
-		return t.Success.Alpha(0.16), t.Success
+		return ToneSuccess
 	case protocol.ApprovalLaneClosed:
-		return t.Danger.Alpha(0.18), t.Danger
+		return ToneDanger
 	default:
-		return t.Warning.Alpha(0.18), t.Warning
+		return ToneWarning
 	}
 }
 
-func verdictColors(t *ui.Theme, v protocol.AttributionVerdict) (bg, fg ui.Color) {
+func verdictTone(v protocol.AttributionVerdict) Tone {
 	switch v {
 	case protocol.VerdictAttributed:
-		return t.Success.Alpha(0.16), t.Success
+		return ToneSuccess
 	case protocol.VerdictConfounded:
-		return t.Danger.Alpha(0.18), t.Danger
+		return ToneDanger
 	default:
-		return t.Border, t.TextMuted
+		return ToneMuted
 	}
 }

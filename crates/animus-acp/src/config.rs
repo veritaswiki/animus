@@ -1,112 +1,33 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use animus_protocol::security::{scrub_env, validate_no_custom_agent_flag};
 use animus_protocol::{AcpConfig, ChannelSpec, ProtocolError};
 
 use crate::error::AcpError;
 
-/// Default minimal system environment allowlist preserved when `scrub_env` is active.
-const DEFAULT_SAFE_ENV_KEYS: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "LANG",
-    "TERM",
-    "TZ",
-    "TMPDIR",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "ALL_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
-    "all_proxy",
-    "ANIMUS_CHANNEL",
-    "ANIMUS_PROFILE_DIR",
-];
-
-/// Prefixes allowed when scrubbing environment variables.
-const DEFAULT_SAFE_ENV_PREFIXES: &[&str] = &["LC_", "XDG_"];
-
-/// Sensitive key fragments that are ALWAYS stripped from scrubbed child environments.
-const SENSITIVE_ENV_FRAGMENTS: &[&str] = &[
-    "SECRET",
-    "TOKEN",
-    "API_KEY",
-    "APIKEY",
-    "PASSWORD",
-    "PASSWD",
-    "PRIVATE_KEY",
-    "CREDENTIAL",
-    "COOKIE",
-    "AUTH_HEADER",
-    "CF_ACCESS",
-    "CLOUDFLARE_",
-    "OPENAI_",
-    "ANTHROPIC_",
-    "AWS_",
-    "GITHUB_",
-    "GH_TOKEN",
-];
-
 /// Hard-code guardrail asserting that NO CLI argument array ever includes `--agent`
 /// (in any form: `--agent`, `--agent=...`, `-agent`, `-agent=...`).
 ///
-/// Defensive red line against Antigravity custom `--agent` 4.00x quota-consumption traps.
+/// Delegates to canonical [`animus_protocol::security::validate_no_custom_agent_flag`].
 pub fn assert_no_agent_flag(args: &[String]) -> Result<(), AcpError> {
-    for arg in args {
-        let normalized = arg.trim();
-        let lower = normalized.to_ascii_lowercase();
-        if lower == "--agent"
-            || lower.starts_with("--agent=")
-            || lower == "-agent"
-            || lower.starts_with("-agent=")
-        {
-            return Err(AcpError::ForbiddenAgentFlag(arg.clone()));
-        }
-    }
-    Ok(())
+    validate_no_custom_agent_flag(args).map_err(|err| match err {
+        ProtocolError::ForbiddenAgentFlag(flag) => AcpError::ForbiddenAgentFlag(flag),
+        other => AcpError::Protocol(other),
+    })
 }
 
 /// Scrubs a raw environment map into a minimal, secret-free child process environment
 /// (`SCRUB_ENV` defense-in-depth).
+///
+/// Delegates to canonical [`animus_protocol::security::scrub_env`], ensuring `explicit_overrides`
+/// can NEVER bypass sensitive-key filtering.
 pub fn scrub_environment(
     source_env: impl IntoIterator<Item = (String, String)>,
     extra_allowlist: &[String],
     explicit_overrides: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
-    let mut scrubbed = BTreeMap::new();
-
-    for (key, value) in source_env {
-        if is_sensitive_env_key(&key) {
-            continue;
-        }
-        let explicitly_allowed = extra_allowlist.iter().any(|allowed| allowed == &key);
-        let default_allowed = DEFAULT_SAFE_ENV_KEYS.contains(&key.as_str())
-            || DEFAULT_SAFE_ENV_PREFIXES
-                .iter()
-                .any(|prefix| key.starts_with(prefix));
-
-        if explicitly_allowed || default_allowed {
-            scrubbed.insert(key, value);
-        }
-    }
-
-    for (key, value) in explicit_overrides {
-        scrubbed.insert(key.clone(), value.clone());
-    }
-
-    scrubbed
-}
-
-fn is_sensitive_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    SENSITIVE_ENV_FRAGMENTS
-        .iter()
-        .any(|frag| upper.contains(frag))
+    scrub_env(source_env, extra_allowlist, explicit_overrides)
 }
 
 /// Verified CLI argument specification for launching an isolated `agy acp` subprocess.
@@ -240,12 +161,6 @@ impl AcpProcessConfig {
 
         // Final hard post-condition assertion before any process spawn.
         assert_no_agent_flag(&args)?;
-        debug_assert!(
-            !args.iter().any(|a| a.eq_ignore_ascii_case("--agent")
-                || a.to_ascii_lowercase().starts_with("--agent=")),
-            "hard invariant violation: --agent must never be passed to agy acp"
-        );
-
         Ok(args)
     }
 
@@ -269,20 +184,4 @@ impl AcpProcessConfig {
             env
         }
     }
-}
-
-/// Builds a strictly isolated `agy acp` launch specification for the active channel.
-///
-/// Backwards-compatible convenience entrypoint wrapping [`AcpProcessConfig`].
-pub fn build_acp_launch_spec(
-    spec: &ChannelSpec,
-    cfg: &AcpConfig,
-) -> Result<AcpLaunchSpec, ProtocolError> {
-    let process_cfg = AcpProcessConfig::from_channel_spec(spec, cfg).map_err(|err| match err {
-        AcpError::Protocol(p) => p,
-        other => ProtocolError::ConfigValidation(other.to_string()),
-    })?;
-    process_cfg
-        .to_launch_spec()
-        .map_err(|err| ProtocolError::ConfigValidation(err.to_string()))
 }

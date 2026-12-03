@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -180,7 +181,7 @@ func InspectRollbackStatus(spec channel.Spec) RollbackStatus {
 	if lg, err := ReadLastGood(spec); err == nil {
 		status.LastGood = lg
 	} else if !errors.Is(err, os.ErrNotExist) {
-		// Leave LastGood nil if corrupted or mismatched.
+		slog.Warn("ignoring unreadable or mismatched last_good.json", "path", spec.LastGoodPath, "err", err)
 	}
 
 	if info, err := os.Stat(spec.MacOSPrevAppPath); err == nil && info.IsDir() {

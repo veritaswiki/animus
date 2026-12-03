@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -286,6 +288,7 @@ impl HeadlessEvalRunner {
 }
 
 /// Recorded invocation captured by [`MockCommandExecutor`].
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone)]
 pub struct RecordedInvocation {
     pub binary: String,
@@ -295,11 +298,13 @@ pub struct RecordedInvocation {
 }
 
 /// Deterministic mock [`CommandExecutor`] for testing [`HeadlessEvalRunner`].
+#[cfg(any(test, feature = "test-support"))]
 pub struct MockCommandExecutor {
     next_output: StdMutex<CommandOutput>,
     invocations: StdMutex<Vec<RecordedInvocation>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl MockCommandExecutor {
     pub fn with_stdout(stdout: impl Into<String>) -> Self {
         Self {
@@ -324,10 +329,14 @@ impl MockCommandExecutor {
     }
 
     pub fn invocations(&self) -> Vec<RecordedInvocation> {
-        self.invocations.lock().unwrap().clone()
+        self.invocations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[async_trait]
 impl CommandExecutor for MockCommandExecutor {
     async fn execute(
@@ -339,12 +348,19 @@ impl CommandExecutor for MockCommandExecutor {
         _timeout: Duration,
     ) -> Result<CommandOutput, AcpError> {
         assert_no_agent_flag(args)?;
-        self.invocations.lock().unwrap().push(RecordedInvocation {
-            binary: binary.to_string(),
-            args: args.to_vec(),
-            env: env.clone(),
-            working_dir: working_dir.cloned(),
-        });
-        Ok(self.next_output.lock().unwrap().clone())
+        self.invocations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(RecordedInvocation {
+                binary: binary.to_string(),
+                args: args.to_vec(),
+                env: env.clone(),
+                working_dir: working_dir.cloned(),
+            });
+        Ok(self
+            .next_output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone())
     }
 }
