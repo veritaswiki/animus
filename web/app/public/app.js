@@ -106,6 +106,16 @@ async function handleGenUiAction(evt) {
     });
     return;
   }
+  if (evt.actionId.startsWith("selfpr.inspect:")) {
+    document.querySelector(".workbench")?.classList.remove("tablet-show-fleet");
+    if (window.innerWidth <= 768) {
+      applyMobileView("approvals");
+    } else {
+      applyInspectorTab("approvals");
+    }
+    $("inspector-self-pr-list")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    return;
+  }
   if (evt.actionId.startsWith("selfpr.approve:") || evt.actionId.startsWith("selfpr.reject:")) {
     const decision = evt.actionId.startsWith("selfpr.approve:") ? "approve" : "reject";
     const run = evt.payload?.run;
@@ -563,6 +573,13 @@ $("refresh-btn").addEventListener("click", () => {
   if (!state.demoMode) void loadLiveFleet();
 });
 $("connect-ws-btn").addEventListener("click", () => void connectHarnessWebSocket());
+$("tablet-fleet-btn")?.addEventListener("click", () => {
+  const wb = document.querySelector(".workbench");
+  if (!wb) return;
+  const showingFleet = wb.classList.toggle("tablet-show-fleet");
+  const btn = $("tablet-fleet-btn");
+  if (btn) btn.textContent = showingFleet ? "Inspector" : "Fleet";
+});
 
 $("chat-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -630,6 +647,18 @@ $("pair-open-btn").addEventListener("click", () => {
   $("pair-result").classList.add("hidden");
 });
 $("pair-close-btn").addEventListener("click", () => $("pair-modal").classList.add("hidden"));
+$("pair-copy-btn")?.addEventListener("click", () => {
+  const cmd = $("pair-command")?.textContent || "";
+  if (!cmd) return;
+  navigator.clipboard?.writeText(cmd).then(() => {
+    const btn = $("pair-copy-btn");
+    if (!btn) return;
+    btn.textContent = "Copied";
+    setTimeout(() => {
+      btn.textContent = "Copy";
+    }, 1200);
+  });
+});
 $("pair-generate-btn").addEventListener("click", async () => {
   const channel = $("pair-channel").value;
   const suggestedId = $("pair-suggested-id").value.trim() || undefined;

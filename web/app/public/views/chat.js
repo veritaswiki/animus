@@ -8,7 +8,7 @@
 import { A2A_CLIENT_CONSTANTS } from "../api.js";
 import { disposeTier2WidgetsIn, renderCardSchema, renderTier2Widget } from "../genui.js";
 import { $, resolveMessageKey, state, upsertMessage } from "../store.js";
-import { renderSelfPrCard } from "./self-pr.js";
+import { renderSelfPrCompactCard } from "./self-pr.js";
 
 const renderedNodes = new Map();
 
@@ -38,20 +38,10 @@ function buildChatBubble(msg, onGenUiAction) {
   }
   if (msg.selfPrRun) {
     bubble.appendChild(
-      renderSelfPrCard(msg.selfPrRun, {
-        onApprove: (run) =>
+      renderSelfPrCompactCard(msg.selfPrRun, {
+        onInspect: (run) =>
           onGenUiAction?.({
-            actionId: `selfpr.approve:${run.approvalChallengeId || run.runId}`,
-            payload: { run },
-          }),
-        onReject: (run) =>
-          onGenUiAction?.({
-            actionId: `selfpr.reject:${run.approvalChallengeId || run.runId}`,
-            payload: { run },
-          }),
-        onHotReload: (run) =>
-          onGenUiAction?.({
-            actionId: `selfpr.hot_reload:${run.runId}`,
+            actionId: `selfpr.inspect:${run.runId}`,
             payload: { run },
           }),
       }),

@@ -342,7 +342,7 @@ export function renderTier2Widget(widget, onAction) {
   // HARD SECURITY INVARIANT: NEVER add allow-same-origin, allow-top-navigation, allow-forms, or allow-popups!
   iframe.setAttribute("sandbox", TIER2_IFRAME_SANDBOX);
   iframe.setAttribute("referrerpolicy", "no-referrer");
-  iframe.style.height = `${Math.min(Math.max(Number(widget.max_height_px || 260), 120), 600)}px`;
+  iframe.style.height = `${Math.min(Math.max(Number(widget.max_height_px || 260) + 24, 144), 624)}px`;
   iframe.srcdoc = buildSandboxedTier2Srcdoc(widget.html, widgetId);
 
   ensureTier2DelegatedListener();

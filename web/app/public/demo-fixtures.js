@@ -344,7 +344,7 @@ export function createDemoFixtures(origin = location.origin) {
     kind: "html_widget",
     title: "Latency Sparkline (Sandboxed Tier 2 SVG)",
     summary: "Interactive zero-egress sparkline rendered inside null-origin iframe",
-    max_height_px: 170,
+    max_height_px: 196,
     html: `<div style="display:flex;flex-direction:column;gap:8px;font-size:13px;">
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <strong>Edge Relay RTT (ms)</strong>

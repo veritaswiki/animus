@@ -178,3 +178,60 @@ export function renderSelfPrCard(run, handlers = {}) {
 
   return card;
 }
+
+/**
+ * Compact Chat-stream summary banner for a Self-PR event.
+ * Keeps full 4-layer gate evidence & Guarded Approve/Reject buttons exclusively in the
+ * Approvals inspector column so operators never see duplicate approval controls.
+ */
+export function renderSelfPrCompactCard(run, handlers = {}) {
+  const card = el("article", "self-pr-card self-pr-compact");
+  const readiness = evaluateSelfPrGateReadiness(run);
+
+  const head = el("div", "self-pr-head");
+  const titleWrap = el("div", "self-pr-title-wrap");
+  const sev = String(run.defect?.severity || "p2").toUpperCase();
+  const sevClass = sev === "P0" ? "pill-danger" : sev === "P1" ? "pill-warn" : "pill-info";
+  titleWrap.appendChild(el("span", `pill ${sevClass}`, sev));
+  titleWrap.appendChild(el("strong", "self-pr-title", run.defect?.title || run.runId));
+  head.appendChild(titleWrap);
+
+  const stage = String(run.stage || "awaiting_approval");
+  const stageClass =
+    stage === "hot_reloaded"
+      ? "pill-ok"
+      : stage === "rejected" || stage === "auto_reverted"
+        ? "pill-danger"
+        : "pill-warn";
+  head.appendChild(el("span", `pill ${stageClass}`, stage));
+  card.appendChild(head);
+
+  const meta = el("div", "badge-row");
+  meta.appendChild(
+    el(
+      "span",
+      `pill ${readiness.ready ? "pill-ok" : "pill-danger"}`,
+      `${readiness.passedCount}/${REQUIRED_LAYERS.length} Gates`,
+    ),
+  );
+  meta.appendChild(
+    el(
+      "span",
+      `pill ${run.attributionVerdict === "attributed" ? "pill-ok" : "pill-danger"}`,
+      `verdict: ${run.attributionVerdict || "no_entry"}`,
+    ),
+  );
+  if (run.prNumber) {
+    meta.appendChild(el("span", "pill pill-info", `PR #${run.prNumber}`));
+  }
+  card.appendChild(meta);
+
+  const bar = el("div", "action-bar");
+  const inspectBtn = el("button", "btn btn-accent-outline btn-sm", "Inspect in Approvals →");
+  inspectBtn.type = "button";
+  inspectBtn.addEventListener("click", () => handlers.onInspect?.(run));
+  bar.appendChild(inspectBtn);
+  card.appendChild(bar);
+
+  return card;
+}

@@ -69,7 +69,7 @@ export function renderFleet({
     card.addEventListener("click", (ev) => {
       if (ev.target.closest("button")) return;
       onSelectHarness(h.harnessId);
-      if (window.innerWidth <= 1080) onMobileOpenChat();
+      if (window.innerWidth <= 768) onMobileOpenChat();
     });
 
     const top = document.createElement("div");
@@ -142,7 +142,7 @@ export function renderFleet({
         pill.addEventListener("click", (ev) => {
           ev.stopPropagation();
           onSelectAgent?.(h.harnessId, ag);
-          if (window.innerWidth <= 1080) onMobileOpenChat();
+          if (window.innerWidth <= 768) onMobileOpenChat();
         });
         agentsRow.appendChild(pill);
       }
@@ -153,7 +153,7 @@ export function renderFleet({
     ops.className = "ops-grid";
     for (const [op, txt, cls] of [
       ["ops.status", "Status", ""],
-      ["ops.deploy", "Deploy", "btn-primary"],
+      ["ops.deploy", "Deploy", "btn-accent-outline"],
       ["ops.restart", "Restart", ""],
       ["ops.rollback", "Rollback", "btn-danger"],
     ]) {

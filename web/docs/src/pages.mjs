@@ -179,7 +179,7 @@ export const PAGES = [
         <span class="hero-kicker">Open Source · MIT OR Apache-2.0 · v0.2.0 Multi-ACP Mesh &amp; A2A v1.0.1</span>
         <h1>Self-Evolving Generative UI &amp; Cross-Host Multi-Agent Mesh Runtime</h1>
         <p class="hero-lead">
-          Animus combines a memory-safe <code>#![forbid(unsafe_code)]</code> <strong>Rust</strong> control daemon,
+          Animus combines a memory-safe <code class="nowrap">#![forbid(unsafe_code)]</code> <strong>Rust</strong> control daemon,
           <strong>Multi-ACP</strong> universal provider routing (Antigravity, Claude Code, Codex, Pi, OpenCode),
           an <strong>AI-Native 4-Layer Cognitive Memory Fabric</strong>, autonomous <strong>4-Layer Gate Self-PR</strong>
           with zero-downtime hot reload, a <strong>MyGo</strong> Zero-CGO native GPU desktop shell, and a zero-port
@@ -276,7 +276,7 @@ node scripts/deploy-cf.mjs --target all`)}
       <h2>1. Harness² Dual-Speed Self-Evolution (<code>c1..c8</code>)</h2>
       <p>Every harness configuration is content-addressed in a CAS gene store partitioned into 8 atomic components following the <strong>Evolution Gravity Descent Law</strong> — deterministic code and hooks first, always-on prompts last:</p>
       <div class="table-scroll">
-        <table>
+        <table class="table-nowrap-first">
           <thead><tr><th>Gene</th><th>Scope</th><th>Priority</th><th>Budget / Invariant</th></tr></thead>
           <tbody>
             <tr><td><code>C7</code> / <code>C8</code></td><td>Deterministic Rust Code Nodes &amp; synchronous lifecycle hooks</td><td>Rank 1 (Highest)</td><td>Zero LLM token tax; hard validators</td></tr>

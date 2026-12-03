@@ -13,8 +13,8 @@
       <header class="topbar">
         <div class="brand">
           <img src="/favicon.svg" alt="Animus" />
-          <div>
-            <div class="brand-title">Animus Control Plane</div>
+          <div class="brand-copy">
+            <div class="brand-title">Animus <span class="hide-narrow">Control Plane</span></div>
             <div class="brand-sub">A2A v1.0.1 Relay · Zero-Port WebSocket Hibernation</div>
           </div>
         </div>
@@ -48,6 +48,7 @@
             </div>
             <div class="topbar-actions">
               <span id="active-channel-badge" class="pill hidden">DEV</span>
+              <button id="tablet-fleet-btn" type="button" class="btn btn-ghost btn-sm tablet-only-btn">Fleet</button>
               <button id="connect-ws-btn" type="button" class="btn btn-sm">Connect WS</button>
             </div>
           </div>
@@ -71,10 +72,12 @@
           <div id="chat-stream" class="chat-stream"></div>
           <form id="chat-form" class="composer">
             <div class="mesh-control-bar" role="toolbar" aria-label="Remote ACP Agent controls">
-              <button id="mesh-action-prompt" type="submit" class="btn btn-primary btn-sm">Prompt</button>
-              <button id="mesh-action-steer" type="button" class="btn btn-sm" data-mesh-action="steer">Steer</button>
-              <button id="mesh-action-interrupt" type="button" class="btn btn-danger btn-sm" data-mesh-action="interrupt">Interrupt</button>
-              <button id="mesh-action-fork" type="button" class="btn btn-sm" data-mesh-action="fork">Fork</button>
+              <div class="mesh-seg-group" role="group" aria-label="Session control actions">
+                <button id="mesh-action-prompt" type="submit" class="btn btn-sm mesh-seg-btn active">Prompt</button>
+                <button id="mesh-action-steer" type="button" class="btn btn-sm mesh-seg-btn" data-mesh-action="steer">Steer</button>
+                <button id="mesh-action-interrupt" type="button" class="btn btn-danger btn-sm mesh-seg-btn" data-mesh-action="interrupt">Interrupt</button>
+                <button id="mesh-action-fork" type="button" class="btn btn-sm mesh-seg-btn" data-mesh-action="fork">Fork</button>
+              </div>
               <span class="pill pill-info hide-mobile">A2A 1.0</span>
               <span class="pill hide-mobile">mesh-control/v1</span>
             </div>
@@ -84,7 +87,7 @@
                 placeholder="Prompt or Steer selected remote ACP agent..."
                 rows="2"
               ></textarea>
-              <button type="submit" class="btn btn-primary">Send</button>
+              <button type="submit" class="btn btn-primary composer-send-btn">Send</button>
             </div>
           </form>
         </section>
@@ -115,7 +118,7 @@
               <select id="a2a-source"></select>
               <label class="muted" for="a2a-target">Target Harness</label>
               <select id="a2a-target"></select>
-              <label class="muted" for="a2a-prompt">Task Prompt (`SendStreamingMessage`)</label>
+              <label class="muted" for="a2a-prompt">Task Prompt (<code>SendStreamingMessage</code>)</label>
               <textarea id="a2a-prompt" rows="2" placeholder="Delegate task from Harness A to Harness B..."></textarea>
               <button id="a2a-dispatch-btn" type="button" class="btn btn-primary">
                 Dispatch A2A v1.0 Stream
@@ -124,7 +127,7 @@
             </div>
 
             <div class="card">
-              <h3>Selected AgentCard (`/.well-known/agent-card.json`)</h3>
+              <h3>Selected AgentCard (<code>/.well-known/agent-card.json</code>)</h3>
               <div id="agent-card-view" class="muted">Select a harness to inspect its signed A2A v1.0.1 AgentCard.</div>
             </div>
 
@@ -165,7 +168,13 @@
         <input id="pair-suggested-id" class="input" placeholder="e.g. workstation-dev or laptop-stable" />
         <button id="pair-generate-btn" type="button" class="btn btn-primary">Generate 5-Min Token</button>
         <div id="pair-result" class="hidden">
-          <pre id="pair-command" class="code-pre"></pre>
+          <div class="code-block">
+            <div class="code-head">
+              <span class="mono">Enrollment CLI Command</span>
+              <button id="pair-copy-btn" type="button" class="btn btn-ghost btn-sm">Copy</button>
+            </div>
+            <pre id="pair-command" class="code-pre pair-command-pre"></pre>
+          </div>
         </div>
       </div>
     </div>
