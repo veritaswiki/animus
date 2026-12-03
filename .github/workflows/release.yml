@@ -108,6 +108,8 @@ jobs:
       - name: Build release binaries
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         run: |
           cargo build --release --locked --target ${{ matrix.target }} \
             -p animus-daemon -p animus-hook -p animus-cli
@@ -132,7 +134,7 @@ jobs:
   build-desktop-macos:
     name: Build MyGo Desktop Animus.app (darwin-arm64)
     needs: [verify-release-gate]
-    runs-on: ubuntu-latest
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 
@@ -141,52 +143,38 @@ jobs:
           go-version-file: desktop/go.mod
           cache-dependency-path: desktop/go.mod
 
-      - name: Cross-compile & bundle Animus.app (darwin/arm64)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install MyGo CLI (v0.9.1)
+        run: |
+          go install github.com/egoist/mygo/cmd/mygo@v0.9.1
+          echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
+
+      - name: Build, verify & bundle Animus.app via MyGo (darwin/arm64)
         env:
           TAG: ${{ needs.verify-release-gate.outputs.tag }}
           VERSION: ${{ needs.verify-release-gate.outputs.version }}
-          GOOS: darwin
-          GOARCH: arm64
-          CGO_ENABLED: "0"
+          ANIMUS_CHANNEL: stable
+          ANIMUS_VERSION: ${{ needs.verify-release-gate.outputs.version }}
         run: |
           set -euo pipefail
-          APP_DIR="dist/Animus.app"
-          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
           (
             cd desktop
-            go build -ldflags "-s -w -X main.version=${VERSION} -X main.channel=stable" \
-              -o "../${APP_DIR}/Contents/MacOS/animus-desktop" ./cmd/animus-desktop
+            mygo vet .
+            mygo build -platform darwin/arm64 -skip-dmg -sign - -o "../dist/mygo" .
           )
-          cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleDevelopmentRegion</key>
-            <string>en</string>
-            <key>CFBundleExecutable</key>
-            <string>animus-desktop</string>
-            <key>CFBundleIdentifier</key>
-            <string>wiki.veritas.animus</string>
-            <key>CFBundleInfoDictionaryVersion</key>
-            <string>6.0</string>
-            <key>CFBundleName</key>
-            <string>Animus</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
-            <key>CFBundleShortVersionString</key>
-            <string>${VERSION}</string>
-            <key>CFBundleVersion</key>
-            <string>${VERSION}</string>
-            <key>LSMinimumSystemVersion</key>
-            <string>14.0</string>
-            <key>NSHighResolutionCapable</key>
-            <true/>
-          </dict>
-          </plist>
-          PLIST
-          tar -C dist -czf "dist/Animus-${TAG}-darwin-arm64.tar.gz" Animus.app
-          (cd dist && zip -r -q "Animus-${TAG}-darwin-arm64.zip" Animus.app)
+          APP_DIR="dist/mygo/darwin-arm64/Animus.app"
+          test -d "${APP_DIR}"
+          test -f "${APP_DIR}/Contents/Info.plist"
+          test -n "$(find "${APP_DIR}/Contents/Resources" -maxdepth 2 -name '*.icns')"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${APP_DIR}/Contents/Info.plist" | grep -qx "wiki.veritas.animus"
+          /usr/libexec/PlistBuddy -c "Print :AnimusChannel" "${APP_DIR}/Contents/Info.plist" | grep -qx "stable"
+          codesign --verify --deep --strict "${APP_DIR}"
+          COPYFILE_DISABLE=1 tar -C dist/mygo/darwin-arm64 -czf "dist/Animus-${TAG}-darwin-arm64.tar.gz" Animus.app
+          ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "dist/Animus-${TAG}-darwin-arm64.zip"
+          ls -lh "dist/Animus-${TAG}-darwin-arm64.tar.gz" "dist/Animus-${TAG}-darwin-arm64.zip"
 
       - uses: actions/upload-artifact@v4
         with:
