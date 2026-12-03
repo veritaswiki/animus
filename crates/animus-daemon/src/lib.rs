@@ -68,10 +68,6 @@ pub use server::{
     verify_uds_stream_peer_cred, RunningDaemonServer,
 };
 pub use state::{ApprovalRecord, ApprovalStatus, ArtifactStore, DaemonState, SessionState};
-pub use v02_routes::{
-    CognitiveMemoryBackend, CoreRuntimeMemoryAdapter, CoreRuntimeSelfImproveAdapter,
-    SelfImproveBackend,
-};
 
 #[derive(Debug, Parser)]
 #[command(

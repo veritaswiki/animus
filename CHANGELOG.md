@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+### Added
+- **Cross-Host Multi-ACP Agent Mesh (`animus-acp`, `animus-daemon`, `animus-cli`, Desktop & Web)**:
+  - Unified multi-ACP provider registry & discovery across `antigravity`, `claude-code`, `codex`, `pi`, `opencode`, and `custom` with per-provider capability matrices (`streaming`, `mcpHttp`, `jsonSchemaOutput`, `interactiveSteer`, `forkSession`, and unconditional `forbidCustomAgentFlag` enforcement for Antigravity).
+  - Cross-host Mesh Control API (`/api/v1/mesh/hosts`, `/api/v1/mesh/hosts/{hostId}/agents`, `/api/v1/mesh/dispatch`, `/api/v1/mesh/sessions/{hostId}/{sessionId}/{action}`) supporting interactive control verbs (`prompt`, `steer`, `interrupt`, `fork`, `attach`, `cancel`) over local UDS, Direct A2A peers, and Cloudflare Outbound Relay WebSockets.
+  - Added `animus mesh {hosts,agents,dispatch}` and `animus hot-reload` CLI subcommands over `0600` UDS / authenticated loopback HTTP.
+- **AI-Native 4-Layer Cognitive Memory Fabric (`animus-core`, `animus-daemon`, `animus-cli`, Desktop)**:
+  - Layer 1 KV-cache-stable Hot Working Attention Frame compiler (`<= 3072 B` hard budget + deterministic SHA-256 `prefixHash` ordering).
+  - Layer 2 out-of-repo Episodic Causal Graph (`<profile>/memory/causal-graph.json`, `0600` atomic writes) with dedup/merge, hybrid recall, exponential half-life decay, and protected invariant preservation.
+  - Layer 3 Progressive L0/L1/L2 Skill Index (`skill-index.json`, synced automatically with Harness² `c6` genes) and Layer 4 Federated Gated Writeback (`AttributionVerdict::Attributed` + 3-field `LearningEdge`).
+  - Wired `GET /api/v1/memory/frame`, `GET /api/v1/memory/graph`, `POST /api/v1/memory/decay` and `animus memory {frame,graph,recall,decay,skills}` directly to `CoreRuntime`.
+- **Autonomous Self-Critique, Self-PR & Permanent Fail-Closed UI Visual Gate (`animus-core`, `animus-daemon`, `animus-cli`, Desktop & Web)**:
+  - End-to-end `SelfImproveOrchestrator` (`GET/POST /api/v1/evolve/self-improve`, `animus evolve {self-improve,runs}`) scanning transcripts, `RevertTelemetry`, `IMPOSSIBLE.md`, and `arch-check` outputs into isolated git worktree patches verified across 4 mandatory layers (`PrivacyScan`, `ArchCheck`, `UnitAndContractTests`, `ShadowReplay`) with post-reload watchdog auto-revert.
+  - Built-in permanent fail-closed UI/UX visual audit gate (`crates/animus-core/src/self_improve/ui_visual_gate.rs` + [`docs/architecture/UI_VISUAL_GATE.md`](docs/architecture/UI_VISUAL_GATE.md)) requiring `1440x900`/`1024x768`/`390x844` × `dark`/`light` real screenshots, passing interactive checks, `P0: 0 / P1: 0`, `<= 3` iteration circuit breaker, and active independent reviewer models (blocking retired `deepseek-v4.1-flash`).
+- **Route A Multicall Single Binary, Zero-Restart Hot Reload & Local Security Hardening**:
+  - Merged `animus-daemon` into the `animus` Route A Multicall binary (`animus daemon ...` subcommand + `argv[0]` symlink `animus-daemon -> animus` auto-dispatch) while preserving the standalone `<2ms` zero-async `animus-hook`.
+  - Atomic zero-downtime `POST /api/v1/hot-reload` incrementing monotonic `generation`, reloading config/genes/skills/ACP providers, and rebuilding signed A2A `AgentCard` caches with fresh ETags.
+  - Hardened local daemon transport: `0600` UDS `peer_cred()` same-UID verification, per-boot `0600` `<profile>/run/daemon.token` Bearer authentication (`ANIMUS_LOCAL_AUTH_REQUIRED`), DNS-rebinding (`Host`) & CSRF (`Origin`/`Sec-Fetch-Site`) blocks, RFC 9457 `application/problem+json` errors, and W3C `traceparent` propagation.
+- **Native GPU Desktop & Cloudflare Web Mesh Console (`desktop/`, `web/`)**:
+  - Desktop Multi-ACP Mesh Workbench, AI Memory Dashboard, Self-PR Evidence Center, and Route A dual-channel updater (`v` / `dev-v`).
+  - Web Mesh Console with host/agent switcher, `Prompt`/`Steer`/`Fork` interactive controls, Self-PR 4-layer gate approval cards, 502 error banner, and Clipboard permission-denial fallback—independently verified across 3 rounds of real Chrome visual & interactive audits (`P0: 0, P1: 0`, WCAG AA `>= 4.5:1`, 0px horizontal overflow).
+- **Contracts, Supply-Chain & Release Engineering**:
+  - Added OpenAPI 3.1 spec (`contracts/openapi/animus-daemon.openapi.yaml`), JSON Schemas (`contracts/schemas/*.schema.json`), and v0.2.0 cross-language golden fixture (`contracts/golden/v02-mesh-memory-evolve.json`).
+  - Expanded `scripts/arch-check.sh` to **11 enforceable gates** (`#![forbid(unsafe_code)]`, OpenAPI/JSON Schema validation, and 40-hex commit SHA pinning across all `.github/workflows/*.yml`).
+  - Upgraded `.github/workflows/release.yml` and `scripts/install-stable-macos.sh` with Route A Multicall packaging, `zstd -19` (`.tar.zst`) + `.tar.gz` archives, and CycloneDX 1.5 JSON SBOM generation.
+
 ## [0.1.1] - 2026-12-03
 
 ### Fixed

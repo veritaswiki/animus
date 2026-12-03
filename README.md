@@ -10,13 +10,12 @@
 
 ## Architectural Highlights
 
-1. **Pure Rust Core Daemon (`animus-daemon`) + Thin Hook Client (`animus-hook`)**
-   - Manages isolated ACP agent sessions (`--process-per-session` with isolated `--gemini-dir` & `--app-data-dir`; never passes `--agent <custom>`).
-   - Implements a **Dual-Plane MCP** model:
-     - **Control Plane (HTTP MCP, ≤ 2 tools, `< 900` tokens)**: `animus_render_ui` and `animus_control`.
-     - **Data & Long-Tail Plane (`animus mcp` CLI + `0600` UDS daemon)**: zero API tool schema tax for external MCP servers and self-evolved tools.
-   - Implements **FreeHand-inspired context engineering**: externalized `.animus/working_context.md`, isolated CAS trace storage, append-only `journal.jsonl`, `[animus-meter]` context metering, and model-initiated `context_rollover`.
-   - Implements **Harness²-inspired dual-speed self-evolution**: fast-loop zero-rollout trace capture + slow-loop shadow replay over atomic `c1..c8` gene snapshots, causal attribution (`NO_ENTRY` gate), approval lanes (`open` / `guarded` / `closed`), and `Kill Date` + `Revert Rate` pruning.
+1. **Route A Multicall Pure Rust Core (`animus` / `animus-daemon`) + Standalone `<2ms` Hook Client (`animus-hook`)**
+   - Ships a single Route A Multicall binary (`animus`, with `animus daemon ...` and `argv[0]` symlink `animus-daemon -> animus` auto-dispatch) plus an ultra-fast zero-async standalone `animus-hook` (`<2ms` cold start, `#![forbid(unsafe_code)]`, 0 `.unwrap()`/`.expect()` across all Rust production code).
+   - **Multi-ACP Agent Mesh & Zero-Restart Hot Reload**: discovers and orchestrates local and cross-host ACP providers (`antigravity`, `claude-code`, `codex`, `pi`, `opencode`, `custom`) with interactive verbs (`prompt`, `steer`, `interrupt`, `fork`, `attach`, `cancel`), hard `--agent` prohibition for Antigravity, live `POST /api/v1/hot-reload`, `0600` UDS `peer_cred()` authentication, per-boot Bearer token, and DNS-rebinding/CSRF guards.
+   - **AI-Native 4-Layer Cognitive Memory Fabric**: KV-cache-stable `<= 3 KB` Hot Working Attention Frame (`prefixHash`), persistent `0600` Episodic Causal Graph with exponential half-life decay & invariant protection, Progressive L0/L1/L2 Skill Index, and Federated Gated Writeback (`AttributionVerdict::Attributed` + 3-field `LearningEdge`).
+   - **Autonomous Self-Critique & Self-PR Loop**: diagnoses transcript/revert/`IMPOSSIBLE.md`/arch defects, patches in isolated git worktrees, enforces 4-layer verification gates (`PrivacyScan`, `ArchCheck`, `UnitAndContractTests`, `ShadowReplay`), a **permanent fail-closed UI/UX Visual Audit Gate** ([`docs/architecture/UI_VISUAL_GATE.md`](docs/architecture/UI_VISUAL_GATE.md)), and post-reload watchdog auto-revert.
+   - **Dual-Plane MCP & FreeHand Four-Track Context**: Control Plane HTTP MCP (`<= 2` tools, `< 900` tokens), Data-Plane `0600` UDS `animus mcp` CLI (zero schema tax), externalized `.animus/working_context.md`, isolated CAS traces, append-only `journal.jsonl`, `[animus-meter]`, and `context_rollover`.
 2. **MyGo Zero-CGO Native GPU Desktop Shell (`desktop/`)**
    - Native GPU shell with embedded untrusted `ui.WebView` for Tier 2 interactive micro-apps, cross-compiled cleanly from Linux to macOS Apple Silicon `.app`.
    - Connects over local UDS or remote HTTPS/SSE / Cloudflare A2A Relay without tying the daemon lifecycle to the desktop window.
@@ -101,7 +100,9 @@ Copy `config.example.toml` into `~/.animus/config.toml` (for `stable`) or `~/.an
 
 ---
 
-## Contributing & Security
+## Architecture, Contributing & Security
 
+- Read [docs/architecture/ARCHITECTURE_MAP.md](docs/architecture/ARCHITECTURE_MAP.md) for the v0.2.0 subsystem topology, 11 machine-enforced architecture gates (`scripts/arch-check.sh`), and ADRs.
+- Read [docs/architecture/UI_VISUAL_GATE.md](docs/architecture/UI_VISUAL_GATE.md) for the permanent fail-closed multi-viewport × dual-theme independent UI/UX visual audit gate.
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) for the `Git + PR` workflow and one-way release promotion process.
 - Read [SECURITY.md](SECURITY.md) for the Varlock placeholder proxy, sandboxing guarantees, and disclosure policy.

@@ -12,7 +12,7 @@ function readWorkspaceVersion() {
   } catch {
     // Fallback if built outside workspace
   }
-  return "0.1.1";
+  return "0.2.0";
 }
 
 export const WORKSPACE_VERSION = readWorkspaceVersion();

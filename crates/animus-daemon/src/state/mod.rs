@@ -25,6 +25,7 @@ use animus_core::evolution::EvolutionEngine;
 use animus_core::fs_util::{ensure_private_dir, write_private_file};
 use animus_core::gene_store::GeneStore;
 use animus_core::profile::list_config_backups;
+use animus_core::self_improve::SelfImproveOrchestrator;
 use animus_core::CoreRuntime;
 use animus_protocol::{
     Channel, ChannelSpec, DaemonStreamEvent, ProfileConfig, StreamResponse, Task,
@@ -38,10 +39,6 @@ use crate::crypto::DeviceIdentity;
 use crate::error::DaemonError;
 use crate::mesh::MeshRegistry;
 use crate::security_mw::is_local_auth_required_env;
-use crate::v02_routes::{
-    CognitiveMemoryBackend, CoreRuntimeMemoryAdapter, CoreRuntimeSelfImproveAdapter,
-    SelfImproveBackend,
-};
 
 pub use approvals::{ApprovalDecisionInput, ApprovalRecord, ApprovalStatus, BoundedNonceSet};
 pub use artifacts::{ArtifactStore, StoredArtifactMeta};
@@ -139,8 +136,7 @@ pub struct DaemonState {
     pub evolution: EvolutionEngine,
     pub gene_store: GeneStore,
     pub mesh: MeshRegistry,
-    pub v02_memory: Arc<dyn CognitiveMemoryBackend>,
-    pub v02_self_improve: Arc<dyn SelfImproveBackend>,
+    self_improve_override: StdRwLock<Option<Arc<SelfImproveOrchestrator>>>,
     pub local_auth_token: String,
     pub local_auth_token_path: PathBuf,
     pub local_auth_required: AtomicBool,
@@ -228,8 +224,7 @@ impl DaemonState {
             evolution,
             gene_store,
             mesh,
-            v02_memory: Arc::new(CoreRuntimeMemoryAdapter::new()),
-            v02_self_improve: Arc::new(CoreRuntimeSelfImproveAdapter::new()),
+            self_improve_override: StdRwLock::new(None),
             local_auth_token,
             local_auth_token_path,
             local_auth_required: AtomicBool::new(local_auth_required),
@@ -253,6 +248,41 @@ impl DaemonState {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Returns a live [`CoreRuntime`] view anchored on this daemon's isolated [`ChannelSpec`]
+    /// and current hot-reloaded [`ProfileConfig`].
+    pub fn live_core_runtime(&self) -> CoreRuntime {
+        CoreRuntime {
+            spec: self.spec.clone(),
+            config: self.current_config(),
+        }
+    }
+
+    /// Returns the active [`SelfImproveOrchestrator`] (production [`CoreRuntime`] orchestrator
+    /// by default, or an injected test orchestrator when configured).
+    pub fn self_improve_orchestrator(&self) -> Arc<SelfImproveOrchestrator> {
+        if let Some(custom) = self
+            .self_improve_override
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return custom;
+        }
+        Arc::new(self.live_core_runtime().open_self_improve_orchestrator())
+    }
+
+    /// Installs or clears a custom [`SelfImproveOrchestrator`] (primarily for deterministic
+    /// end-to-end testing of worktree patching, 4-layer gates, and fail-closed UI visual audits).
+    pub fn set_self_improve_orchestrator(
+        &self,
+        orchestrator: Option<Arc<SelfImproveOrchestrator>>,
+    ) {
+        *self
+            .self_improve_override
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = orchestrator;
     }
 
     /// Atomically swaps the live [`ProfileConfig`] during zero-restart hot reload.

@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 animus-core = { workspace = true }
+animus-daemon = { workspace = true }
 animus-protocol = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }

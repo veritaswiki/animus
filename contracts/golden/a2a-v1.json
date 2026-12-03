@@ -93,7 +93,7 @@
         "url": "https://app.animus.wiki/a2a/dev-golden"
       }
     ],
-    "version": "0.1.1"
+    "version": "0.2.0"
   },
   "approvalChallenge": {
     "action": "evolution.apply",

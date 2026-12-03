@@ -411,7 +411,7 @@ export function defaultCapabilitiesForProvider(provider: AcpProviderKind): AcpPr
 export function normalizeMeshAgents(
   hostId: string,
   rawAgents: unknown,
-  fallbackVersion = "0.1.1",
+  fallbackVersion = "0.2.0",
 ): MeshAgentDescriptor[] {
   if (!Array.isArray(rawAgents)) return [];
   const dedup = new Map<string, MeshAgentDescriptor>();

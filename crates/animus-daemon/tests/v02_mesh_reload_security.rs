@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use animus_acp::{AcpProcessConfig, AcpWarmPool, MockTransportFactory};
 use animus_core::gene_store::{GeneAsset, GeneCommitPolicy};
-use animus_core::profile::{init_profile, write_private_file};
+use animus_core::profile::{evolution_dir_for, init_profile, memory_dir_for, write_private_file};
+use animus_core::self_improve::{
+    MockGateRunner, MockPatchExecutor, MockPrPublisher, SelfImproveOrchestrator,
+};
 use animus_daemon::crypto::verify_agent_card_signature;
 use animus_daemon::{
     parse_local_auth_required_value, run_daemon_cli_args, start_dual_server, verify_uds_peer_uid,
@@ -12,9 +15,9 @@ use animus_daemon::{
 };
 use animus_protocol::a2a::{AgentCard, RelayEnvelope, RelayFrame};
 use animus_protocol::{
-    AcpProviderKind, AiMemoryFrame, Channel, ChannelSpec, GeneComponent, HotReloadReport,
-    MemoryDecayReport, MemoryGraphResponse, MeshAgentDescriptor, MeshAgentStatus,
-    MeshControlAction, MeshDispatchResponse, MeshDispatchStatus, MeshHostSummary,
+    AcpProviderKind, AiMemoryFrame, AttributionVerdict, CausalMemoryEdge, Channel, ChannelSpec,
+    GeneComponent, HotReloadReport, MemoryDecayReport, MemoryGraphResponse, MeshAgentDescriptor,
+    MeshAgentStatus, MeshControlAction, MeshDispatchResponse, MeshDispatchStatus, MeshHostSummary,
     MeshHostsResponse, MeshTransportKind, ProfileConfig, SelfImproveResponse, SelfPrStage,
 };
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
@@ -791,6 +794,47 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
         )
         .unwrap();
 
+    // Seed Layer 2 persistent causal edges directly via CoreRuntime (1 protected invariant + 1 stale).
+    let now_ts = Utc::now().to_rfc3339();
+    let stale_ts = (Utc::now() - chrono::Duration::days(60)).to_rfc3339();
+    let core_rt = state.live_core_runtime();
+    core_rt
+        .record_causal_edge(CausalMemoryEdge {
+            edge_id: "edge-mesh-inv".to_string(),
+            symptom: "mesh dispatch timeout".to_string(),
+            root_cause: "unbounded retry backoff".to_string(),
+            invariant: "Cap mesh dispatch retry budget".to_string(),
+            verification: "cargo test -p animus-daemon".to_string(),
+            blast_radius: "crates/animus-daemon/src/mesh.rs".to_string(),
+            utility_score: 0.92,
+            surprise_weight: 0.80,
+            prevented_failures: 3,
+            hit_count: 4,
+            created_at: now_ts.clone(),
+            last_used_at: now_ts,
+            attribution_verdict: AttributionVerdict::Attributed,
+            promoted_to_federated: false,
+        })
+        .unwrap();
+    core_rt
+        .record_causal_edge(CausalMemoryEdge {
+            edge_id: "edge-stale-noise".to_string(),
+            symptom: "stale transient flake".to_string(),
+            root_cause: "transient".to_string(),
+            invariant: "ignore transient".to_string(),
+            verification: "none".to_string(),
+            blast_radius: "misc".to_string(),
+            utility_score: 0.20,
+            surprise_weight: 0.10,
+            prevented_failures: 0,
+            hit_count: 1,
+            created_at: stale_ts.clone(),
+            last_used_at: stale_ts,
+            attribution_verdict: AttributionVerdict::Attributed,
+            promoted_to_federated: false,
+        })
+        .unwrap();
+
     // 1. GET /api/v1/memory/frame validates <= 3072 bytes & stable prefix ordering!
     let frame: AiMemoryFrame = http
         .get(format!(
@@ -815,7 +859,7 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
         .unwrap();
     assert_eq!(bad_frame.status(), 400);
 
-    // 2. GET /api/v1/memory/graph exposes C6 skill index
+    // 2. GET /api/v1/memory/graph exposes persisted 0600 causal edges + synced C6 skill index
     let graph: MemoryGraphResponse = http
         .get(format!("{base_url}/api/v1/memory/graph"))
         .send()
@@ -824,11 +868,27 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
         .json()
         .await
         .unwrap();
+    assert_eq!(graph.total_edges, 2);
     assert_eq!(graph.skills.len(), 1);
     assert_eq!(graph.skills[0].name, "mesh");
 
-    // 3. POST /api/v1/memory/decay works & validates inputs
-    let decay: MemoryDecayReport = http
+    let causal_path = memory_dir_for(&state.spec).join("causal-graph.json");
+    let skill_path = memory_dir_for(&state.spec).join("skill-index.json");
+    assert_eq!(
+        std::fs::metadata(&causal_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(&skill_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // 3. POST /api/v1/memory/decay dry-run + live prune persist to CoreRuntime CausalGraphStore
+    let decay_dry: MemoryDecayReport = http
         .post(format!("{base_url}/api/v1/memory/decay"))
         .json(&serde_json::json!({
             "halfLifeDays": 14.0,
@@ -841,7 +901,27 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
         .json()
         .await
         .unwrap();
-    assert!(decay.dry_run);
+    assert!(decay_dry.dry_run);
+    assert_eq!(decay_dry.evaluated_edges, 2);
+    assert_eq!(decay_dry.preserved_invariants, 1);
+    assert_eq!(decay_dry.pruned_edges, 1);
+
+    let decay_live: MemoryDecayReport = http
+        .post(format!("{base_url}/api/v1/memory/decay"))
+        .json(&serde_json::json!({
+            "halfLifeDays": 14.0,
+            "pruneThreshold": 0.15,
+            "dryRun": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!decay_live.dry_run);
+    assert_eq!(decay_live.pruned_edges, 1);
+    assert_eq!(core_rt.list_causal_edges().unwrap().len(), 1);
 
     let bad_decay = http
         .post(format!("{base_url}/api/v1/memory/decay"))
@@ -851,7 +931,26 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
         .unwrap();
     assert_eq!(bad_decay.status(), 400);
 
-    // 4. POST /api/v1/evolve/self-improve defaults to fail-safe dryRun=true
+    // 4a. Clean profile POST /api/v1/evolve/self-improve defaults to dryRun=true with 0 defects
+    let clean_dry: SelfImproveResponse = http
+        .post(format!("{base_url}/api/v1/evolve/self-improve"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(clean_dry.dry_run);
+    assert_eq!(clean_dry.diagnosed_defects, 0);
+    assert!(clean_dry.runs.is_empty());
+
+    // 4b. Seed a real RevertTelemetry breach -> dryRun=true diagnoses and persists DryRunComplete!
+    for i in 0..4 {
+        state
+            .evolution
+            .record_applied_outcome(format!("prop-revert-{i}"), GeneComponent::C8, i < 3, None)
+            .unwrap();
+    }
     let dry_run: SelfImproveResponse = http
         .post(format!("{base_url}/api/v1/evolve/self-improve"))
         .send()
@@ -863,9 +962,56 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
     assert!(dry_run.dry_run);
     assert_eq!(dry_run.runs.len(), 1);
     assert_eq!(dry_run.runs[0].stage, SelfPrStage::DryRunComplete);
-    assert!(dry_run.runs[0].all_gates_passed());
 
-    // Non-dry-run under Guarded lane creates a real Guarded approval challenge!
+    // 4c. Permanent Fail-Closed UI Visual Audit Gate enforced through daemon HTTP route!
+    let evo_dir = evolution_dir_for(&state.spec);
+    let ui_reject_orch = SelfImproveOrchestrator::with_components(
+        &evo_dir,
+        state.current_config().evolution,
+        Arc::new(
+            MockPatchExecutor::with_diff(
+                "diff --git a/web/app/public/styles.css b/web/app/public/styles.css\n+body { color: #fff; }\n",
+            )
+            .with_changed_files(vec!["web/app/public/styles.css".to_string()]),
+        ),
+        Arc::new(MockGateRunner::all_pass()),
+        Arc::new(MockPrPublisher::default()),
+    );
+    state.set_self_improve_orchestrator(Some(Arc::new(ui_reject_orch)));
+
+    let ui_blocked: SelfImproveResponse = http
+        .post(format!("{base_url}/api/v1/evolve/self-improve"))
+        .json(&serde_json::json!({
+            "dryRun": false,
+            "autoOpenPr": true,
+            "provider": "antigravity"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ui_blocked.runs.len(), 1);
+    assert_eq!(ui_blocked.runs[0].stage, SelfPrStage::Rejected);
+    assert!(ui_blocked.runs[0].summary.contains("UI visual audit gate"));
+    assert!(ui_blocked.runs[0].approval_challenge_id.is_none());
+
+    // 4d. Valid non-UI patch passes all 4 gates -> opens PR & binds real Guarded approval challenge!
+    let pass_orch = SelfImproveOrchestrator::with_components(
+        &evo_dir,
+        state.current_config().evolution,
+        Arc::new(
+            MockPatchExecutor::with_diff(
+                "diff --git a/crates/animus-core/src/evolution.rs b/crates/animus-core/src/evolution.rs\n+// hardened telemetry window\n",
+            )
+            .with_changed_files(vec!["crates/animus-core/src/evolution.rs".to_string()]),
+        ),
+        Arc::new(MockGateRunner::all_pass()),
+        Arc::new(MockPrPublisher::default()),
+    );
+    state.set_self_improve_orchestrator(Some(Arc::new(pass_orch)));
+
     let guarded: SelfImproveResponse = http
         .post(format!("{base_url}/api/v1/evolve/self-improve"))
         .json(&serde_json::json!({
@@ -880,10 +1026,23 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
         .await
         .unwrap();
     assert!(!guarded.dry_run);
+    assert_eq!(guarded.runs.len(), 1);
     assert_eq!(guarded.runs[0].stage, SelfPrStage::AwaitingApproval);
+    assert!(guarded.runs[0].all_gates_passed());
+    assert_eq!(guarded.runs[0].pr_number, Some(100));
     assert!(guarded.runs[0].approval_challenge_id.is_some());
+    assert!(state
+        .approvals
+        .read()
+        .await
+        .contains_key(guarded.runs[0].approval_challenge_id.as_ref().unwrap()));
 
-    // GET /api/v1/evolve/self-improve lists both recorded runs
+    // Verify 0600 self-pr-runs.json persistence & GET /api/v1/evolve/self-improve listing
+    let runs_file = evo_dir.join("self-pr-runs.json");
+    assert_eq!(
+        std::fs::metadata(&runs_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     let listed: SelfImproveResponse = http
         .get(format!("{base_url}/api/v1/evolve/self-improve"))
         .send()
@@ -892,7 +1051,7 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
         .json()
         .await
         .unwrap();
-    assert_eq!(listed.runs.len(), 2);
+    assert_eq!(listed.runs.len(), 3);
 
     srv.shutdown().await;
 }
