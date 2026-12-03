@@ -1,0 +1,469 @@
+/**
+ * Cross-Language Golden Contract Verification Suite (TypeScript / JS vs Rust SSOT).
+ *
+ * Directly consumes all 5 authoritative vectors from repository root `contracts/golden/*.json`:
+ * 1. `channel-specs.json`
+ * 2. `genui-cards.json`
+ * 3. `a2a-v1.json`
+ * 4. `daemon-api.json`
+ * 5. `approval-attestation-vector.json` (byte-exact RFC 8785 JCS + WebCrypto Ed25519 verification)
+ */
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import test from "node:test";
+import {
+  A2A_ERROR_CODES,
+  A2A_HEADER_EXTENSIONS,
+  A2A_HEADER_VERSION,
+  A2A_MEDIA_TYPE,
+  A2A_METHODS,
+  A2A_SPEC_RELEASE,
+  A2A_WIRE_VERSION,
+  AGENT_CARD_WELL_KNOWN_PATH,
+  ALL_A2A_METHODS,
+  ANIMUS_VERSION,
+  EXTENSIONS,
+  JSON_RPC_VERSION,
+  validateMessage,
+  validatePart,
+  validateStreamResponse,
+  type ApprovalAttestation,
+  type ApprovalChallenge,
+  type StreamResponse,
+} from "../src/shared/a2a.ts";
+import {
+  DEFAULT_MAX_INLINE_HEIGHT_PX,
+  FORBIDDEN_TIER2_HTML_TOKENS,
+  MAX_TIER2_HTML_BYTES,
+  TIER2_IFRAME_SANDBOX,
+  TIER2_SRCDOC_CSP,
+  buildSandboxedTier2Srcdoc,
+  validateTier2Html,
+  validateTier2Widget,
+  type CardSchema,
+  type Tier2Widget,
+} from "../src/shared/genui.ts";
+import { extractApprovalChallenge } from "../src/worker/do/session/approval.ts";
+import {
+  APPROVAL_ATTESTATION_DOMAIN,
+  HubSigner,
+  base64Encode,
+  base64UrlDecode,
+  buildApprovalAttestationTranscript,
+  canonicalizeJson,
+  sha256Hex,
+  verifyApprovalAttestationWithPublicKey,
+} from "../src/worker/security/crypto.ts";
+
+const REPO_ROOT = resolve(import.meta.dirname, "../../..");
+const GOLDEN_DIR = resolve(REPO_ROOT, "contracts/golden");
+
+function loadGolden<T>(filename: string): T {
+  return JSON.parse(readFileSync(resolve(GOLDEN_DIR, filename), "utf8")) as T;
+}
+
+test("Golden Contract [1/5]: channel-specs.json matches Web UI, Docs, Scripts & .env.example", () => {
+  interface ChannelSpecGolden {
+    schemaVersion: string;
+    envVars: { channel: string; profileDir: string };
+    channels: {
+      dev: {
+        http_port: number;
+        http_bind_addr: string;
+        macos_bundle_id: string;
+        macos_app_name: string;
+        systemd_service: string;
+        launchd_plist: string;
+        daemon_binary_name: string;
+        app_data_dir: string;
+      };
+      stable: {
+        http_port: number;
+        http_bind_addr: string;
+        macos_bundle_id: string;
+        macos_app_name: string;
+        systemd_service: string;
+        launchd_plist: string;
+        daemon_binary_name: string;
+        app_data_dir: string;
+      };
+    };
+  }
+
+  const golden = loadGolden<ChannelSpecGolden>("channel-specs.json");
+  assert.equal(golden.schemaVersion, "1.0");
+  assert.equal(golden.channels.dev.http_port, 17421);
+  assert.equal(golden.channels.stable.http_port, 17420);
+
+  const envExample = readFileSync(resolve(REPO_ROOT, ".env.example"), "utf8");
+  assert.ok(envExample.includes(golden.envVars.channel));
+  assert.ok(envExample.includes(golden.envVars.profileDir));
+
+  const indexHtml = readFileSync(resolve(REPO_ROOT, "web/app/public/index.html"), "utf8");
+  assert.ok(indexHtml.includes(String(golden.channels.dev.http_port)));
+  assert.ok(indexHtml.includes(String(golden.channels.stable.http_port)));
+
+  const devScript = readFileSync(resolve(REPO_ROOT, "scripts/dev-ctyun.sh"), "utf8");
+  assert.ok(devScript.includes(golden.channels.dev.http_bind_addr));
+  assert.ok(devScript.includes(golden.channels.dev.systemd_service));
+  assert.ok(devScript.includes(golden.channels.dev.app_data_dir));
+  assert.ok(devScript.includes(golden.channels.dev.daemon_binary_name));
+
+  const macosScript = readFileSync(resolve(REPO_ROOT, "scripts/install-stable-macos.sh"), "utf8");
+  assert.ok(macosScript.includes(golden.channels.stable.macos_app_name));
+  assert.ok(macosScript.includes(golden.channels.stable.macos_bundle_id));
+  assert.ok(macosScript.includes(golden.channels.stable.daemon_binary_name));
+
+  const docsPages = readFileSync(resolve(REPO_ROOT, "web/docs/src/pages.mjs"), "utf8");
+  for (const ch of [golden.channels.dev, golden.channels.stable]) {
+    assert.ok(docsPages.includes(ch.http_bind_addr));
+    assert.ok(docsPages.includes(ch.macos_bundle_id));
+    assert.ok(docsPages.includes(ch.systemd_service));
+    assert.ok(docsPages.includes(ch.launchd_plist));
+    assert.ok(docsPages.includes(ch.app_data_dir));
+  }
+});
+
+test("Golden Contract [2/5]: genui-cards.json locks all 7 Tier 1 blocks, Tier 2 forbidden tokens & positive/negative cases", async () => {
+  interface GenUiGolden {
+    schemaVersion: string;
+    cardSchemaAll7: CardSchema;
+    genUiModes: string[];
+    tier2Constraints: {
+      defaultMaxInlineHeightPx: number;
+      maxHtmlBytes: number;
+      iframeSandbox: string;
+      srcdocCsp: string;
+      forbiddenPatterns: Array<{ token: string; reason: string }>;
+    };
+    tier2InvalidHtmlCases: Array<{ id: string; html: string; expectedToken: string }>;
+    tier2InvalidWidgets: Tier2Widget[];
+    tier2ValidWidgets: Tier2Widget[];
+    uiArtifactRef: { ui_artifact_id: string; kind: string; summary: string; content_sha256: string };
+  }
+
+  const golden = loadGolden<GenUiGolden>("genui-cards.json");
+  const sharedPolicy = await import(resolve(REPO_ROOT, "web/shared/genui-policy.js"));
+
+  // Constants parity across Rust golden -> web/shared/genui-policy.js -> web/app/src/shared/genui.ts
+  assert.equal(TIER2_IFRAME_SANDBOX, golden.tier2Constraints.iframeSandbox);
+  assert.equal(sharedPolicy.TIER2_IFRAME_SANDBOX, golden.tier2Constraints.iframeSandbox);
+  assert.equal(TIER2_SRCDOC_CSP, golden.tier2Constraints.srcdocCsp);
+  assert.equal(sharedPolicy.TIER2_SRCDOC_CSP, golden.tier2Constraints.srcdocCsp);
+  assert.equal(MAX_TIER2_HTML_BYTES, golden.tier2Constraints.maxHtmlBytes);
+  assert.equal(DEFAULT_MAX_INLINE_HEIGHT_PX, golden.tier2Constraints.defaultMaxInlineHeightPx);
+
+  assert.deepEqual(
+    FORBIDDEN_TIER2_HTML_TOKENS.map(([token, reason]) => ({ token, reason })),
+    golden.tier2Constraints.forbiddenPatterns,
+  );
+
+  // All 7 Tier 1 CardSchema blocks
+  assert.equal(golden.cardSchemaAll7.blocks.length, 7);
+  assert.deepEqual(
+    golden.cardSchemaAll7.blocks.map((b) => b.type),
+    ["summary", "kpi_row", "compare_table", "diff_approval", "dag_status", "code_block", "action_bar"],
+  );
+
+  // Negative HTML cases (all 5 forbidden tokens)
+  for (const tc of golden.tier2InvalidHtmlCases) {
+    const res = validateTier2Html(tc.html);
+    assert.equal(res.ok, false, `Expected golden invalid HTML '${tc.id}' to be rejected`);
+    const browserRes = sharedPolicy.validateTier2Html(tc.html);
+    assert.equal(browserRes.ok, false, `Expected browser policy to reject '${tc.id}'`);
+  }
+
+  // Size limit enforcement (256 KiB cap)
+  const oversized = `<p>${"x".repeat(golden.tier2Constraints.maxHtmlBytes + 1)}</p>`;
+  assert.equal(validateTier2Html(oversized).ok, false);
+
+  // Negative Tier 2 widgets
+  for (const badWidget of golden.tier2InvalidWidgets) {
+    assert.equal(
+      validateTier2Widget(badWidget).ok,
+      false,
+      `Expected invalid widget '${badWidget.title}' to be rejected`,
+    );
+  }
+
+  // Positive Tier 2 widgets
+  for (const goodWidget of golden.tier2ValidWidgets) {
+    assert.equal(
+      validateTier2Widget(goodWidget).ok,
+      true,
+      `Expected valid widget '${goodWidget.title}' to pass`,
+    );
+    if (goodWidget.kind === "html_widget") {
+      const srcdoc = buildSandboxedTier2Srcdoc(goodWidget.html, golden.uiArtifactRef.ui_artifact_id);
+      assert.ok(srcdoc.includes(golden.tier2Constraints.srcdocCsp));
+      assert.ok(srcdoc.includes(goodWidget.html));
+    }
+  }
+});
+
+test("Golden Contract [3/5]: a2a-v1.json locks all 11 methods, 16 error codes, Extension URIs, flat Parts & StreamResponses", () => {
+  interface A2aGolden {
+    constants: {
+      agentCardWellKnownPath: string;
+      wireVersion: string;
+      specRelease: string;
+      mediaType: string;
+      headerVersion: string;
+      headerExtensions: string;
+      jsonRpcVersion: string;
+      methods: Record<string, string>;
+      errorCodes: Record<string, number>;
+      extensions: {
+        genuiV1: string;
+        guardedApprovalV1: string;
+        opsControlV1: string;
+        bindingRelayWsV1: string;
+      };
+      mediaTypes: {
+        card: string;
+        uiTemplate: string;
+        htmlWidgetRef: string;
+        approvalChallenge: string;
+        approvalDecision: string;
+      };
+    };
+    agentCard: { version: string; defaultOutputModes: string[] };
+    parts: Array<Record<string, unknown>>;
+    sendMessageRequest: { message: Record<string, unknown> };
+    streamResponses: StreamResponse[];
+    approvalChallenge: ApprovalChallenge;
+  }
+
+  const golden = loadGolden<A2aGolden>("a2a-v1.json");
+  const c = golden.constants;
+
+  assert.equal(AGENT_CARD_WELL_KNOWN_PATH, c.agentCardWellKnownPath);
+  assert.equal(A2A_WIRE_VERSION, c.wireVersion);
+  assert.equal(A2A_SPEC_RELEASE, c.specRelease);
+  assert.equal(A2A_MEDIA_TYPE, c.mediaType);
+  assert.equal(A2A_HEADER_VERSION, c.headerVersion);
+  assert.equal(A2A_HEADER_EXTENSIONS, c.headerExtensions);
+  assert.equal(JSON_RPC_VERSION, c.jsonRpcVersion);
+  assert.equal(golden.agentCard.version, ANIMUS_VERSION);
+
+  // All 11 PascalCase methods
+  assert.equal(ALL_A2A_METHODS.size, 11);
+  assert.deepEqual(
+    Object.values(A2A_METHODS).sort(),
+    Object.values(c.methods).sort(),
+  );
+
+  // All 16 error codes
+  assert.deepEqual(
+    {
+      jsonParseError: A2A_ERROR_CODES.JSON_PARSE_ERROR,
+      invalidRequest: A2A_ERROR_CODES.INVALID_REQUEST,
+      methodNotFound: A2A_ERROR_CODES.METHOD_NOT_FOUND,
+      invalidParams: A2A_ERROR_CODES.INVALID_PARAMS,
+      internalError: A2A_ERROR_CODES.INTERNAL_ERROR,
+      taskNotFound: A2A_ERROR_CODES.TASK_NOT_FOUND,
+      taskNotCancelable: A2A_ERROR_CODES.TASK_NOT_CANCELABLE,
+      pushNotificationNotSupported: A2A_ERROR_CODES.PUSH_NOTIFICATION_NOT_SUPPORTED,
+      unsupportedOperation: A2A_ERROR_CODES.UNSUPPORTED_OPERATION,
+      contentTypeNotSupported: A2A_ERROR_CODES.CONTENT_TYPE_NOT_SUPPORTED,
+      invalidAgentResponse: A2A_ERROR_CODES.INVALID_AGENT_RESPONSE,
+      extendedAgentCardNotConfigured: A2A_ERROR_CODES.EXTENDED_AGENT_CARD_NOT_CONFIGURED,
+      extensionSupportRequired: A2A_ERROR_CODES.EXTENSION_SUPPORT_REQUIRED,
+      versionNotSupported: A2A_ERROR_CODES.VERSION_NOT_SUPPORTED,
+      harnessOffline: A2A_ERROR_CODES.HARNESS_OFFLINE,
+      approvalRequired: A2A_ERROR_CODES.APPROVAL_REQUIRED,
+    },
+    c.errorCodes,
+  );
+
+  // All 4 Extension URIs + all 5 MediaTypes including MEDIA_TYPE_APPROVAL_DECISION
+  assert.equal(EXTENSIONS.GENUI_V1, c.extensions.genuiV1);
+  assert.equal(EXTENSIONS.GUARDED_APPROVAL_V1, c.extensions.guardedApprovalV1);
+  assert.equal(EXTENSIONS.OPS_CONTROL_V1, c.extensions.opsControlV1);
+  assert.equal(EXTENSIONS.BINDING_RELAY_WS_V1, c.extensions.bindingRelayWsV1);
+  assert.equal(EXTENSIONS.MEDIA_TYPE_CARD, c.mediaTypes.card);
+  assert.equal(EXTENSIONS.MEDIA_TYPE_UI_TEMPLATE, c.mediaTypes.uiTemplate);
+  assert.equal(EXTENSIONS.MEDIA_TYPE_HTML_WIDGET_REF, c.mediaTypes.htmlWidgetRef);
+  assert.equal(EXTENSIONS.MEDIA_TYPE_APPROVAL_CHALLENGE, c.mediaTypes.approvalChallenge);
+  assert.equal(EXTENSIONS.MEDIA_TYPE_APPROVAL_DECISION, c.mediaTypes.approvalDecision);
+  assert.ok(golden.agentCard.defaultOutputModes.includes(EXTENSIONS.MEDIA_TYPE_APPROVAL_DECISION));
+
+  // All 4 flat Parts (zero `kind`)
+  assert.equal(golden.parts.length, 4);
+  for (const part of golden.parts) {
+    assert.equal("kind" in part, false);
+    assert.equal(validatePart(part), null);
+  }
+
+  // SendMessage request message
+  assert.equal(validateMessage(golden.sendMessageRequest.message), null);
+
+  // All 4 StreamResponse variants
+  assert.equal(golden.streamResponses.length, 4);
+  for (const sr of golden.streamResponses) {
+    assert.equal(validateStreamResponse(sr), null);
+  }
+
+  // ApprovalChallenge extraction
+  const challengeFrame: StreamResponse = {
+    statusUpdate: {
+      taskId: golden.approvalChallenge.taskId,
+      contextId: "ctx-golden-001",
+      status: {
+        state: "TASK_STATE_INPUT_REQUIRED",
+        message: {
+          messageId: "m-golden-challenge",
+          role: "ROLE_AGENT",
+          parts: [
+            {
+              data: golden.approvalChallenge,
+              mediaType: EXTENSIONS.MEDIA_TYPE_APPROVAL_CHALLENGE,
+            },
+          ],
+        },
+      },
+    },
+  };
+  const extracted = extractApprovalChallenge(challengeFrame);
+  assert.deepEqual(extracted, golden.approvalChallenge);
+});
+
+test("Golden Contract [4/5]: daemon-api.json locks versions, widgetActionRequest, streamEvents & attestation parity", async () => {
+  interface DaemonApiGolden {
+    healthResponse: { version: string; channel: string; bindAddr: string };
+    opsStatusResponse: { daemonVersion: string; channel: string; bindAddr: string };
+    approvalDecideRequest: {
+      decision: string;
+      diffSha256: string;
+      nonce: string;
+      attestation: ApprovalAttestation;
+    };
+    widgetActionRequest: { actionId: string; payload: Record<string, unknown> };
+    widgetActionResponse: { accepted: boolean; artifactId: string };
+    streamEvents: Array<Record<string, unknown>>;
+  }
+
+  const golden = loadGolden<DaemonApiGolden>("daemon-api.json");
+  const attVector = loadGolden<{ publicKeyB64Url: string; keyId: string }>(
+    "approval-attestation-vector.json",
+  );
+
+  assert.equal(golden.healthResponse.version, ANIMUS_VERSION);
+  assert.equal(golden.opsStatusResponse.daemonVersion, ANIMUS_VERSION);
+  assert.equal(typeof golden.widgetActionRequest.actionId, "string");
+  assert.equal(typeof golden.widgetActionRequest.payload, "object");
+  assert.equal(golden.streamEvents.length, 12);
+
+  // Embedded GenUI widget event passes shared Tier 2 validator
+  const widgetEv = golden.streamEvents.find((e) => e.event === "gen_ui_widget") as
+    | { widget: Tier2Widget }
+    | undefined;
+  assert.ok(widgetEv);
+  assert.equal(validateTier2Widget(widgetEv.widget).ok, true);
+
+  // Approval attestation inside daemon-api.json verifies against Rust Ed25519 golden public key
+  const verified = await verifyApprovalAttestationWithPublicKey(
+    golden.approvalDecideRequest.attestation,
+    base64UrlDecode(attVector.publicKeyB64Url),
+    attVector.keyId,
+  );
+  assert.equal(verified, true);
+});
+
+test("Golden Contract [5/5]: approval-attestation-vector.json byte-exact RFC 8785 JCS + WebCrypto Ed25519 parity with Rust", async () => {
+  interface AttestationVector {
+    alg: string;
+    domain: string;
+    keyId: string;
+    testSeedB64Url: string;
+    publicKeyB64Url: string;
+    diffContent: string;
+    diffSha256: string;
+    canonicalJcsPayload: string;
+    signingInputUtf8: string;
+    signingInputSha256Hex: string;
+    signatureB64Url: string;
+    attestation: ApprovalAttestation;
+    jcsEdgeCases: Array<{ id: string; input: unknown; expectedJcs: string }>;
+  }
+
+  const vec = loadGolden<AttestationVector>("approval-attestation-vector.json");
+
+  // 1. All RFC 8785 JCS edge cases (nested sort, -0 -> 0, UTF-16 code unit ordering)
+  for (const edge of vec.jcsEdgeCases) {
+    assert.equal(
+      canonicalizeJson(edge.input),
+      edge.expectedJcs,
+      `JCS edge case '${edge.id}' diverged from Rust`,
+    );
+  }
+
+  // 2. Domain prefix, diff SHA-256, JCS canonical payload, and .000Z signing transcript
+  assert.equal(vec.alg, "EdDSA");
+  assert.equal(APPROVAL_ATTESTATION_DOMAIN, vec.domain);
+  assert.equal(await sha256Hex(vec.diffContent), vec.diffSha256);
+  assert.equal(canonicalizeJson(vec.attestation.payload), vec.canonicalJcsPayload);
+  assert.equal(buildApprovalAttestationTranscript(vec.attestation.payload), vec.signingInputUtf8);
+  assert.equal(await sha256Hex(vec.signingInputUtf8), vec.signingInputSha256Hex);
+  assert.match(vec.attestation.payload.issuedAt, /\.000Z$/);
+  assert.match(vec.attestation.payload.expiresAt, /\.000Z$/);
+
+  // 3. Verify Rust-generated Ed25519 signature using WebCrypto
+  const pubKeyRaw = base64UrlDecode(vec.publicKeyB64Url);
+  assert.equal(pubKeyRaw.byteLength, 32);
+  assert.equal(
+    await verifyApprovalAttestationWithPublicKey(vec.attestation, pubKeyRaw, vec.keyId),
+    true,
+  );
+
+  // 4. Deterministic byte-for-byte re-signing using RFC 8410 Ed25519 PKCS#8 DER wrapper around raw 32B test seed
+  const seedRaw = base64UrlDecode(vec.testSeedB64Url);
+  assert.equal(seedRaw.byteLength, 32);
+  const ED25519_PKCS8_PREFIX = new Uint8Array([
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+  ]);
+  const pkcs8Der = new Uint8Array(ED25519_PKCS8_PREFIX.length + seedRaw.length);
+  pkcs8Der.set(ED25519_PKCS8_PREFIX, 0);
+  pkcs8Der.set(seedRaw, ED25519_PKCS8_PREFIX.length);
+
+  const signer = await HubSigner.fromPkcs8Base64(base64Encode(pkcs8Der), vec.keyId);
+  assert.equal(signer.getPublicKeyInfo().alg, "EdDSA");
+  assert.equal(signer.getPublicKeyInfo().hubPubKeyB64, vec.publicKeyB64Url);
+
+  const reSigned = await signer.signApprovalAttestation(vec.attestation.payload);
+  assert.equal(reSigned.alg, "EdDSA");
+  assert.equal(reSigned.keyId, vec.keyId);
+  assert.equal(
+    reSigned.signature,
+    vec.signatureB64Url,
+    "TS WebCrypto Ed25519 signature MUST match Rust ed25519-dalek byte-for-byte!",
+  );
+  assert.equal(await signer.verifyApprovalAttestation(vec.attestation), true);
+
+  // 5. Negative tamper checks (wrong alg, tampered decision, wrong keyId)
+  assert.equal(
+    await verifyApprovalAttestationWithPublicKey(
+      { ...vec.attestation, alg: "ES256" },
+      pubKeyRaw,
+      vec.keyId,
+    ),
+    false,
+  );
+  assert.equal(
+    await verifyApprovalAttestationWithPublicKey(
+      {
+        ...vec.attestation,
+        payload: { ...vec.attestation.payload, decision: "reject" },
+      },
+      pubKeyRaw,
+      vec.keyId,
+    ),
+    false,
+  );
+  assert.equal(
+    await verifyApprovalAttestationWithPublicKey(vec.attestation, pubKeyRaw, "wrong-kid"),
+    false,
+  );
+});

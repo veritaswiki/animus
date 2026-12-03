@@ -1,5 +1,5 @@
 /**
- * Layer 5 Security: SSRF private-network blocking, strict CSP & HSTS headers, and redacting logger.
+ * Layer 5 Security: Outbound webhook / push notification SSRF private-network blocking.
  */
 
 export interface SsrfCheckResult {
@@ -52,7 +52,6 @@ function isPrivateIpv6(rawHost: string): string | null {
     if (v4) {
       return isPrivateIpv4(v4) ?? "IPv4-mapped IPv6 address";
     }
-    // Check hex form like 7f00:0001
     const hexParts = tail.split(":");
     if (hexParts.length === 2) {
       const hi = Number.parseInt(hexParts[0]!, 16);
@@ -114,7 +113,6 @@ export function validateSafeExternalUrl(rawUrl: string): SsrfCheckResult {
     return { ok: false, reason: "URL hostname is empty" };
   }
 
-  // Reject local hostnames and single-label internal names
   if (
     hostname === "localhost" ||
     hostname.endsWith(".localhost") ||
@@ -149,94 +147,4 @@ export function validateSafeExternalUrl(rawUrl: string): SsrfCheckResult {
   }
 
   return { ok: true };
-}
-
-export const APP_SPA_CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self'",
-  "img-src 'self' data: blob:",
-  "font-src 'self' data:",
-  "connect-src 'self' wss: https:",
-  "frame-src 'self'",
-  "frame-ancestors 'none'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-].join("; ");
-
-export function applySecurityHeaders(
-  response: Response,
-  options?: { isHtml?: boolean; allowCache?: boolean },
-): Response {
-  const headers = new Headers(response.headers);
-  headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
-  headers.set("x-content-type-options", "nosniff");
-  headers.set("x-frame-options", "DENY");
-  headers.set("referrer-policy", "no-referrer");
-  headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
-
-  if (options?.isHtml) {
-    headers.set("content-security-policy", APP_SPA_CSP);
-  }
-  if (!options?.allowCache && !headers.has("cache-control")) {
-    headers.set("cache-control", "no-store");
-  }
-
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-}
-
-const SENSITIVE_KEY_PATTERN =
-  /^(authorization|cf-access-client-secret|cf-access-jwt-assertion|cookie|set-cookie|ws-ticket|ticket|token|secret|password|credentials|privatekey|pkcs8|prompt|sig)$/i;
-
-export function redactSensitiveData(value: unknown, depth = 0): unknown {
-  if (depth > 8) return "[TRUNCATED]";
-  if (value === null || value === undefined) return value;
-  if (typeof value === "string") {
-    if (/^Bearer\s+\S+/i.test(value)) return "Bearer [REDACTED]";
-    if (value.includes("animus-ticket.")) {
-      return value.replace(/animus-ticket\.[^\s,]+/g, "animus-ticket.[REDACTED]");
-    }
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => redactSensitiveData(item, depth + 1));
-  }
-  if (typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_KEY_PATTERN.test(k)) {
-        out[k] = "[REDACTED]";
-      } else {
-        out[k] = redactSensitiveData(v, depth + 1);
-      }
-    }
-    return out;
-  }
-  return value;
-}
-
-export function logSecure(
-  level: "info" | "warn" | "error",
-  event: string,
-  meta: Record<string, unknown> = {},
-): void {
-  const safeEntry = {
-    ts: new Date().toISOString(),
-    level,
-    event,
-    ...(redactSensitiveData(meta) as Record<string, unknown>),
-  };
-  const line = JSON.stringify(safeEntry);
-  if (level === "error") {
-    console.error(line);
-  } else if (level === "warn") {
-    console.warn(line);
-  } else {
-    console.log(line);
-  }
 }
