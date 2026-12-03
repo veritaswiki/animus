@@ -238,7 +238,10 @@ test("A2A v1.0.1 all 11 PascalCase JSON-RPC methods, HTTP+JSON+SSE, dual GET+POS
             v: 1,
             type: "a2a.response",
             streamId: req.streamId,
-            result: { tasks: [{ id: "task-100", status: { state: "TASK_STATE_COMPLETED" } }] },
+            result: {
+              tasks: [{ id: "task-100", status: { state: "TASK_STATE_COMPLETED" } }],
+              echoedParams: req.params,
+            },
           } satisfies RelayEnvelope),
         );
       } else if (req.method === A2A_METHODS.CANCEL_TASK) {
@@ -428,6 +431,25 @@ test("A2A v1.0.1 all 11 PascalCase JSON-RPC methods, HTTP+JSON+SSE, dual GET+POS
   );
   assert.equal(restSend.status, 200);
   assert.match(restSend.headers.get("content-type") ?? "", /application\/a2a\+json/);
+
+  // 8. HTTP+JSON GET /tasks coerces pageSize/historyLength to number and includeArtifacts to boolean
+  const listRest = await worker.fetch(
+    new Request(
+      "https://app.animus.wiki/a2a/ctyun-dev/tasks?pageSize=25&historyLength=5&includeArtifacts=true",
+      {
+        method: "GET",
+        headers: { [A2A_HEADER_VERSION]: "1.0" },
+      },
+    ),
+    env,
+  );
+  assert.equal(listRest.status, 200);
+  const listRestBody = (await listRest.json()) as {
+    echoedParams: { pageSize: unknown; historyLength: unknown; includeArtifacts: unknown };
+  };
+  assert.strictEqual(listRestBody.echoedParams.pageSize, 25);
+  assert.strictEqual(listRestBody.echoedParams.historyLength, 5);
+  assert.strictEqual(listRestBody.echoedParams.includeArtifacts, true);
 });
 
 test("Cross-Harness A2A Federation (Harness A -> Harness B): ACL enforcement, Ed25519 JWT b256/jti replay protection & SSE relay", async () => {
@@ -589,11 +611,15 @@ test("Guarded Approval closure: TASK_STATE_INPUT_REQUIRED -> Hub PKCS#8 attestat
   const stableDaemon = await createMockDaemonIdentity("macbook-stable", "stable");
 
   let receivedApprovalResume: Extract<RelayEnvelope, { type: "a2a.request" }> | null = null;
+  let receivedOpsRequest: Extract<RelayEnvelope, { type: "a2a.request" }> | null = null;
   const { ws: firstWs } = await enrollAndConnectDaemon({
     workerFetch: worker.fetch,
     env,
     identity: stableDaemon,
     onA2aRequest(req, socket) {
+      if (req.a2aExtensions.includes(EXTENSIONS.OPS_CONTROL_V1)) {
+        receivedOpsRequest = req;
+      }
       if (req.a2aExtensions.includes(EXTENSIONS.GUARDED_APPROVAL_V1) && req.params.message) {
         const msg = req.params.message as { parts?: Array<{ mediaType?: string }> };
         if (msg.parts?.some((p) => p.mediaType === EXTENSIONS.MEDIA_TYPE_APPROVAL_DECISION)) {
@@ -677,17 +703,35 @@ test("Guarded Approval closure: TASK_STATE_INPUT_REQUIRED -> Hub PKCS#8 attestat
   );
   assert.equal(badDeploy.status, 400);
 
-  // Trigger valid stable ops.deploy with strict SemVer tag -> emits TASK_STATE_INPUT_REQUIRED
+  // Trigger valid stable ops.deploy with strict SemVer tag & signed release metadata -> emits TASK_STATE_INPUT_REQUIRED
   const deployStream = await worker.fetch(
     new Request("https://app.animus.wiki/api/v1/harnesses/macbook-stable/ops", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ op: "ops.deploy", releaseTag: "v0.2.0" }),
+      body: JSON.stringify({
+        op: "ops.deploy",
+        releaseTag: "v0.2.0",
+        sha256Sums: "deadbeef  animus-v0.2.0.tar.gz",
+        releaseSignature: "sig-v0.2.0",
+        signedRelease: true,
+        rollbackTarget: "v0.1.0",
+      }),
     }),
     env,
   );
   assert.equal(deployStream.status, 200);
   await readAllSseEvents(deployStream);
+  assert.ok(receivedOpsRequest);
+  const opsData = (
+    (receivedOpsRequest!.params.message as { parts: Array<{ data?: Record<string, unknown> }> })
+      .parts[0]!.data!
+  );
+  assert.equal(opsData.targetChannel, "stable");
+  assert.equal(opsData.channel, "stable");
+  assert.equal(opsData.sha256Sums, "deadbeef  animus-v0.2.0.tar.gz");
+  assert.equal(opsData.releaseSignature, "sig-v0.2.0");
+  assert.equal(opsData.signedRelease, true);
+  assert.equal(opsData.rollbackTarget, "v0.1.0");
 
   // Human approves Guarded challenge
   const decideRes = await worker.fetch(
@@ -710,6 +754,12 @@ test("Guarded Approval closure: TASK_STATE_INPUT_REQUIRED -> Hub PKCS#8 attestat
 
   await waitForCondition(() => receivedApprovalResume !== null);
   assert.equal(receivedApprovalResume!.method, A2A_METHODS.SEND_STREAMING_MESSAGE);
+  const resumeData = (
+    (receivedApprovalResume!.params.message as { parts: Array<{ data?: Record<string, unknown> }> })
+      .parts[0]!.data!
+  );
+  assert.equal(resumeData.diffSha256, "abc123def456");
+  assert.equal(resumeData.nonce, "unique-nonce-99");
 
   // Double-approving same approvalId MUST fail with 409 Conflict
   const doubleDecide = await worker.fetch(

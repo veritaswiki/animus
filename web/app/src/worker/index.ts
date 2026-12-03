@@ -477,17 +477,50 @@ async function handleHttpRestA2a(
     a2aMethod = A2A_METHODS.SEND_STREAMING_MESSAGE;
   } else if (methodUpper === "GET" && subPath === "/tasks") {
     a2aMethod = A2A_METHODS.LIST_TASKS;
-    for (const key of [
-      "contextId",
-      "status",
-      "pageSize",
-      "pageToken",
-      "historyLength",
-      "statusTimestampAfter",
-      "includeArtifacts",
-    ]) {
+    for (const key of ["contextId", "status", "pageToken", "statusTimestampAfter"]) {
       const val = url.searchParams.get(key);
       if (val !== null) params[key] = val;
+    }
+    for (const numKey of ["pageSize", "historyLength"]) {
+      const val = url.searchParams.get(numKey);
+      if (val !== null) {
+        const parsed = Number(val);
+        if (!Number.isInteger(parsed) || parsed < 0) {
+          return applySecurityHeaders(
+            formatHttpA2aErrorResponse(
+              makeA2aError({
+                code: A2A_ERROR_CODES.INVALID_PARAMS,
+                httpStatus: 400,
+                status: "INVALID_ARGUMENT",
+                reason: "INVALID_PARAMS",
+                message: `Query parameter '${numKey}' must be a non-negative integer.`,
+              }),
+            ),
+          );
+        }
+        params[numKey] = parsed;
+      }
+    }
+    const incRaw = url.searchParams.get("includeArtifacts");
+    if (incRaw !== null) {
+      const lower = incRaw.trim().toLowerCase();
+      if (lower === "true" || lower === "1") {
+        params.includeArtifacts = true;
+      } else if (lower === "false" || lower === "0") {
+        params.includeArtifacts = false;
+      } else {
+        return applySecurityHeaders(
+          formatHttpA2aErrorResponse(
+            makeA2aError({
+              code: A2A_ERROR_CODES.INVALID_PARAMS,
+              httpStatus: 400,
+              status: "INVALID_ARGUMENT",
+              reason: "INVALID_PARAMS",
+              message: "Query parameter 'includeArtifacts' must be a boolean ('true' or 'false').",
+            }),
+          ),
+        );
+      }
     }
   } else if (methodUpper === "GET" && subPath === "/extendedAgentCard") {
     a2aMethod = A2A_METHODS.GET_EXTENDED_AGENT_CARD;
@@ -786,6 +819,10 @@ async function handleApiRoute(request: Request, env: Env, url: URL): Promise<Res
       releaseTag?: string;
       branch?: string;
       reason?: string;
+      sha256Sums?: string;
+      releaseSignature?: string;
+      signedRelease?: boolean;
+      rollbackTarget?: string;
     };
     const allowedOps = new Set(["ops.status", "ops.deploy", "ops.restart", "ops.rollback"]);
     if (!body.op || !allowedOps.has(body.op)) {
@@ -832,9 +869,20 @@ async function handleApiRoute(request: Request, env: Env, url: URL): Promise<Res
                   data: {
                     op: body.op,
                     channel: record.channel,
+                    targetChannel: record.channel,
                     releaseTag: body.releaseTag ?? null,
                     branch: record.channel === "dev" ? (body.branch ?? null) : null,
                     reason: body.reason ?? null,
+                    ...(body.sha256Sums !== undefined ? { sha256Sums: body.sha256Sums } : {}),
+                    ...(body.releaseSignature !== undefined
+                      ? { releaseSignature: body.releaseSignature }
+                      : {}),
+                    ...(body.signedRelease !== undefined
+                      ? { signedRelease: body.signedRelease }
+                      : {}),
+                    ...(body.rollbackTarget !== undefined
+                      ? { rollbackTarget: body.rollbackTarget }
+                      : {}),
                   },
                   mediaType: "application/json",
                 },

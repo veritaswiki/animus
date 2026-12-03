@@ -645,6 +645,8 @@ export class HarnessSessionDO {
                 data: {
                   approvalId,
                   decision: body.decision,
+                  diffSha256: String(row.diff_sha256),
+                  nonce: String(row.nonce),
                   reason: body.reason ?? null,
                   attestation,
                 },
