@@ -1,0 +1,4 @@
+.wrangler.deploy.jsonc
+.wrangler/
+dist/
+node_modules/

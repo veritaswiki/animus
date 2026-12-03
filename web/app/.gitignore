@@ -1,0 +1,6 @@
+# Generated transient deployment config & build artifacts
+.wrangler.deploy.jsonc
+.wrangler/
+dist/
+node_modules/
+.dev.vars
