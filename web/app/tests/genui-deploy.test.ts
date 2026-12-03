@@ -108,6 +108,18 @@ test("Tier 2 iframe sandbox & CSP security: forbids allow-same-origin, external 
   assert.ok(srcdoc.includes(TIER2_SRCDOC_CSP));
   assert.ok(srcdoc.includes(safeHtml));
 
+  // buildSandboxedTier2Srcdoc MUST escape </script>, <!--, and JS line separators in widgetId
+  const hostileWidgetId = '</script><script>alert(1)</script><!--\u2028\u2029';
+  const escapedSrcdoc = buildSandboxedTier2Srcdoc(safeHtml, hostileWidgetId);
+  const headScriptMatch = escapedSrcdoc.match(/<head>[\s\S]*?<script>([\s\S]*?)<\/script>/);
+  assert.ok(headScriptMatch, "expected inline action bridge script in <head>");
+  const headScript = headScriptMatch[1]!;
+  assert.equal(headScript.includes("</script>"), false, "raw </script> must never appear in inline script");
+  assert.equal(headScript.includes("<!--"), false, "raw <!-- must never appear in inline script");
+  assert.equal(headScript.includes("\u2028"), false, "raw U+2028 must be escaped in inline script");
+  assert.equal(headScript.includes("\u2029"), false, "raw U+2029 must be escaped in inline script");
+  assert.ok(headScript.includes("\\u003c/script\\u003e"));
+
   // UiTemplate must use ui:// scheme
   assert.equal(
     validateTier2Widget({
@@ -127,6 +139,41 @@ test("Tier 2 iframe sandbox & CSP security: forbids allow-same-origin, external 
     }).ok,
     false,
   );
+
+  // Unknown widget.kind and non-positive / NaN / non-integer max_height_px MUST be rejected
+  assert.equal(
+    validateTier2Widget({
+      kind: "unknown_kind" as unknown as "html_widget",
+      title: "Bad kind",
+      html: safeHtml,
+      summary: "bad",
+    }).ok,
+    false,
+  );
+  for (const badHeight of [0, -10, Number.NaN, Number.POSITIVE_INFINITY, 120.5, 1801]) {
+    assert.equal(
+      validateTier2Widget({
+        kind: "html_widget",
+        title: "Bad height",
+        html: safeHtml,
+        summary: "bad",
+        max_height_px: badHeight,
+      }).ok,
+      false,
+      `html_widget must reject invalid max_height_px=${String(badHeight)}`,
+    );
+    assert.equal(
+      validateTier2Widget({
+        kind: "ui_template",
+        template_uri: "ui://animus/dag-view",
+        title: "Bad height",
+        structured_content: {},
+        max_height_px: badHeight,
+      }).ok,
+      false,
+      `ui_template must reject invalid max_height_px=${String(badHeight)}`,
+    );
+  }
 
   // Verify shared policy & client renderer have ZERO innerHTML and strictly enforce sandbox="allow-scripts"
   const sharedPolicy = readFileSync(resolve(REPO_ROOT, "web/shared/genui-policy.js"), "utf8");

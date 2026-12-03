@@ -88,7 +88,7 @@ internal/channel (stdlib only) ──┬──► internal/protocol ──┬─
 | `internal/updater` | `internal/channel` | `daemon`, `widget`, `uiapp`, `protocol` |
 | `internal/widget` | `internal/protocol` | `daemon`, `updater`, `uiapp` |
 | `internal/daemon` | `internal/channel`, `internal/protocol` | `widget`, `updater`, `uiapp` |
-| `internal/uiapp` | `internal/channel`, `internal/protocol`, `internal/daemon`, `internal/updater`, `internal/widget` | Storing `ui.Element`/`*ui.Context` in structs; spawning `go func()` inside pure view files (`rail.go`, `canvas.go`, `cards.go`, `components.go`, `theme.go`); calling `ui.Hex()` outside `theme.go`; static `"fence-card"` key |
+| `internal/uiapp` | `internal/channel`, `internal/protocol`, `internal/daemon`, `internal/updater`, `internal/widget` | Storing `ui.Element`/`*ui.Context` in structs; spawning `go func()` inside pure view files (`rail.go`, `canvas.go`, `cards.go`, `components.go`, `inspector.go`, `theme.go`); calling `ui.Hex()` outside `theme.go`; static `"fence-card"` key |
 | Entire `desktop/` | Pure Go (`CGO_ENABLED=0`) | `import "C"` or `// #cgo` anywhere |
 
 ### 2.3 Web & Cloudflare Layer DAG (`web/`)
@@ -114,35 +114,36 @@ web/shared/ (tokens.css, favicon.svg, theme.js, genui-policy.js, genui-policy.d.
 
 ## 3. Converged Module Tree & Production Line-Count Baseline
 
-> Counts below reflect non-test production lines (excluding Rust `#[cfg(test)]` blocks, Go `*_test.go`, and `tests/`). All 115 production files are verified against `scripts/arch-check.sh` Gate 8 (default ceiling **750 LOC**; 109/115 files are `<= 631` LOC, and 6 pre-existing core/schema files are locked under a strictly non-growing monotonic ratchet).
+> Counts below reflect non-test production lines (excluding Rust `#[cfg(test)]` blocks, Go `*_test.go`, and `tests/`). All 118 production files are verified against `scripts/arch-check.sh` Gate 8 (default ceiling **750 LOC**; 113/118 files are `<= 631` LOC, and 5 pre-existing core/schema files are locked under a strictly non-growing monotonic ratchet).
 
 ### 3.1 Major Decompositions Completed (Before -> After)
 
 | Former Monolith | Pre-Refactor LOC | Converged Modules & Production LOC |
 |---|---:|---|
 | `crates/animus-daemon/src/a2a_server.rs` | 1,982 | `a2a/{tasks.rs (525), http.rs (502), approvals.rs (289), rpc.rs (243), mod.rs (188), card.rs (187)}` |
+| `crates/animus-daemon/src/state.rs` | 1,032 | `state/{approvals.rs (355), sessions.rs (318), mod.rs (288), artifacts.rs (132)}` (removed from Gate 8 ratchet) |
 | `crates/animus-cli/src/main.rs` | 1,195 | `main.rs (121)` + `cmd/{doctor (327), mcp (240), context (228), evolve (174), rollback (41), channel (38), profile (35), mod (9)}` |
-| `crates/animus-hook/src/lib.rs` | 653+ | `lib.rs (200)` + `main.rs (98)` (all DTOs & evaluators unified into `animus-protocol::hook`) |
+| `crates/animus-hook/src/lib.rs` | 653+ | `lib.rs (185)` + `main.rs (98)` (all DTOs, evaluators & out-of-repo symlink guard unified into `animus-protocol`) |
 | `desktop/internal/uiapp/studio.go` | 1,546 | `studio.go (281)` + `{inspector (427), actions (402), cards (387), stream (335), showcase (315), canvas (293), state (271), card_state (261), theme (229), components (194), rail (120)}` |
 | `web/app/src/worker/index.ts` | 1,179 | `index.ts (98)` + `lib/{a2a-validation (267), http (176)}` + `routes/{a2a (453), console (389), health (67), relay (27)}` |
 | `web/app/src/worker/do/harness-session-do.ts` | 1,340 | `harness-session-do.ts (373)` + `do/session/{relay-bridge (515), store (331), approval (318), handshake (235)}` |
 | `web/app/src/worker/do/registry-do.ts` | 769 | `registry-do.ts (189)` + `do/registry/{store (238), enrollment (228), acl (219), tickets (95)}` |
-| `web/app/public/app.js` | 1,019 | `app.js (384)` + `{genui (362), demo-fixtures (231), views/chat (198), api (184), views/inspector (150), views/fleet (140), store (39)}` |
+| `web/app/public/app.js` | 1,019 | `app.js (384)` + `{genui (354), demo-fixtures (231), views/chat (198), api (184), views/inspector (150), views/fleet (140), store (39)}` |
 
 ### 3.2 Subsystem Production Inventory
 
 | Subsystem | Files | Prod LOC | Largest File | Ratcheted Files (`> 750` LOC) |
 |---|---:|---:|---|---:|
-| `crates/animus-protocol/src/` | 10 | 3,303 | `a2a.rs` (908) | 1 (`a2a.rs` <= 908) |
-| `crates/animus-core/src/` | 11 | 5,784 | `context.rs` (892) | 3 (`context.rs` <= 892, `gene_store.rs` <= 785, `evolution.rs` <= 772) |
+| `crates/animus-protocol/src/` | 10 | 3,383 | `a2a.rs` (908) | 1 (`a2a.rs` <= 908) |
+| `crates/animus-core/src/` | 11 | 5,763 | `context.rs` (892) | 3 (`context.rs` <= 892, `gene_store.rs` <= 785, `evolution.rs` <= 772) |
 | `crates/animus-acp/src/` | 8 | 2,398 | `transport.rs` (504) | 0 |
-| `crates/animus-daemon/src/` | 17 | 6,175 | `state.rs` (1,032) | 1 (`state.rs` <= 1,032) |
+| `crates/animus-daemon/src/` | 20 | 6,236 | `relay.rs` (631) | 0 |
 | `crates/animus-cli/src/` | 9 | 1,213 | `cmd/doctor.rs` (327) | 0 |
-| `crates/animus-hook/src/` | 2 | 298 | `lib.rs` (200) | 0 |
+| `crates/animus-hook/src/` | 2 | 283 | `lib.rs` (185) | 0 |
 | `desktop/` (`*.go` non-test) | 23 | 6,377 | `internal/daemon/client.go` (586) | 0 |
-| `web/app/src/` (`*.ts`) | 27 | 6,499 | `shared/a2a.ts` (764) | 1 (`shared/a2a.ts` <= 764) |
-| `web/app/public/` (`*.js`) | 8 | 1,688 | `app.js` (384) | 0 |
-| `web/shared/` + `web/docs/src/` | 5 | 845 | `web/docs/src/pages.mjs` (592) | 0 |
+| `web/app/src/` (`*.ts`) | 27 | 6,497 | `shared/a2a.ts` (764) | 1 (`shared/a2a.ts` <= 764) |
+| `web/app/public/` (`*.js`) | 8 | 1,680 | `app.js` (384) | 0 |
+| `web/shared/` + `web/docs/src/` | 5 | 864 | `web/docs/src/pages.mjs` (592) | 0 |
 
 ---
 
@@ -203,11 +204,11 @@ Run locally (`bash scripts/arch-check.sh`, `< 1s`), in `scripts/dev-ctyun.sh che
 | **1/8 Rust Crate DAG & Hook Red Line** | Zero cycles; strict Layer 0 -> 1 -> 2 internal edges; `animus-daemon` NEVER depends on `animus-hook`; `animus-hook` transitive graph contains zero `tokio\|axum\|reqwest\|hyper\|rustls\|openssl\|ed25519` | `cargo metadata --no-deps --format-version 1` + `cargo tree -p animus-hook --edges normal --locked` |
 | **2/8 Workspace Dependency Governance** | Zero hardcoded `../animus-` or `../` paths in sub-crate manifests; all `[workspace.dependencies]` entries and shared (`>= 2` crates) third-party deps use `workspace = true` | Root + `crates/*/Cargo.toml` TOML & line scanner |
 | **3/8 Rust Production Hygiene** | Zero `.unwrap()`/`.expect()` in non-`#[cfg(test)]` Rust production code; zero `--agent` CLI flag construction outside explicit guard/diagnostic allowlist | Token-aware Rust `#[cfg(test)]` stripper + code scanner across `crates/*/src/**/*.rs` |
-| **4/8 Desktop Go Architecture & Purity** | Zero `import "C"` / `// #cgo`; `ui.Hex(` exclusively in `theme.go`; zero `go func(` in pure view files (`rail`, `canvas`, `cards`, `components`, `theme`); zero static `"fence-card"` key; strict Desktop Go package DAG | Comment-preserving Go AST/line scanner across `desktop/**/*.go` |
+| **4/8 Desktop Go Architecture & Purity** | Zero `import "C"` / `// #cgo`; `ui.Hex(` exclusively in `theme.go`; zero `go func(` in pure view files (`rail`, `canvas`, `cards`, `components`, `inspector`, `theme`); zero static `"fence-card"` key; strict Desktop Go package DAG | Comment-preserving Go AST/line scanner across `desktop/**/*.go` |
 | **5/8 Web & GenUI Security/Design** | Zero `allow-same-origin` in `web/app/` runtime code & `TIER2_IFRAME_SANDBOX`; zero inline `style=` in `web/app/public/index.html` & `web/docs/src/pages.mjs`; fail-closed `security/env.ts` delegation in `crypto.ts` & Worker (zero bare `ENVIRONMENT !== "production"`); zero `account_id`/`zone_id`/`routes`/`.cloudflareaccess.com` in tracked `wrangler.jsonc` | Comment-stripped HTML/JS/TS/JSONC scanner |
 | **6/8 Golden Contract SSOT** | All 5 `contracts/golden/*.json` fixtures exist & parse as non-empty JSON; all 3 cross-language test suites (`golden_contracts.rs`, `golden_test.go`, `golden-contracts.test.ts`) exist and reference all 5 fixtures | Fixture & test manifest validator |
 | **7/8 Version SSOT** | Root `Cargo.toml` `[workspace.package].version` matches `desktop/cmd/animus-desktop/main.go`, `desktop/mygo.config.ts` (stable & `-dev.N`), `web/app/package.json`, `web/docs/package.json`, and `web/app/src/shared/a2a.ts` (`ANIMUS_VERSION`) 100% | Multi-manifest version extractor |
-| **8/8 Anti-God-File Ceiling & Ratchet** | Default production ceiling `<= 750` LOC across Rust (`src/**/*.rs` non-test), Go (`desktop/**/*.go` non-test), TS (`web/app/src/**/*.ts`), and JS (`web/app/public/**/*.js`); 6 pre-existing core/schema files locked to a strictly non-growing monotonic ratchet (stale entries fail once `<= 750`) | Cross-language prod line counter + ratchet table |
+| **8/8 Anti-God-File Ceiling & Ratchet** | Default production ceiling `<= 750` LOC across Rust (`src/**/*.rs` non-test), Go (`desktop/**/*.go` non-test), TS (`web/app/src/**/*.ts`), and JS (`web/app/public/**/*.js`); 5 pre-existing core/schema files locked to a strictly non-growing monotonic ratchet (stale entries fail once `<= 750`) | Cross-language prod line counter + ratchet table |
 
 ### 5.3 Hardened CI Workflow Matrix (`.github/workflows/ci.yml`)
 

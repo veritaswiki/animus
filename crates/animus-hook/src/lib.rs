@@ -14,31 +14,16 @@ use std::path::Path;
 use std::time::Duration;
 
 use animus_protocol::hook::{fail_safe_local_response, HookEvent, HookInput};
-use animus_protocol::{normalize_lexical_path, ChannelSpec, ProfileConfig};
+use animus_protocol::{ensure_path_outside_repo, ChannelSpec, ProfileConfig};
 
 /// Default short UDS IPC timeout so a dead/stalled daemon never hangs ACP.
 pub const DEFAULT_UDS_TIMEOUT_MS: u64 = 250;
 
-/// Pure-std out-of-repo guard ensuring a profile path never resides inside a git repository.
-pub fn ensure_path_outside_repo(candidate: &Path) -> Result<(), String> {
-    let normalized = normalize_lexical_path(candidate);
-    let mut cursor = Some(normalized.as_path());
-    while let Some(dir) = cursor {
-        if dir.join(".git").exists() {
-            return Err(format!(
-                "profile path '{}' must reside outside any git repository",
-                candidate.display()
-            ));
-        }
-        cursor = dir.parent();
-    }
-    Ok(())
-}
-
-/// Validates that a resolved [`ChannelSpec`] obeys out-of-repo isolation and, if `config.toml`
-/// exists on disk, enforces strict `config.channel.mode == spec.channel` matching.
+/// Validates that a resolved [`ChannelSpec`] obeys out-of-repo isolation (including symlink
+/// escape protection) and, if `config.toml` exists on disk, enforces strict
+/// `config.channel.mode == spec.channel` matching.
 pub fn validate_hook_channel_spec(spec: &ChannelSpec) -> Result<(), String> {
-    ensure_path_outside_repo(&spec.profile_dir)?;
+    ensure_path_outside_repo(&spec.profile_dir, None).map_err(|e| e.to_string())?;
     if spec.config_file.exists() {
         let raw = fs::read_to_string(&spec.config_file)
             .map_err(|e| format!("failed to read '{}': {e}", spec.config_file.display()))?;
@@ -306,7 +291,7 @@ mod tests {
         .expect_err("cross-channel profile dir must be rejected");
         assert!(cross.contains("cross-channel"));
 
-        // 3. Repo-local profile dir must be rejected.
+        // 3. Repo-local profile dir (and symlink escape pointing into a repo) must be rejected.
         let fake_repo = home.join("repo");
         fs::create_dir_all(fake_repo.join(".git")).unwrap();
         let in_repo = resolve_hook_channel_spec(
@@ -316,6 +301,19 @@ mod tests {
         )
         .expect_err("in-repo profile dir must be rejected");
         assert!(in_repo.contains("outside any git repository"));
+
+        #[cfg(unix)]
+        {
+            let symlink_escape = home.join("symlink-to-repo");
+            std::os::unix::fs::symlink(&fake_repo, &symlink_escape).unwrap();
+            let via_symlink = resolve_hook_channel_spec(
+                home,
+                Some("dev"),
+                Some(symlink_escape.join("nested").to_str().unwrap()),
+            )
+            .expect_err("symlink pointing into git repo must be rejected");
+            assert!(via_symlink.contains("outside any git repository"));
+        }
 
         // 4. Tampered config.toml declaring mismatched channel.mode must be rejected.
         let dev_dir = home.join(".animus-dev");

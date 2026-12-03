@@ -47,23 +47,21 @@ Phase 1 security and governance audits surfaced concrete fail-open defects, cras
 
 ### 2. Enforceable Architecture Gate (`scripts/arch-check.sh`) & CI Hardening
 
-Wave 1 lands a single deterministic gate script `scripts/arch-check.sh` (supporting `--fast` for local/pre-commit and full mode for CI, `release.yml`, and `dev-ctyun.sh check`) enforcing 12 automated invariants:
+`scripts/arch-check.sh` runs in `< 1s` locally, in `scripts/dev-ctyun.sh check`, and as the blocking `arch-check` entry job in `.github/workflows/ci.yml` alongside `scripts/privacy-scan.sh --all`, enforcing 8 deterministic architectural gates (plus CI job coverage across Rust, Go/MyGo, and Web/CF):
 
-1. **Privacy & zero personal Wrangler config**: invokes `scripts/privacy-scan.sh --all` (extended to block `.wrangler.deploy.jsonc`) and rejects `account_id`/`zone_id`/`routes`/`.cloudflareaccess.com` in tracked `**/wrangler.jsonc`.
-2. **Rust Crate DAG & `animus-hook` zero-async red line**: verifies `cargo metadata --no-deps` against the allowed DAG matrix, forbids `path = "../"` in sub-crate manifests, and fails if `cargo tree -p animus-hook --edges normal` contains `tokio|reqwest|hyper|axum|rustls|openssl|tokio-tungstenite|ed25519`.
-3. **Desktop Go zero-CGO & package DAG**: forbids `import "C"`/`// #cgo` and verifies `go list` internal imports match the Desktop DAG table.
-4. **Zero `--agent` flag construction**: rejects any production code/script/template assembling `--agent` for `agy` (allowlisting only the rejection guards and `doctor` diagnostics).
-5. **Tier 2 & Frontend XSS/CDN/CSP guard**: forbids `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`, forbids `allow-same-origin`/`allow-top-navigation`/`allow-popups` in sandboxes, forbids external `http(s)://` `<script>`/`<link>`/`@import`, and forbids inline `style=`/`on*=` in `web/app/public/index.html`.
-6. **Worker fail-closed env check**: forbids bare `env.ENVIRONMENT !== "production"` / `=== "production"` outside `security/env.ts`.
-7. **Cross-language version SSOT**: verifies `Cargo.toml` `[workspace.package].version` matches `web/app/package.json`, `web/docs/package.json`, and `desktop/mygo.config.ts` (and matches Git tag `vX.Y.Z` in `release.yml`).
-8. **Golden Contract parity**: validates JSON syntax of `contracts/golden/*.json` and runs Rust/Go/TS golden test suites in full mode.
-9. **Dual-channel physical isolation**: cross-checks `scripts/{dev-ctyun,install-stable-macos}.sh` and `desktop/mygo.config.ts` against `contracts/golden/channel-specs.json`.
-10. **Strict TypeScript checking (including `tests/`)**: `CI=true` MUST hard-fail if `tsc` is missing; `ci.yml` installs `web/app` dependencies and typechecks both `src/` and `tests/`.
-11. **Zero phantom `.env.example` variables**: every non-comment key in `.env.example` must be referenced in repo code, scripts, or workflows.
-12. **God-File size & cleanliness ratchet**: enforces production file line ceilings (ratchet list only shrinks), forbids `.unwrap()` in non-test Rust production code, forbids `go func(` in pure Desktop view files, and requires `mygo vet .` + `go test -race ./...` in `ci.yml`.
+1. **Rust Crate DAG & `animus-hook` `<2ms` zero-async red line**: verifies `cargo metadata --no-deps --format-version 1` against the unidirectional crate DAG (0 cycles, `animus-daemon` never depends on `animus-hook`) and fails if `cargo tree -p animus-hook --edges normal --locked` contains `tokio|axum|reqwest|hyper|rustls|openssl|ed25519`.
+2. **Cargo Workspace dependency governance**: forbids hardcoded `../animus-` / `../` paths in sub-crate manifests and requires `[workspace.dependencies]` (`workspace = true`) for all centralized and shared (`>= 2` crates) third-party dependencies.
+3. **Rust production code hygiene**: forbids `.unwrap()`/`.expect()` in non-`#[cfg(test)]` Rust production code and rejects `--agent` CLI flag construction outside the explicit guardrail/diagnostic allowlist.
+4. **Desktop Go architecture & purity**: forbids `import "C"` / `// #cgo` across `desktop/`, restricts `ui.Hex(` to `desktop/internal/uiapp/theme.go`, forbids `go func(` in pure view files (`rail.go`, `canvas.go`, `cards.go`, `components.go`, `inspector.go`, `theme.go`), forbids static `"fence-card"` keys, and enforces the Desktop Go internal package DAG.
+5. **Web & GenUI security/design invariants**: forbids `allow-same-origin` in `web/app/` runtime code & `TIER2_IFRAME_SANDBOX`, forbids inline `style=` in `web/app/public/index.html` and `web/docs/src/pages.mjs`, enforces fail-closed `security/env.ts` delegation in `crypto.ts` and the Worker (forbidding bare `ENVIRONMENT !== "production"`), and forbids `account_id`/`zone_id`/`routes`/`.cloudflareaccess.com` in tracked `wrangler.jsonc`.
+6. **Cross-language Golden Contract SSOT**: validates all 5 `contracts/golden/*.json` fixtures exist as valid non-empty JSON and confirms Rust (`golden_contracts.rs`), Go (`golden_test.go`), and TS (`golden-contracts.test.ts`) test suites all exist and reference all 5 fixtures.
+7. **Product version SSOT**: verifies root `Cargo.toml` `[workspace.package].version` matches `desktop/cmd/animus-desktop/main.go`, `desktop/mygo.config.ts` (stable & `-dev.N`), `web/app/package.json`, `web/docs/package.json`, and `web/app/src/shared/a2a.ts` (`ANIMUS_VERSION`).
+8. **Anti-God-File production line ceiling & monotonic ratchet**: enforces `<= 750` production lines across Rust, Go, TS, and JS, locking 5 pre-existing schema/engine files to a strictly non-growing ratchet list (stale exemptions fail once a file shrinks `<= 750` LOC).
+
+Alongside `scripts/arch-check.sh`, `.github/workflows/ci.yml` and `.github/workflows/deploy-web.yml` enforce `scripts/privacy-scan.sh --all`, `mygo vet .`, `CGO_ENABLED=0 go test -count=1 ./...`, `go test -race -count=1 ./...`, `CI=true npm run check` (strict `tsc --noEmit` across `src/` and `tests/` via `tsconfig.check.json`), and `node scripts/deploy-cf.mjs --target all --dry-run`.
 
 ## Consequences
 
 - **Positive**: Security invariants and architectural boundaries become self-enforcing CI checks instead of tribal knowledge.
-- **Positive**: Local developers can run `scripts/arch-check.sh --fast` in seconds before pushing, getting identical feedback to CI.
+- **Positive**: Local developers can run `bash scripts/arch-check.sh` in under a second before pushing, getting identical feedback to CI.
 - **Trade-off**: Introducing a new cross-crate dependency or exceeding a file-size ratchet requires an explicit ADR update rather than silent accumulation.

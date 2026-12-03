@@ -42,8 +42,8 @@ pub use a2a::{
     A2A_SPEC_RELEASE, A2A_WIRE_VERSION, AGENT_CARD_WELL_KNOWN_PATH,
 };
 pub use channel::{
-    expand_tilde, normalize_lexical_path, Channel, ChannelSpec, ENV_ANIMUS_CHANNEL,
-    ENV_ANIMUS_PROFILE_DIR,
+    canonicalize_existing_ancestor, ensure_path_outside_repo, expand_tilde, normalize_lexical_path,
+    Channel, ChannelSpec, ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR,
 };
 pub use config::{
     A2aRelayConfig, AcpConfig, ChannelConfig, DaemonConfig, EvolutionConfig, GenUiConfig,

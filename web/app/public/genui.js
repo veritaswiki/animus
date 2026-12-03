@@ -10,17 +10,9 @@
 
 import {
   TIER2_IFRAME_SANDBOX,
-  TIER2_SRCDOC_CSP,
   buildSandboxedTier2Srcdoc,
   validateTier2Html,
 } from "./genui-policy.js";
-
-export {
-  TIER2_IFRAME_SANDBOX as TIER2_SANDBOX_ATTR,
-  TIER2_SRCDOC_CSP as TIER2_CSP_POLICY,
-  buildSandboxedTier2Srcdoc,
-  validateTier2Html,
-};
 
 /**
  * Single global delegated `window.message` dispatcher for all Tier 2 sandboxed iframes.

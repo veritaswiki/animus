@@ -287,6 +287,86 @@ pub fn normalize_lexical_path(path: &Path) -> PathBuf {
     out
 }
 
+/// Resolves the deepest existing ancestor via `std::fs::canonicalize` and re-appends the
+/// remaining non-existent suffix (after lexical normalization).
+///
+/// Pure-std helper shared across `animus-protocol`, `animus-core`, and `animus-hook` so symlinks
+/// pointing into a git repository cannot bypass out-of-repo isolation checks even when the target
+/// leaf directory does not yet exist on disk.
+pub fn canonicalize_existing_ancestor(path: &Path) -> PathBuf {
+    let normalized = normalize_lexical_path(path);
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = normalized.as_path();
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(cursor) {
+            let mut out = canon;
+            for part in suffix.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (cursor.file_name(), cursor.parent()) {
+            (Some(name), Some(parent)) => {
+                suffix.push(name.to_os_string());
+                cursor = parent;
+            }
+            _ => return normalized,
+        }
+    }
+}
+
+/// Pure-std canonical out-of-repo guard ensuring a profile/config path never resides inside a
+/// git repository (directly, via `..`, or via an ancestor symlink) or `repo_root_guard`.
+pub fn ensure_path_outside_repo(
+    candidate: &Path,
+    repo_root_guard: Option<&Path>,
+) -> Result<(), ProtocolError> {
+    let abs_candidate = if candidate.is_absolute() {
+        normalize_lexical_path(candidate)
+    } else if let Ok(cwd) = std::env::current_dir() {
+        normalize_lexical_path(&cwd.join(candidate))
+    } else {
+        normalize_lexical_path(candidate)
+    };
+    let resolved_candidate = canonicalize_existing_ancestor(&abs_candidate);
+
+    if let Some(repo_root) = repo_root_guard {
+        let abs_repo = if repo_root.is_absolute() {
+            normalize_lexical_path(repo_root)
+        } else if let Ok(cwd) = std::env::current_dir() {
+            normalize_lexical_path(&cwd.join(repo_root))
+        } else {
+            normalize_lexical_path(repo_root)
+        };
+        let resolved_repo = canonicalize_existing_ancestor(&abs_repo);
+        if resolved_candidate == resolved_repo
+            || resolved_candidate.starts_with(&resolved_repo)
+            || abs_candidate == abs_repo
+            || abs_candidate.starts_with(&abs_repo)
+        {
+            return Err(ProtocolError::ConfigValidation(format!(
+                "profile path '{}' must reside outside any git repository",
+                candidate.display()
+            )));
+        }
+    }
+
+    for check_path in [&abs_candidate, &resolved_candidate] {
+        let mut cursor = Some(check_path.as_path());
+        while let Some(dir) = cursor {
+            if dir.join(".git").exists() {
+                return Err(ProtocolError::ConfigValidation(format!(
+                    "profile path '{}' must reside outside any git repository",
+                    candidate.display()
+                )));
+            }
+            cursor = dir.parent();
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,5 +444,48 @@ mod tests {
         let ok = ChannelSpec::ensure_isolated(Channel::Dev, home, home.join(".animus-dev"))
             .expect("dev targeting .animus-dev should succeed");
         assert_eq!(ok.channel, Channel::Dev);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_path_outside_repo_blocks_symlink_escape_into_git_repo() {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "animus-proto-symlink-{}-{nonce}",
+            std::process::id()
+        ));
+        let repo_dir = root.join("my-repo");
+        let outside_dir = root.join("outside");
+        let link_into_repo = outside_dir.join("linked-profile");
+
+        std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        symlink(&repo_dir, &link_into_repo).unwrap();
+
+        // Clean path outside any git repo is accepted.
+        ensure_path_outside_repo(&outside_dir.join("clean-profile"), None)
+            .expect("path outside git repo should pass");
+
+        // Symlink directly pointing into a git repo is rejected.
+        let err_direct = ensure_path_outside_repo(&link_into_repo, None)
+            .expect_err("symlink pointing into git repo must be rejected");
+        assert!(err_direct
+            .to_string()
+            .contains("outside any git repository"));
+
+        // Non-existent nested child under a symlink into a git repo is also rejected.
+        let err_nested = ensure_path_outside_repo(&link_into_repo.join("nested/sub"), None)
+            .expect_err("non-existent descendant under repo symlink must be rejected");
+        assert!(err_nested
+            .to_string()
+            .contains("outside any git repository"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

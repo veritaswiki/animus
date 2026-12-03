@@ -42,6 +42,8 @@ done
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 python3 - "${REPO_ROOT}" <<'PYEOF'
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -562,6 +564,7 @@ def gate_4_desktop_go() -> list[str]:
         "desktop/internal/uiapp/canvas.go",
         "desktop/internal/uiapp/cards.go",
         "desktop/internal/uiapp/components.go",
+        "desktop/internal/uiapp/inspector.go",
         "desktop/internal/uiapp/theme.go",
     }
     allowed_desktop_dag = {
@@ -891,7 +894,6 @@ def gate_8_god_file_limit() -> list[str]:
     #   - Existing ratcheted files may NEVER grow beyond their pinned ceiling.
     #   - Once a ratcheted file drops to <= 750 prod LOC, remove it here to lock in the reduction.
     RATCHET_CEILINGS = {
-        "crates/animus-daemon/src/state.rs": 1032,
         "crates/animus-protocol/src/a2a.rs": 908,
         "crates/animus-core/src/context.rs": 892,
         "crates/animus-core/src/gene_store.rs": 785,

@@ -11,14 +11,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use animus_protocol::{
-    expand_tilde, normalize_lexical_path, Channel, ChannelSpec, ProfileConfig, ProtocolError,
-    ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR,
+    ensure_path_outside_repo, expand_tilde, normalize_lexical_path, Channel, ChannelSpec,
+    ProfileConfig, ProtocolError, ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
-use crate::fs_util::{canonical_or_lexical, sanitize_identifier};
+use crate::fs_util::sanitize_identifier;
 pub use crate::fs_util::{
     read_permissions_mode, set_permissions_mode, write_private_bytes, write_private_file,
     DIR_MODE_PRIVATE, FILE_MODE_PRIVATE,
@@ -123,36 +123,15 @@ pub fn resolve_channel_spec_with_env(
 }
 
 /// Verifies that `candidate` does not reside inside `repo_root_guard` or any ancestor git
-/// repository containing a `Cargo.toml` / `config.example.toml` workspace.
+/// repository (including through symlinks), delegating to the canonical pure-std guard in
+/// [`animus_protocol::ensure_path_outside_repo`].
 pub fn ensure_outside_repo(
     candidate: &Path,
     repo_root_guard: Option<&Path>,
 ) -> Result<(), CoreError> {
-    let norm_candidate = normalize_lexical_path(candidate);
-    if let Some(repo_root) = repo_root_guard {
-        let norm_repo = canonical_or_lexical(repo_root);
-        let check_candidate = canonical_or_lexical(&norm_candidate);
-        if check_candidate == norm_repo || check_candidate.starts_with(&norm_repo) {
-            return Err(CoreError::ProfileInRepo {
-                path: candidate.display().to_string(),
-            });
-        }
-    }
-
-    // Walk up from candidate (or its existing ancestor) looking for a `.git` marker.
-    // A user's home directory is normally not a git repo, whereas any project/worktree is.
-    let mut cursor = Some(norm_candidate.as_path());
-    while let Some(dir) = cursor {
-        let dot_git = dir.join(".git");
-        if dot_git.exists() {
-            return Err(CoreError::ProfileInRepo {
-                path: candidate.display().to_string(),
-            });
-        }
-        cursor = dir.parent();
-    }
-
-    Ok(())
+    ensure_path_outside_repo(candidate, repo_root_guard).map_err(|_| CoreError::ProfileInRepo {
+        path: candidate.display().to_string(),
+    })
 }
 
 /// Initializes an out-of-repo profile directory tree with strict `0700`/`0600` permissions.

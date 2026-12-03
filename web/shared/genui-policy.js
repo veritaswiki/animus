@@ -53,6 +53,24 @@ export function validateTier2Html(html) {
   return { ok: true };
 }
 
+function isValidMaxHeight(value, maxInlineHeightPx) {
+  return (
+    value === undefined ||
+    (typeof value === "number" &&
+      Number.isInteger(value) &&
+      value > 0 &&
+      value <= maxInlineHeightPx * 4)
+  );
+}
+
+function escapeInlineScriptJson(value) {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
 export function validateTier2Widget(widget, maxInlineHeightPx = DEFAULT_MAX_INLINE_HEIGHT_PX) {
   if (!widget || typeof widget !== "object") {
     return { ok: false, reason: "Tier 2 widget payload must be an object" };
@@ -64,16 +82,20 @@ export function validateTier2Widget(widget, maxInlineHeightPx = DEFAULT_MAX_INLI
         reason: `UiTemplate URI must start with 'ui://', got '${String(widget.template_uri)}'`,
       };
     }
-    if (
-      widget.max_height_px !== undefined &&
-      (widget.max_height_px === 0 || widget.max_height_px > maxInlineHeightPx * 4)
-    ) {
+    if (!isValidMaxHeight(widget.max_height_px, maxInlineHeightPx)) {
       return {
         ok: false,
-        reason: `UiTemplate height ${widget.max_height_px}px is out of allowed bounds`,
+        reason: `UiTemplate height ${String(widget.max_height_px)}px is out of allowed bounds`,
       };
     }
     return { ok: true };
+  }
+
+  if (widget.kind !== "html_widget") {
+    return {
+      ok: false,
+      reason: `Unknown Tier 2 widget kind '${String(widget.kind)}'; expected 'ui_template' or 'html_widget'`,
+    };
   }
 
   if (typeof widget.summary !== "string" || widget.summary.trim().length === 0) {
@@ -82,13 +104,10 @@ export function validateTier2Widget(widget, maxInlineHeightPx = DEFAULT_MAX_INLI
       reason: "HtmlWidget must provide a non-empty summary for UiArtifactRef",
     };
   }
-  if (
-    widget.max_height_px !== undefined &&
-    (widget.max_height_px === 0 || widget.max_height_px > maxInlineHeightPx * 4)
-  ) {
+  if (!isValidMaxHeight(widget.max_height_px, maxInlineHeightPx)) {
     return {
       ok: false,
-      reason: `HtmlWidget height ${widget.max_height_px}px is out of allowed bounds`,
+      reason: `HtmlWidget height ${String(widget.max_height_px)}px is out of allowed bounds`,
     };
   }
   return validateTier2Html(widget.html);
@@ -103,7 +122,7 @@ export function buildSandboxedTier2Srcdoc(html, widgetId = "") {
   if (!check.ok) {
     throw new Error(`Unsafe Tier 2 HTML rejected: ${check.reason}`);
   }
-  const safeWidgetId = JSON.stringify(String(widgetId || ""));
+  const safeWidgetId = escapeInlineScriptJson(String(widgetId || ""));
   return [
     "<!doctype html>",
     '<html lang="en">',

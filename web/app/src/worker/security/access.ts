@@ -12,8 +12,6 @@ import type { AuthPrincipal, Env } from "../types.ts";
 import { base64UrlDecode, bytesToUtf8, toArrayBuffer, utf8ToBytes } from "./crypto.ts";
 import { isUnsafeDevNoAuthEnabled } from "./env.ts";
 
-export { isUnsafeDevNoAuthEnabled };
-
 interface JwksDocument {
   keys: Array<JsonWebKey & { kid?: string; alg?: string; use?: string }>;
 }

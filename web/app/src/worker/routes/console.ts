@@ -11,8 +11,8 @@ import {
   safeJsonParse,
   toRelayCaller,
 } from "../lib/http.ts";
-import { isUnsafeDevNoAuthEnabled, verifyCloudflareAccessRequest } from "../security/access.ts";
-import { normalizeEnvironment } from "../security/env.ts";
+import { verifyCloudflareAccessRequest } from "../security/access.ts";
+import { isUnsafeDevNoAuthEnabled, normalizeEnvironment } from "../security/env.ts";
 import type { Env, HarnessRecord } from "../types.ts";
 import { parseWsTicketFromSubprotocol } from "../ws-compat.ts";
 
