@@ -1,8 +1,6 @@
 package uiapp
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -12,21 +10,38 @@ import (
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 )
 
+// ApprovalMeta holds authoritative daemon or full-diff metadata for an approval proposal,
+// precomputed outside the render loop so 60fps frames never recompute SHA-256.
+type ApprovalMeta struct {
+	ApprovalID string
+	DiffSHA256 string
+	Nonce      string
+	FullDiff   string
+}
+
+type cachedDiff struct {
+	state      *editor.DiffState
+	diffSHA256 string
+	truncated  bool
+}
+
 // CardRenderState stores strictly persistent non-Element widget state across frames
-// (ListState for CompareTable, DiffState for DiffApproval, editor.State for CodeBlock).
+// (ListState for CompareTable, DiffState+cached hash for DiffApproval, editor.State for CodeBlock).
 type CardRenderState struct {
 	tables           map[string]*ui.ListState
-	diffs            map[string]*editor.DiffState
+	diffs            map[string]*cachedDiff
 	codeEditors      map[string]*editor.State
 	approvalVerdicts map[string]string
+	approvalMeta     map[string]ApprovalMeta
 }
 
 func NewCardRenderState() *CardRenderState {
 	return &CardRenderState{
 		tables:           map[string]*ui.ListState{},
-		diffs:            map[string]*editor.DiffState{},
+		diffs:            map[string]*cachedDiff{},
 		codeEditors:      map[string]*editor.State{},
 		approvalVerdicts: map[string]string{},
+		approvalMeta:     map[string]ApprovalMeta{},
 	}
 }
 
@@ -62,16 +77,101 @@ func (st *CardRenderState) codeState(key, filename, language, code string) *edit
 	return es
 }
 
-func (st *CardRenderState) diffState(key, filename, unifiedDiff string) *editor.DiffState {
-	if ds, ok := st.diffs[key]; ok {
-		return ds
+// SetApprovalMeta registers precomputed authoritative approval metadata (daemon challenge
+// or full UnifiedDiff). Computes SHA-256 at most once here—never during 60fps View() frames.
+func (st *CardRenderState) SetApprovalMeta(proposalID string, meta ApprovalMeta) {
+	if proposalID == "" {
+		return
 	}
-	ds := BuildDiffStateFromUnified(filename, unifiedDiff)
-	st.diffs[key] = ds
-	return ds
+	if meta.DiffSHA256 == "" && meta.FullDiff != "" {
+		meta.DiffSHA256 = protocol.SHA256Hex([]byte(meta.FullDiff))
+	}
+	st.approvalMeta[proposalID] = meta
+	// Update any already-cached diff entries belonging to this proposal without rebuilding buffers.
+	suffix := "-" + proposalID
+	for k, entry := range st.diffs {
+		if k == "evo-"+proposalID || strings.HasSuffix(k, suffix) {
+			if meta.DiffSHA256 != "" {
+				entry.diffSHA256 = meta.DiffSHA256
+				entry.truncated = false
+			}
+		}
+	}
+}
+
+// ApprovalMeta returns precomputed approval metadata for proposalID, if available.
+func (st *CardRenderState) ApprovalMeta(proposalID string) (ApprovalMeta, bool) {
+	m, ok := st.approvalMeta[proposalID]
+	return m, ok
+}
+
+// diffEntry returns a cached DiffState and precomputed full-diff SHA-256.
+// Never hashes truncated previews (ending with "..." or >=2048B) or synthetic placeholders,
+// and never recomputes SHA-256 on subsequent frames.
+func (st *CardRenderState) diffEntry(key, proposalID, filename, preview string, hasPreview bool) *cachedDiff {
+	meta, hasMeta := st.approvalMeta[proposalID]
+	if existing, ok := st.diffs[key]; ok {
+		if hasMeta && meta.DiffSHA256 != "" && existing.diffSHA256 != meta.DiffSHA256 {
+			existing.diffSHA256 = meta.DiffSHA256
+			existing.truncated = false
+		}
+		return existing
+	}
+
+	diffText := preview
+	if hasMeta && meta.FullDiff != "" {
+		diffText = meta.FullDiff
+	}
+	entry := &cachedDiff{
+		state: BuildDiffStateFromUnified(filename, diffText),
+	}
+	switch {
+	case hasMeta && meta.DiffSHA256 != "":
+		entry.diffSHA256 = meta.DiffSHA256
+	case !hasPreview || isTruncatedDiffPreview(preview):
+		// Refuse to hash truncated or synthetic diff previews; daemon challenge supplies authoritative hash.
+		entry.truncated = true
+	default:
+		entry.diffSHA256 = protocol.SHA256Hex([]byte(preview))
+	}
+	st.diffs[key] = entry
+	return entry
+}
+
+// proposalDiffEntry returns a cached DiffState and precomputed SHA-256 for a full EvolutionProposal diff.
+func (st *CardRenderState) proposalDiffEntry(proposalID, filename, fullUnifiedDiff string) *cachedDiff {
+	key := "evo-" + proposalID
+	meta, hasMeta := st.approvalMeta[proposalID]
+	if existing, ok := st.diffs[key]; ok {
+		if hasMeta && meta.DiffSHA256 != "" && existing.diffSHA256 != meta.DiffSHA256 {
+			existing.diffSHA256 = meta.DiffSHA256
+		}
+		return existing
+	}
+	sha := ""
+	if hasMeta && meta.DiffSHA256 != "" {
+		sha = meta.DiffSHA256
+	} else if fullUnifiedDiff != "" {
+		sha = protocol.SHA256Hex([]byte(fullUnifiedDiff))
+	}
+	entry := &cachedDiff{
+		state:      BuildDiffStateFromUnified(filename, fullUnifiedDiff),
+		diffSHA256: sha,
+	}
+	st.diffs[key] = entry
+	return entry
+}
+
+func isTruncatedDiffPreview(preview string) bool {
+	trimmed := strings.TrimSpace(preview)
+	return trimmed == "" || strings.HasSuffix(trimmed, "...") || len(preview) >= 2048
 }
 
 func (st *CardRenderState) SetApprovalVerdict(proposalID, verdict string) {
+	if verdict == "" {
+		delete(st.approvalVerdicts, proposalID)
+		return
+	}
 	st.approvalVerdicts[proposalID] = verdict
 }
 
@@ -320,13 +420,17 @@ func renderDiffApprovalBlock(
 		}
 	}
 	combinedPreview := strings.Join(previewParts, "\n")
-	if combinedPreview == "" {
+	hasPreview := combinedPreview != ""
+	if !hasPreview {
 		combinedPreview = fmt.Sprintf("- // Pending patch for %s\n+ // Proposal %s (%s): +%d -%d", primaryFile, blk.ProposalID, blk.Title, totalAdd, totalDel)
 	}
-	diffSum := sha256.Sum256([]byte(combinedPreview))
-	diffSHA := hex.EncodeToString(diffSum[:])
-	shortSHA := diffSHA[:12]
-	ds := state.diffState(key+"-"+blk.ProposalID, primaryFile, combinedPreview)
+	cached := state.diffEntry(key+"-"+blk.ProposalID, blk.ProposalID, primaryFile, combinedPreview, hasPreview)
+	diffSHA := cached.diffSHA256
+	shortSHA := "pending-challenge"
+	if len(diffSHA) >= 12 {
+		shortSHA = diffSHA[:12]
+	}
+	ds := cached.state
 
 	ui.Column(c.Key(key)).
 		FillWidth().
@@ -381,7 +485,6 @@ func renderDiffApprovalBlock(
 					ui.Button(c.Key(key+"-reject"), "Reject Patch").
 						Disabled(disabled).
 						OnClick(func() {
-							state.SetApprovalVerdict(proposalID, "rejected")
 							if onApprove != nil {
 								onApprove(proposalID, rejectAct, "reject", diffSHA)
 							}
@@ -389,7 +492,6 @@ func renderDiffApprovalBlock(
 					ui.PrimaryButton(c.Key(key+"-approve"), "Approve Patch").
 						Disabled(disabled).
 						OnClick(func() {
-							state.SetApprovalVerdict(proposalID, "approved")
 							if onApprove != nil {
 								onApprove(proposalID, approveAct, "approve", diffSHA)
 							}

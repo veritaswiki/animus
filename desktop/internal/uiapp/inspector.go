@@ -1,8 +1,6 @@
 package uiapp
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"math"
 	"strings"
@@ -270,9 +268,9 @@ func (s *Studio) renderEvolutionTab(c *ui.Context) {
 	prop := s.proposals[s.selectedProposal]
 	verdict := s.cardState.ApprovalVerdict(prop.ProposalID)
 	pruneWarn := prop.RequiresPrune(time.Now().UTC(), 0.15)
-	diffSum := sha256.Sum256([]byte(prop.UnifiedDiff))
-	diffSHA := hex.EncodeToString(diffSum[:])
-	ds := s.cardState.diffState("evo-"+prop.ProposalID, prop.TargetPath, prop.UnifiedDiff)
+	cached := s.cardState.proposalDiffEntry(prop.ProposalID, prop.TargetPath, prop.UnifiedDiff)
+	diffSHA := cached.diffSHA256
+	ds := cached.state
 
 	ui.Column(c.Key("evo-detail-"+prop.ProposalID)).
 		FillWidth().

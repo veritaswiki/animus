@@ -7,7 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -59,7 +62,7 @@ type Studio struct {
 	spec       channel.Spec
 	version    string
 	commit     string
-	win        *mygo.Window
+	win        atomic.Pointer[mygo.Window]
 	client     *daemon.Client
 	widgetHost *widget.Host
 
@@ -70,8 +73,8 @@ type Studio struct {
 	showInspector bool
 	inspectorTab  int
 
-	// Connection & fleet state
-	connMode        daemon.TransportMode
+	// Connection & fleet state (transport mode lives canonically in client.Mode())
+	reconnecting    bool
 	connBanner      string
 	relayURL        string
 	relayToken      string
@@ -84,28 +87,38 @@ type Studio struct {
 	activeAgentCard *protocol.AgentCard
 
 	// Session & conversation state
-	sessions      []*SessionRecord
-	activeSessIdx int
-	genUiModeIdx  int // 0=StrictGenUI, 1=Compact, 2=Plain
-	chatList      ui.ListState
-	mdOpts        markdown.Options
-	cardState     *CardRenderState
-	draft         string
-	streaming     bool
-	statusNote    string
+	sessions              []*SessionRecord
+	activeSessIdx         int
+	genUiModeIdx          int // 0=StrictGenUI, 1=Compact, 2=Plain
+	chatList              ui.ListState
+	mdOpts                markdown.Options
+	currentMarkdownItemID string
+	cardState             *CardRenderState
+	draft                 string
+	streaming             bool
+	statusNote            string
 
 	// Inspector telemetry & evolution state
-	meter            protocol.ContextMeter
-	proposals        []protocol.EvolutionProposal
-	selectedProposal int
-	rollback         updater.RollbackStatus
+	meter              protocol.ContextMeter
+	proposals          []protocol.EvolutionProposal
+	approvalChallenges map[string]protocol.ApprovalChallenge
+	selectedProposal   int
+	rollback           updater.RollbackStatus
 
 	// Embedded Ghostty VT terminal
 	term       *terminal.Terminal
 	termStatus string
 
-	// Lifecycle cancellation for SSE subscription
-	sseCancel context.CancelFunc
+	// Lifecycle cancellation for root app context, SSE stream, and derived async tasks
+	appCtx         context.Context
+	appCancel      context.CancelFunc
+	closed         atomic.Bool
+	headlessMu     sync.Mutex
+	sseMu          sync.Mutex
+	sseCancel      context.CancelFunc
+	sseBackoffBase time.Duration
+	sseBackoffMax  time.Duration
+	asyncWg        sync.WaitGroup
 }
 
 // NewStudio constructs a Studio pre-populated with channel isolation coordinates,
@@ -118,25 +131,31 @@ func NewStudio(spec channel.Spec, version, commit string, client *daemon.Client,
 		host = widget.NewHost()
 	}
 
+	appCtx, appCancel := context.WithCancel(context.Background())
+
 	s := &Studio{
-		spec:          spec,
-		version:       version,
-		commit:        commit,
-		client:        client,
-		widgetHost:    host,
-		themeMode:     ThemeModeSystem,
-		leftWidth:     252,
-		centerWidth:   680,
-		showInspector: true,
-		inspectorTab:  0,
-		connMode:      daemon.ModeOffline,
-		connBanner:    fmt.Sprintf("Local %s daemon offline — running interactive studio showcase.", spec.Channel),
-		relayURL:      spec.DefaultRelayOrigin,
-		selectedTarget: "local-uds",
-		fleetPeerIDs:  []string{"dev-ctyun", "stable-macbook", "relay-hub"},
-		a2aTarget:     "dev-ctyun",
-		cardState:     NewCardRenderState(),
-		rollback:      updater.InspectRollbackStatus(spec),
+		spec:               spec,
+		version:            version,
+		commit:             commit,
+		client:             client,
+		widgetHost:         host,
+		themeMode:          ThemeModeSystem,
+		leftWidth:          252,
+		centerWidth:        680,
+		showInspector:      true,
+		inspectorTab:       0,
+		connBanner:         fmt.Sprintf("Local %s daemon offline — running interactive studio showcase.", spec.Channel),
+		relayURL:           spec.DefaultRelayOrigin,
+		selectedTarget:     "local-uds",
+		fleetPeerIDs:       []string{"dev-ctyun", "stable-macbook", "relay-hub"},
+		a2aTarget:          "dev-ctyun",
+		cardState:          NewCardRenderState(),
+		approvalChallenges: map[string]protocol.ApprovalChallenge{},
+		rollback:           updater.InspectRollbackStatus(spec),
+		appCtx:             appCtx,
+		appCancel:          appCancel,
+		sseBackoffBase:     1 * time.Second,
+		sseBackoffMax:      30 * time.Second,
 	}
 
 	s.fleetTargets = []daemon.Target{
@@ -183,7 +202,8 @@ func NewStudio(spec channel.Spec, version, commit string, client *daemon.Client,
 					markdown.DefaultCodeBlock(c, b)
 					return
 				}
-				RenderCardSchema(c, "fence-card", &inlineCard, s.cardState, s.submitApproval, s.handleCardAction)
+				fenceKey := fmt.Sprintf("fence-%s-%d-L%d", s.currentMarkdownItemID, b.Index, b.SourceLine())
+				RenderCardSchema(c, fenceKey, &inlineCard, s.cardState, s.submitApproval, s.handleCardAction)
 			},
 		},
 	}
@@ -386,6 +406,10 @@ func (s *Studio) seedShowcaseSession() {
 			CreatedAt:      now,
 		},
 	}
+	s.cardState.SetApprovalMeta("evo-stop-001", ApprovalMeta{
+		ApprovalID: "evo-stop-001",
+		FullDiff:   sampleDiff,
+	})
 
 	s.activeAgentCard = &protocol.AgentCard{
 		Name:        fmt.Sprintf("Animus Harness (%s)", s.spec.Channel),
@@ -411,20 +435,14 @@ func (s *Studio) seedShowcaseSession() {
 
 // AttachWindow binds the live *mygo.Window and promotes any pre-seeded Tier 2 widgets into live Untrusted WebViews.
 func (s *Studio) AttachWindow(win *mygo.Window) {
-	s.win = win
+	s.win.Store(win)
 	s.widgetHost.AttachWindow(win)
-	// Upgrade pre-seeded showcase widget to a real embedded ui.WebView(Untrusted).
+	// Upgrade pre-seeded showcase widgets to real embedded ui.WebView(Untrusted), preserving UiTemplate vs HtmlWidget kind.
 	for _, sess := range s.sessions {
 		for _, item := range sess.Items {
 			if item.Kind == TimelineWidget && item.WidgetEntry != nil && item.WidgetEntry.View == nil {
 				old := item.WidgetEntry
-				upgraded, err := s.widgetHost.Spawn(old.ArtifactID, protocol.Tier2Widget{
-					Kind:        protocol.Tier2KindHtmlWidget,
-					Title:       old.Title,
-					HTML:        old.HTML,
-					MaxHeightPx: protocol.Ptr(uint32(old.Height)),
-					Summary:     old.Summary,
-				}, s.handleWidgetAction)
+				upgraded, err := s.widgetHost.Spawn(old.ArtifactID, old.OriginalWidget(), s.handleWidgetAction)
 				if err == nil {
 					item.WidgetEntry = upgraded
 				}
@@ -437,19 +455,33 @@ func (s *Studio) AttachWindow(win *mygo.Window) {
 }
 
 // RunOnUI marshals state mutations safely onto the main UI thread via win.Update when a window is active.
+// In headless test mode (win == nil), headlessMu serializes concurrent background callbacks safely.
 func (s *Studio) RunOnUI(fn func()) {
-	if s.win != nil {
-		s.win.Update(fn)
+	if s.closed.Load() {
 		return
 	}
-	fn()
+	if win := s.win.Load(); win != nil {
+		win.Update(func() {
+			if !s.closed.Load() {
+				fn()
+			}
+		})
+		return
+	}
+	s.headlessMu.Lock()
+	defer s.headlessMu.Unlock()
+	if !s.closed.Load() {
+		fn()
+	}
 }
 
-// Close releases active SSE loops, Ghostty terminals, and embedded WebViews.
+// Close releases active SSE loops, derived async goroutines, Ghostty terminals, and embedded WebViews.
 func (s *Studio) Close() {
-	if s.sseCancel != nil {
-		s.sseCancel()
-		s.sseCancel = nil
+	s.closed.Store(true)
+	s.win.Store(nil)
+	s.cancelSSE()
+	if s.appCancel != nil {
+		s.appCancel()
 	}
 	if s.term != nil {
 		_ = s.term.Close()
@@ -458,51 +490,218 @@ func (s *Studio) Close() {
 	s.widgetHost.DestroyAll()
 }
 
-// StartBackgroundConnect probes the channel-isolated daemon (0600 UDS -> localhost HTTP)
-// and begins streaming SSE events into the GPU UI via win.Update.
-func (s *Studio) StartBackgroundConnect() {
-	if s.sseCancel != nil {
-		s.sseCancel()
+func (s *Studio) cancelSSE() {
+	s.sseMu.Lock()
+	cancel := s.sseCancel
+	s.sseCancel = nil
+	s.sseMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.sseCancel = cancel
+}
 
+func (s *Studio) runAsync(timeout time.Duration, fn func(ctx context.Context)) {
+	if s.closed.Load() {
+		return
+	}
+	s.asyncWg.Add(1)
 	go func() {
-		probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
-		mode, health, err := s.client.AutoDiscover(probeCtx)
-		probeCancel()
-
-		if err != nil || mode == daemon.ModeOffline {
-			s.RunOnUI(func() {
-				s.connMode = daemon.ModeOffline
-				s.connBanner = fmt.Sprintf("Local %s daemon not reachable at %s — offline showcase active.", s.spec.Channel, s.spec.UDSSocketPath)
-			})
-			return
+		defer s.asyncWg.Done()
+		var (
+			ctx    context.Context
+			cancel context.CancelFunc
+		)
+		if timeout > 0 {
+			ctx, cancel = context.WithTimeout(s.appCtx, timeout)
+		} else {
+			ctx, cancel = context.WithCancel(s.appCtx)
 		}
-
-		s.RunOnUI(func() {
-			s.connMode = mode
-			ver := ""
-			if health != nil {
-				ver = health.Version
-			}
-			s.connBanner = fmt.Sprintf("Connected via %s (%s %s)", strings.ToUpper(string(mode)), s.spec.Channel, ver)
-		})
-
-		// Fetch live AgentCard in background.
-		if card, cErr := s.client.FetchAgentCard(ctx, ""); cErr == nil && card != nil {
-			s.RunOnUI(func() {
-				s.activeAgentCard = card
-			})
-		}
-
-		// Subscribe to /api/v1/events SSE stream and marshal updates via win.Update.
-		_ = s.client.SubscribeEvents(ctx, func(ev protocol.DaemonStreamEvent) {
-			s.RunOnUI(func() {
-				s.ApplyStreamEvent(ev)
-			})
-		})
+		defer cancel()
+		fn(ctx)
 	}()
+}
+
+// StartBackgroundConnect probes the channel-isolated daemon (0600 UDS -> localhost HTTP)
+// and begins streaming SSE events into the GPU UI with exponential backoff reconnect.
+func (s *Studio) StartBackgroundConnect() {
+	s.startSSELoop(true)
+}
+
+func (s *Studio) startSSELoop(autoDiscover bool) {
+	if s.closed.Load() {
+		return
+	}
+	s.cancelSSE()
+
+	sseCtx, cancel := context.WithCancel(s.appCtx)
+	s.sseMu.Lock()
+	s.sseCancel = cancel
+	s.sseMu.Unlock()
+
+	baseBackoff := s.sseBackoffBase
+	if baseBackoff <= 0 {
+		baseBackoff = 1 * time.Second
+	}
+	maxBackoff := s.sseBackoffMax
+	if maxBackoff < baseBackoff {
+		maxBackoff = 30 * time.Second
+	}
+
+	s.asyncWg.Add(1)
+	go func() {
+		defer s.asyncWg.Done()
+		backoff := baseBackoff
+		connectedOnce := false
+
+		for {
+			if sseCtx.Err() != nil {
+				return
+			}
+
+			probeCtx, probeCancel := context.WithTimeout(sseCtx, 3*time.Second)
+			var (
+				mode   daemon.TransportMode
+				health *daemon.HealthResponse
+				err    error
+			)
+			if autoDiscover {
+				mode, health, err = s.client.AutoDiscover(probeCtx)
+			} else {
+				health, err = s.client.Health(probeCtx)
+				if err == nil {
+					mode = s.client.Mode()
+				}
+			}
+			probeCancel()
+
+			if sseCtx.Err() != nil {
+				return
+			}
+
+			if err != nil || mode == daemon.ModeOffline {
+				s.RunOnUI(func() {
+					if connectedOnce {
+						s.reconnecting = true
+						s.connBanner = fmt.Sprintf("Daemon disconnected — retrying in %s...", backoff.Round(time.Millisecond))
+					} else {
+						s.reconnecting = false
+						s.connBanner = fmt.Sprintf("Local %s daemon not reachable at %s — offline showcase active.", s.spec.Channel, s.spec.UDSSocketPath)
+					}
+				})
+				if !connectedOnce && autoDiscover {
+					// Initial boot with no local daemon running: stay in interactive offline showcase without noisy loop.
+					return
+				}
+				if !sleepContext(sseCtx, backoff) {
+					return
+				}
+				backoff = min(backoff*2, maxBackoff)
+				continue
+			}
+
+			// Connected & verified: reset backoff and sync metadata.
+			connectedOnce = true
+			backoff = baseBackoff
+			s.RunOnUI(func() {
+				s.reconnecting = false
+				ver := ""
+				if health != nil {
+					ver = health.Version
+				}
+				s.connBanner = fmt.Sprintf("Connected via %s (%s %s)", strings.ToUpper(string(mode)), s.spec.Channel, ver)
+			})
+
+			if card, cErr := s.client.FetchAgentCard(sseCtx, ""); cErr == nil && card != nil {
+				s.RunOnUI(func() {
+					s.activeAgentCard = card
+				})
+			}
+			s.syncPendingApprovals(sseCtx)
+
+			subErr := s.client.SubscribeEvents(sseCtx, func(ev protocol.DaemonStreamEvent) {
+				s.RunOnUI(func() {
+					s.ApplyStreamEvent(ev)
+				})
+			})
+			if sseCtx.Err() != nil {
+				return
+			}
+
+			// SSE stream ended unexpectedly (daemon restart / EOF / network drop): drop green state and reconnect with backoff.
+			slog.Warn("daemon SSE stream disconnected; scheduling reconnect", "err", subErr, "backoff", backoff)
+			if autoDiscover {
+				s.client.SetOffline()
+			}
+			s.RunOnUI(func() {
+				s.reconnecting = true
+				s.streaming = false
+				s.connBanner = fmt.Sprintf("Daemon stream lost — reconnecting in %s...", backoff.Round(time.Millisecond))
+				s.statusNote = fmt.Sprintf("SSE disconnected; reconnecting in %s", backoff.Round(time.Millisecond))
+			})
+			if !sleepContext(sseCtx, backoff) {
+				return
+			}
+			backoff = min(backoff*2, maxBackoff)
+		}
+	}()
+}
+
+func (s *Studio) syncPendingApprovals(ctx context.Context) {
+	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	records, err := s.client.ListApprovals(reqCtx)
+	if err != nil {
+		return
+	}
+	s.RunOnUI(func() {
+		s.ingestApprovalRecords(records)
+	})
+}
+
+func (s *Studio) ingestApprovalRecords(records []daemon.ApprovalResponse) {
+	for _, rec := range records {
+		if rec.Challenge == nil {
+			continue
+		}
+		ch := *rec.Challenge
+		s.approvalChallenges[ch.ApprovalID] = ch
+		if ch.TaskID != "" {
+			s.approvalChallenges[ch.TaskID] = ch
+		}
+		meta := ApprovalMeta{
+			ApprovalID: ch.ApprovalID,
+			DiffSHA256: ch.DiffSHA256,
+			Nonce:      ch.Nonce,
+		}
+		s.cardState.SetApprovalMeta(ch.ApprovalID, meta)
+		if ch.TaskID != "" {
+			s.cardState.SetApprovalMeta(ch.TaskID, meta)
+		}
+		// Match existing EvolutionProposals by full diff hash or title/summary.
+		for _, prop := range s.proposals {
+			propSHA := protocol.SHA256Hex([]byte(prop.UnifiedDiff))
+			if strings.EqualFold(propSHA, ch.DiffSHA256) || prop.ProposalID == ch.ApprovalID || prop.ProposalID == ch.TaskID || prop.Title == ch.Summary {
+				s.approvalChallenges[prop.ProposalID] = ch
+				s.cardState.SetApprovalMeta(prop.ProposalID, ApprovalMeta{
+					ApprovalID: ch.ApprovalID,
+					DiffSHA256: ch.DiffSHA256,
+					Nonce:      ch.Nonce,
+					FullDiff:   prop.UnifiedDiff,
+				})
+			}
+		}
+	}
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // ApplyStreamEvent applies one decoded protocol.DaemonStreamEvent to Studio state.
@@ -593,9 +792,17 @@ func (s *Studio) ApplyStreamEvent(ev protocol.DaemonStreamEvent) {
 
 	case protocol.EventApprovalRequested:
 		if ev.Proposal != nil {
-			s.proposals = append([]protocol.EvolutionProposal{*ev.Proposal}, s.proposals...)
+			prop := *ev.Proposal
+			s.proposals = append([]protocol.EvolutionProposal{prop}, s.proposals...)
 			s.selectedProposal = 0
-			s.statusNote = fmt.Sprintf("Guarded approval requested: %s", ev.Proposal.Title)
+			s.cardState.SetApprovalMeta(prop.ProposalID, ApprovalMeta{
+				ApprovalID: prop.ProposalID,
+				FullDiff:   prop.UnifiedDiff,
+			})
+			s.statusNote = fmt.Sprintf("Guarded approval requested: %s", prop.Title)
+			if s.client.Mode() != daemon.ModeOffline {
+				s.runAsync(4*time.Second, s.syncPendingApprovals)
+			}
 		}
 
 	case protocol.EventSessionRollover:
@@ -623,6 +830,10 @@ func (s *Studio) ApplyStreamEvent(ev protocol.DaemonStreamEvent) {
 
 // View renders the complete native GPU Studio tree for the current frame.
 func (s *Studio) View(c *ui.Context) {
+	if s.win.Load() == nil {
+		s.headlessMu.Lock()
+		defer s.headlessMu.Unlock()
+	}
 	t := ApplyChannelTheme(c, s.themeMode, s.spec)
 
 	ui.Column(c.Key("studio-root")).Fill().Background(t.Background).Children(func() {
@@ -650,16 +861,20 @@ func (s *Studio) renderTitleBar(c *ui.Context) {
 	bar := c.TitleBar()
 	badgeBg, badgeFg := channelBadgeColors(t, s.spec.Channel)
 
-	connLabel := strings.ToUpper(string(s.connMode))
+	mode := s.client.Mode()
+	connLabel := strings.ToUpper(string(mode))
 	connCol := t.TextMuted
-	switch s.connMode {
-	case daemon.ModeUDS:
+	switch {
+	case s.reconnecting:
+		connLabel = "RECONNECTING"
+		connCol = t.Warning
+	case mode == daemon.ModeUDS:
 		connLabel = "UDS 0600"
 		connCol = t.Success
-	case daemon.ModeHTTP:
+	case mode == daemon.ModeHTTP:
 		connLabel = fmt.Sprintf("HTTP :%d", s.spec.HTTPPort)
 		connCol = t.Success
-	case daemon.ModeRelay:
+	case mode == daemon.ModeRelay:
 		connLabel = "A2A RELAY"
 		connCol = t.Accent
 	default:
@@ -691,7 +906,7 @@ func (s *Studio) renderTitleBar(c *ui.Context) {
 
 			ui.Button(c.Key("theme-cycle-btn"), "Theme: "+s.themeMode.Label()).OnClick(func() {
 				s.themeMode = s.themeMode.Next()
-				if s.win != nil {
+				if s.win.Load() != nil {
 					SyncNativeThemeSource(s.themeMode)
 				}
 			})
@@ -825,13 +1040,13 @@ func (s *Studio) renderLeftRail(c *ui.Context) {
 					mode := s.selectedGenUiMode()
 					s.activeSession().GenUiMode = mode
 					s.statusNote = "GenUiMode switched to " + string(mode)
-					if s.connMode != daemon.ModeOffline {
+					if s.client.Mode() != daemon.ModeOffline {
 						sessID := s.activeSession().ID
-						go func() {
-							ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-							defer cancel()
-							_ = s.client.SetGenUiMode(ctx, sessID, mode)
-						}()
+						s.runAsync(4*time.Second, func(ctx context.Context) {
+							if err := s.client.SetGenUiMode(ctx, sessID, mode); err != nil {
+								slog.Warn("set genui mode failed", "session", sessID, "err", err)
+							}
+						})
 					}
 				}
 			})
@@ -862,7 +1077,7 @@ func (s *Studio) renderCenterCanvas(c *ui.Context) {
 
 	ui.Column(c.Key("center-canvas")).Fill().Background(t.Background).Children(func() {
 		// Graceful Offline Connection Wizard Banner
-		if s.connMode == daemon.ModeOffline {
+		if s.client.Mode() == daemon.ModeOffline || s.reconnecting {
 			ui.Row(c.Key("offline-wizard")).
 				FillWidth().
 				Padding(9, 14).
@@ -926,12 +1141,14 @@ func (s *Studio) renderTimelineItem(c *ui.Context, item *TimelineItem) {
 					ui.Text(c, item.Author).Bold().FontSize(12)
 					ui.Text(c, item.Timestamp).FontSize(10.5).TextColor(t.TextMuted)
 				})
+				s.currentMarkdownItemID = item.ID
 				var mdEl ui.Element
 				if item.Done {
 					mdEl = markdown.View(c.Key("md-"+item.ID), item.Markdown, &s.mdOpts)
 				} else {
 					mdEl = markdown.Stream(c.Key("md-"+item.ID), item.Markdown, &s.mdOpts)
 				}
+				s.currentMarkdownItemID = ""
 				if item.Done && markdown.Revealed(mdEl) && item.ArtifactRef != nil {
 					ui.Textf(c, "Artifact: %s", item.ArtifactRef.UiArtifactID).Font("monospace").FontSize(10.5).TextColor(t.TextMuted)
 				}
@@ -973,7 +1190,11 @@ func (s *Studio) renderTier2WidgetCard(c *ui.Context, item *TimelineItem) {
 						if err != nil {
 							s.statusNote = "CapturePage failed: " + err.Error()
 						} else {
-							s.statusNote = fmt.Sprintf("Captured %s (%d bytes, sha256:%s)", res.WidgetID, res.Bytes, res.SHA256)
+							short := res.SHA256
+							if len(short) > 12 {
+								short = short[:12]
+							}
+							s.statusNote = fmt.Sprintf("Captured %s (%d bytes, sha256:%s)", res.WidgetID, res.Bytes, short)
 						}
 					})
 					if entry.View != nil {
@@ -987,7 +1208,7 @@ func (s *Studio) renderTier2WidgetCard(c *ui.Context, item *TimelineItem) {
 			if entry.View != nil {
 				ui.WebView(c.Key("wv-"+entry.ID), entry.View).
 					FillWidth().
-					Height(entry.Height).
+					Height(entry.CurrentHeight()).
 					Radius(8).
 					Border(1, t.Border)
 			} else {
@@ -1007,8 +1228,12 @@ func (s *Studio) renderTier2WidgetCard(c *ui.Context, item *TimelineItem) {
 			}
 
 			if entry.LastCapture != nil {
+				short := entry.LastCapture.SHA256
+				if len(short) > 12 {
+					short = short[:12]
+				}
 				ui.Textf(c, "Visual self-check: %d bytes · sha256:%s · %s",
-					entry.LastCapture.Bytes, entry.LastCapture.SHA256, entry.LastCapture.CapturedAt.Format("15:04:05")).
+					entry.LastCapture.Bytes, short, entry.LastCapture.CapturedAt.Format("15:04:05")).
 					Font("monospace").FontSize(10.5).TextColor(t.Success)
 			}
 		})
@@ -1156,17 +1381,15 @@ func (s *Studio) createNewSession() {
 	s.activeSessIdx = 0
 	s.statusNote = "Created " + id
 
-	if s.connMode != daemon.ModeOffline {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
+	if s.client.Mode() != daemon.ModeOffline {
+		s.runAsync(5*time.Second, func(ctx context.Context) {
 			if created, err := s.client.CreateSession(ctx, mode); err == nil && created != nil && created.SessionID != "" {
 				s.RunOnUI(func() {
 					sess.ID = created.SessionID
 					s.statusNote = "Synced session " + created.SessionID
 				})
 			}
-		}()
+		})
 	}
 }
 
@@ -1184,7 +1407,7 @@ func (s *Studio) sendUserMessage(text string) {
 	s.meter.Turn++
 	s.meter.InputTokens += uint64(len(text)*4 + 320)
 
-	if s.connMode == daemon.ModeOffline {
+	if s.client.Mode() == daemon.ModeOffline {
 		// Deterministic offline response adhering to active GenUiMode.
 		sev := protocol.SeverityInfo
 		replyCard := &protocol.CardSchema{
@@ -1225,51 +1448,134 @@ func (s *Studio) sendUserMessage(text string) {
 	s.streaming = true
 	sessID := sess.ID
 	mode := sess.GenUiMode
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
+	s.runAsync(30*time.Second, func(ctx context.Context) {
 		if err := s.client.SendPrompt(ctx, sessID, text, mode); err != nil {
 			s.RunOnUI(func() {
 				s.streaming = false
 				s.statusNote = "Prompt send failed: " + err.Error()
 			})
 		}
-	}()
+	})
 }
 
 func (s *Studio) submitApproval(proposalID, actionID, decision, diffSHA string) {
-	s.cardState.SetApprovalVerdict(proposalID, decision+"d")
-	if decision == "approve" {
-		s.cardState.SetApprovalVerdict(proposalID, "approved")
-	} else if decision == "reject" {
-		s.cardState.SetApprovalVerdict(proposalID, "rejected")
-	}
-	s.statusNote = fmt.Sprintf("Proposal %s %s", proposalID, s.cardState.ApprovalVerdict(proposalID))
-
-	if s.connMode == daemon.ModeOffline {
+	verdict := ""
+	switch decision {
+	case "approve":
+		verdict = "approved"
+	case "reject":
+		verdict = "rejected"
+	default:
+		s.statusNote = "Invalid approval decision: " + decision
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
+
+	prevVerdict := s.cardState.ApprovalVerdict(proposalID)
+	s.cardState.SetApprovalVerdict(proposalID, verdict)
+	s.statusNote = fmt.Sprintf("Proposal %s %s", proposalID, verdict)
+
+	if s.client.Mode() == daemon.ModeOffline {
+		return
+	}
+
+	// Snapshot known challenge & proposal title on UI thread before spawning async call.
+	cachedChallenge, hasChallenge := s.approvalChallenges[proposalID]
+	meta, hasMeta := s.cardState.ApprovalMeta(proposalID)
+	var proposalTitle string
+	for _, prop := range s.proposals {
+		if prop.ProposalID == proposalID {
+			proposalTitle = prop.Title
+			if diffSHA == "" && prop.UnifiedDiff != "" {
+				diffSHA = protocol.SHA256Hex([]byte(prop.UnifiedDiff))
+			}
+			break
+		}
+	}
+
+	s.runAsync(8*time.Second, func(ctx context.Context) {
+		approvalID := proposalID
+		resolvedSHA := diffSHA
+		nonce := ""
+
+		if hasMeta {
+			if meta.ApprovalID != "" {
+				approvalID = meta.ApprovalID
+			}
+			if meta.DiffSHA256 != "" {
+				resolvedSHA = meta.DiffSHA256
+			}
+			if meta.Nonce != "" {
+				nonce = meta.Nonce
+			}
+		}
+		if hasChallenge {
+			approvalID = cachedChallenge.ApprovalID
+			resolvedSHA = cachedChallenge.DiffSHA256
+			nonce = cachedChallenge.Nonce
+		}
+
+		// If we do not yet have a real daemon approvalId/nonce or full diffSha256,
+		// query GET /api/v1/approvals to resolve the authoritative challenge.
+		if nonce == "" || resolvedSHA == "" || !strings.HasPrefix(approvalID, "apr-") {
+			if records, lErr := s.client.ListApprovals(ctx); lErr == nil {
+				s.RunOnUI(func() {
+					s.ingestApprovalRecords(records)
+				})
+				if ch, ok := matchPendingApprovalChallenge(records, proposalID, resolvedSHA, proposalTitle); ok {
+					approvalID = ch.ApprovalID
+					resolvedSHA = ch.DiffSHA256
+					nonce = ch.Nonce
+				}
+			}
+		}
+
+		if resolvedSHA == "" {
+			s.RunOnUI(func() {
+				s.cardState.SetApprovalVerdict(proposalID, prevVerdict)
+				s.statusNote = "Approval error: missing authoritative full-diff sha256 from daemon"
+			})
+			return
+		}
+
 		resp, err := s.client.SubmitApproval(ctx, daemon.ApprovalRequest{
-			ApprovalID: proposalID,
+			ApprovalID: approvalID,
 			Decision:   decision,
-			DiffSHA256: diffSHA,
+			DiffSHA256: resolvedSHA,
+			Nonce:      nonce,
 			Approver:   "desktop-operator",
 		})
 		s.RunOnUI(func() {
 			if err != nil {
+				s.cardState.SetApprovalVerdict(proposalID, prevVerdict)
 				s.statusNote = "Approval error: " + err.Error()
 			} else if resp != nil {
-				id := proposalID
+				id := approvalID
 				if resp.Challenge != nil && resp.Challenge.ApprovalID != "" {
 					id = resp.Challenge.ApprovalID
 				}
 				s.statusNote = fmt.Sprintf("Daemon recorded %s -> %s", id, resp.Status)
 			}
 		})
-	}()
+	})
+}
+
+func matchPendingApprovalChallenge(records []daemon.ApprovalResponse, proposalID, diffSHA, title string) (protocol.ApprovalChallenge, bool) {
+	for _, rec := range records {
+		if rec.Challenge == nil || (rec.Status != "" && rec.Status != "pending") {
+			continue
+		}
+		ch := *rec.Challenge
+		if ch.ApprovalID == proposalID || ch.TaskID == proposalID {
+			return ch, true
+		}
+		if diffSHA != "" && strings.EqualFold(ch.DiffSHA256, diffSHA) {
+			return ch, true
+		}
+		if title != "" && ch.Summary == title {
+			return ch, true
+		}
+	}
+	return protocol.ApprovalChallenge{}, false
 }
 
 func (s *Studio) handleCardAction(btn protocol.ActionButton) {
@@ -1287,21 +1593,22 @@ func (s *Studio) handleCardAction(btn protocol.ActionButton) {
 }
 
 func (s *Studio) handleWidgetAction(artifactID string, payload []byte) {
+	payloadCopy := append([]byte(nil), payload...)
 	s.RunOnUI(func() {
-		s.statusNote = fmt.Sprintf("Widget %s action (%d bytes)", artifactID, len(payload))
+		s.statusNote = fmt.Sprintf("Widget %s action (%d bytes)", artifactID, len(payloadCopy))
 	})
-	if s.connMode != daemon.ModeOffline {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-			defer cancel()
-			_ = s.client.SubmitWidgetAction(ctx, artifactID, json.RawMessage(payload))
-		}()
+	if s.client.Mode() != daemon.ModeOffline {
+		s.runAsync(6*time.Second, func(ctx context.Context) {
+			if _, err := s.client.SubmitWidgetAction(ctx, artifactID, "", json.RawMessage(payloadCopy)); err != nil {
+				slog.Warn("submit widget action failed", "artifact_id", artifactID, "err", err)
+			}
+		})
 	}
 }
 
 func (s *Studio) triggerContextRollover() {
 	oldID := s.activeSession().ID
-	if s.connMode == daemon.ModeOffline {
+	if s.client.Mode() == daemon.ModeOffline {
 		newID := fmt.Sprintf("sess-r%d", len(s.sessions)+1)
 		s.ApplyStreamEvent(protocol.DaemonStreamEvent{
 			Event:          protocol.EventSessionRollover,
@@ -1311,9 +1618,7 @@ func (s *Studio) triggerContextRollover() {
 		})
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	s.runAsync(10*time.Second, func(ctx context.Context) {
 		res, err := s.client.TriggerRollover(ctx, oldID)
 		s.RunOnUI(func() {
 			if err != nil {
@@ -1329,19 +1634,21 @@ func (s *Studio) triggerContextRollover() {
 				})
 			}
 		})
-	}()
+	})
 }
 
 func (s *Studio) selectFleetTarget(tgt daemon.Target) {
 	s.selectedTarget = tgt.ID
+	s.cancelSSE()
 	switch tgt.Mode {
 	case daemon.ModeUDS:
 		s.StartBackgroundConnect()
 	case daemon.ModeHTTP:
 		s.client.UseHTTP(tgt.Address, daemon.ModeHTTP, "")
-		s.connMode = daemon.ModeHTTP
+		s.reconnecting = false
 		s.connBanner = "Targeting local HTTP+SSE " + tgt.Address
 		s.statusNote = "Switched to " + tgt.Address
+		s.startSSELoop(false)
 	case daemon.ModeRelay:
 		s.relayURL = tgt.Address
 		s.showInspector = true
@@ -1351,12 +1658,13 @@ func (s *Studio) selectFleetTarget(tgt daemon.Target) {
 }
 
 func (s *Studio) connectRelay() {
+	s.cancelSSE()
 	url := strings.TrimSpace(s.relayURL)
 	if url == "" {
 		url = s.spec.DefaultRelayOrigin
 	}
 	s.client.UseHTTP(url, daemon.ModeRelay, s.relayToken)
-	s.connMode = daemon.ModeRelay
+	s.reconnecting = false
 	s.connBanner = "Connected to A2A Relay " + url
 	s.statusNote = "Relay target set: " + url
 	s.fetchActiveAgentCard()
@@ -1364,12 +1672,10 @@ func (s *Studio) connectRelay() {
 
 func (s *Studio) fetchActiveAgentCard() {
 	endpoint := strings.TrimSpace(s.relayURL)
-	if s.connMode != daemon.ModeRelay {
+	if s.client.Mode() != daemon.ModeRelay {
 		endpoint = ""
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
+	s.runAsync(6*time.Second, func(ctx context.Context) {
 		card, err := s.client.FetchAgentCard(ctx, endpoint)
 		s.RunOnUI(func() {
 			if err != nil {
@@ -1379,7 +1685,7 @@ func (s *Studio) fetchActiveAgentCard() {
 			s.activeAgentCard = card
 			s.statusNote = "Loaded AgentCard: " + card.Name
 		})
-	}()
+	})
 }
 
 func (s *Studio) dispatchA2ATask() {
@@ -1391,7 +1697,8 @@ func (s *Studio) dispatchA2ATask() {
 	target := s.a2aTarget
 	s.a2aPrompt = ""
 
-	if s.connMode == daemon.ModeOffline {
+	mode := s.client.Mode()
+	if mode == daemon.ModeOffline {
 		tk := &protocol.Task{
 			ID: fmt.Sprintf("a2a-%s-%d", target, len(s.a2aTasks)+1),
 			Status: protocol.TaskStatus{
@@ -1405,7 +1712,7 @@ func (s *Studio) dispatchA2ATask() {
 
 	endpoint := ""
 	targetParam := ""
-	switch s.connMode {
+	switch mode {
 	case daemon.ModeRelay:
 		endpoint = s.relayURL
 		targetParam = target
@@ -1414,9 +1721,7 @@ func (s *Studio) dispatchA2ATask() {
 	case daemon.ModeUDS:
 		// Keep endpoint empty so SendA2AMessage dials the UDS base URL + "/a2a".
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
+	s.runAsync(15*time.Second, func(ctx context.Context) {
 		tk, err := s.client.SendA2AMessage(ctx, endpoint, targetParam, prompt, []string{protocol.ExtGenUIV1, protocol.ExtGuardedApproval})
 		s.RunOnUI(func() {
 			if err != nil {
@@ -1426,7 +1731,7 @@ func (s *Studio) dispatchA2ATask() {
 			s.a2aTasks = append(s.a2aTasks, tk)
 			s.statusNote = fmt.Sprintf("A2A task %s -> %s", tk.ID, tk.Status.State)
 		})
-	}()
+	})
 }
 
 func (s *Studio) checkUpdates() {

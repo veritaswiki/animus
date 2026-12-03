@@ -1,5 +1,5 @@
 // Package protocol defines Go wire types strictly aligned 1:1 with Rust
-// crates/animus-protocol/src/{channel.rs,genui.rs,harness.rs,a2a.rs}.
+// crates/animus-protocol/src/{channel.rs,genui.rs,harness.rs,a2a.rs,daemon_api.rs,security.rs}.
 package protocol
 
 import (
@@ -181,7 +181,28 @@ type Tier2WidgetKind string
 const (
 	Tier2KindUiTemplate Tier2WidgetKind = "ui_template"
 	Tier2KindHtmlWidget Tier2WidgetKind = "html_widget"
+
+	// Canonical Tier 2 constraints matching crates/animus-protocol/src/genui.rs.
+	MaxTier2HTMLBytes        = 256 * 1024
+	DefaultMaxInlineHeightPx = uint32(450)
+	Tier2IframeSandbox       = "allow-scripts"
+	Tier2SrcdocCSP           = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none';"
 )
+
+// Tier2ForbiddenPattern pairs a case-insensitive blocked token with its rejection reason.
+type Tier2ForbiddenPattern struct {
+	Token  string
+	Reason string
+}
+
+// Tier2ForbiddenPatterns mirrors crates/animus-protocol/src/genui.rs TIER2_FORBIDDEN_PATTERNS.
+var Tier2ForbiddenPatterns = []Tier2ForbiddenPattern{
+	{Token: "100vh", Reason: "viewport height '100vh' breaks embedded containers"},
+	{Token: "h-screen", Reason: "utility class 'h-screen' breaks embedded containers"},
+	{Token: "allow-same-origin", Reason: "'allow-same-origin' weakens untrusted iframe isolation"},
+	{Token: "http://", Reason: "external HTTP resources are forbidden in offline Tier 2 widgets"},
+	{Token: "https://", Reason: "external HTTPS CDN resources are forbidden in offline Tier 2 widgets"},
+}
 
 // Tier2Widget represents `#[serde(tag = "kind", rename_all = "snake_case")]` Tier2Widget.
 type Tier2Widget struct {
@@ -197,7 +218,7 @@ type Tier2Widget struct {
 // Validate enforces the exact same Tier 2 safety constraints as Rust Tier2Widget::validate.
 func (w *Tier2Widget) Validate(maxInlineHeightPx uint32) error {
 	if maxInlineHeightPx == 0 {
-		maxInlineHeightPx = 450
+		maxInlineHeightPx = DefaultMaxInlineHeightPx
 	}
 	if w.MaxHeightPx != nil && (*w.MaxHeightPx == 0 || *w.MaxHeightPx > maxInlineHeightPx*4) {
 		return fmt.Errorf("widget height %dpx is out of allowed bounds", *w.MaxHeightPx)
@@ -220,20 +241,13 @@ func (w *Tier2Widget) Validate(maxInlineHeightPx uint32) error {
 
 // ValidateTier2HTML performs deterministic static hygiene checks matching crates/animus-protocol/src/genui.rs.
 func ValidateTier2HTML(html string) error {
-	lower := strings.ToLower(html)
-	forbidden := []struct {
-		token  string
-		reason string
-	}{
-		{"100vh", "viewport height '100vh' breaks embedded containers"},
-		{"h-screen", "utility class 'h-screen' breaks embedded containers"},
-		{"allow-same-origin", "'allow-same-origin' weakens untrusted sandbox isolation"},
-		{"http://", "external HTTP resources are forbidden in offline Tier 2 widgets"},
-		{"https://", "external HTTPS CDN resources are forbidden in offline Tier 2 widgets"},
+	if len(html) > MaxTier2HTMLBytes {
+		return fmt.Errorf("unsafe Tier 2 HTML: exceeds %d byte limit (got %d bytes)", MaxTier2HTMLBytes, len(html))
 	}
-	for _, f := range forbidden {
-		if strings.Contains(lower, f.token) {
-			return fmt.Errorf("unsafe Tier 2 HTML: %s", f.reason)
+	lower := strings.ToLower(html)
+	for _, f := range Tier2ForbiddenPatterns {
+		if strings.Contains(lower, f.Token) {
+			return fmt.Errorf("unsafe Tier 2 HTML: %s", f.Reason)
 		}
 	}
 	return nil
@@ -323,12 +337,6 @@ func (t UnitReworkTicket) IsCircuitBroken() bool {
 	return t.Round >= MaxUnitReworkRounds
 }
 
-type LearningEdge struct {
-	FailurePattern     string `json:"failure_pattern"`
-	RootCause          string `json:"root_cause"`
-	SplitterRuleUpdate string `json:"splitter_rule_update"`
-}
-
 // ContextMeter mirrors FreeHand-style telemetry injected via PreInvocation.
 type ContextMeter struct {
 	SessionID           string `json:"session_id"`
@@ -390,24 +398,24 @@ const (
 type DaemonStreamEvent struct {
 	Event DaemonStreamEventType `json:"event"`
 
-	SessionID   string          `json:"session_id,omitempty"`
-	Channel     channel.Channel `json:"channel,omitempty"`
-	GenUiMode   GenUiMode       `json:"genui_mode,omitempty"`
-	Turn        uint32          `json:"turn,omitempty"`
-	Delta       string          `json:"delta,omitempty"`
-	ToolCallID  string          `json:"tool_call_id,omitempty"`
-	ToolName    string          `json:"tool_name,omitempty"`
-	OK          bool            `json:"ok,omitempty"`
-	Summary     *string         `json:"summary,omitempty"`
-	ArtifactRef *UiArtifactRef  `json:"artifact_ref,omitempty"`
-	Card        *CardSchema     `json:"card,omitempty"`
-	Widget      *Tier2Widget    `json:"widget,omitempty"`
-	Meter       *ContextMeter   `json:"meter,omitempty"`
+	SessionID   string             `json:"session_id,omitempty"`
+	Channel     channel.Channel    `json:"channel,omitempty"`
+	GenUiMode   GenUiMode          `json:"genui_mode,omitempty"`
+	Turn        uint32             `json:"turn,omitempty"`
+	Delta       string             `json:"delta,omitempty"`
+	ToolCallID  string             `json:"tool_call_id,omitempty"`
+	ToolName    string             `json:"tool_name,omitempty"`
+	OK          bool               `json:"ok,omitempty"`
+	Summary     *string            `json:"summary,omitempty"`
+	ArtifactRef *UiArtifactRef     `json:"artifact_ref,omitempty"`
+	Card        *CardSchema        `json:"card,omitempty"`
+	Widget      *Tier2Widget       `json:"widget,omitempty"`
+	Meter       *ContextMeter      `json:"meter,omitempty"`
 	Proposal    *EvolutionProposal `json:"proposal,omitempty"`
 	Ticket      *UnitReworkTicket  `json:"ticket,omitempty"`
-	DagID       string          `json:"dag_id,omitempty"`
-	NodeID      string          `json:"node_id,omitempty"`
-	State       DagNodeState    `json:"state,omitempty"`
+	DagID       string             `json:"dag_id,omitempty"`
+	NodeID      string             `json:"node_id,omitempty"`
+	State       DagNodeState       `json:"state,omitempty"`
 
 	OldSessionID   string `json:"old_session_id,omitempty"`
 	NewSessionID   string `json:"new_session_id,omitempty"`
@@ -415,204 +423,6 @@ type DaemonStreamEvent struct {
 
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
-}
-
-// --- Google A2A v1.0.1 Wire Contracts (crates/animus-protocol/src/a2a.rs) ---
-
-const (
-	AgentCardWellKnownPath = "/.well-known/agent-card.json"
-	A2AWireVersion         = "1.0"
-	A2AMediaType           = "application/a2a+json"
-	A2AHeaderVersion       = "A2A-Version"
-	A2AHeaderExtensions    = "A2A-Extensions"
-	JSONRPCVersion         = "2.0"
-
-	ExtGenUIV1          = "https://animus.wiki/extensions/genui/v1"
-	ExtGuardedApproval  = "https://animus.wiki/extensions/guarded-approval/v1"
-	ExtOpsControlV1     = "https://animus.wiki/extensions/ops-control/v1"
-	ExtBindingRelayWSV1 = "https://animus.wiki/bindings/relay-ws/v1"
-
-	MediaTypeCard              = "application/vnd.animus.card+json"
-	MediaTypeUiTemplate        = "application/vnd.animus.ui-template+json"
-	MediaTypeHtmlWidgetRef     = "application/vnd.animus.html-widget-ref+json"
-	MediaTypeApprovalChallenge = "application/vnd.animus.approval-challenge+json"
-
-	MethodSendMessage          = "SendMessage"
-	MethodSendStreamingMessage = "SendStreamingMessage"
-	MethodGetTask              = "GetTask"
-	MethodListTasks            = "ListTasks"
-	MethodCancelTask           = "CancelTask"
-	MethodSubscribeToTask      = "SubscribeToTask"
-	MethodGetExtendedAgentCard = "GetExtendedAgentCard"
-)
-
-type AgentInterface struct {
-	URL             string  `json:"url"`
-	ProtocolBinding string  `json:"protocolBinding"`
-	ProtocolVersion string  `json:"protocolVersion"`
-	Tenant          *string `json:"tenant,omitempty"`
-}
-
-type AgentProvider struct {
-	Organization string `json:"organization"`
-	URL          string `json:"url"`
-}
-
-type AgentExtension struct {
-	URI         string         `json:"uri"`
-	Description *string        `json:"description,omitempty"`
-	Required    bool           `json:"required"`
-	Params      map[string]any `json:"params,omitempty"`
-}
-
-type AgentCapabilities struct {
-	Streaming         *bool            `json:"streaming,omitempty"`
-	PushNotifications *bool            `json:"pushNotifications,omitempty"`
-	ExtendedAgentCard *bool            `json:"extendedAgentCard,omitempty"`
-	Extensions        []AgentExtension `json:"extensions,omitempty"`
-}
-
-type AgentSkill struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Tags        []string `json:"tags"`
-	Examples    []string `json:"examples,omitempty"`
-	InputModes  []string `json:"inputModes,omitempty"`
-	OutputModes []string `json:"outputModes,omitempty"`
-}
-
-type AgentCard struct {
-	Name                string            `json:"name"`
-	Description         string            `json:"description"`
-	SupportedInterfaces []AgentInterface  `json:"supportedInterfaces"`
-	Provider            *AgentProvider    `json:"provider,omitempty"`
-	Version             string            `json:"version"`
-	DocumentationURL    *string           `json:"documentationUrl,omitempty"`
-	IconURL             *string           `json:"iconUrl,omitempty"`
-	Capabilities        AgentCapabilities `json:"capabilities"`
-	DefaultInputModes   []string          `json:"defaultInputModes"`
-	DefaultOutputModes  []string          `json:"defaultOutputModes"`
-	Skills              []AgentSkill      `json:"skills"`
-}
-
-type TaskState string
-
-const (
-	TaskStateUnspecified   TaskState = "TASK_STATE_UNSPECIFIED"
-	TaskStateSubmitted     TaskState = "TASK_STATE_SUBMITTED"
-	TaskStateWorking       TaskState = "TASK_STATE_WORKING"
-	TaskStateCompleted     TaskState = "TASK_STATE_COMPLETED"
-	TaskStateFailed        TaskState = "TASK_STATE_FAILED"
-	TaskStateCanceled      TaskState = "TASK_STATE_CANCELED"
-	TaskStateInputRequired TaskState = "TASK_STATE_INPUT_REQUIRED"
-	TaskStateRejected      TaskState = "TASK_STATE_REJECTED"
-	TaskStateAuthRequired  TaskState = "TASK_STATE_AUTH_REQUIRED"
-)
-
-type Role string
-
-const (
-	RoleUnspecified Role = "ROLE_UNSPECIFIED"
-	RoleUser        Role = "ROLE_USER"
-	RoleAgent       Role = "ROLE_AGENT"
-)
-
-// Part is the unified flat A2A v1.0.1 Part (oneof text|raw|url|data, ZERO kind field).
-type Part struct {
-	Text      *string         `json:"text,omitempty"`
-	Raw       *string         `json:"raw,omitempty"`
-	URL       *string         `json:"url,omitempty"`
-	Data      json.RawMessage `json:"data,omitempty"`
-	Metadata  map[string]any  `json:"metadata,omitempty"`
-	Filename  *string         `json:"filename,omitempty"`
-	MediaType *string         `json:"mediaType,omitempty"`
-}
-
-func TextPart(text string) Part {
-	mt := "text/plain"
-	return Part{Text: &text, MediaType: &mt}
-}
-
-type Message struct {
-	MessageID        string         `json:"messageId"`
-	ContextID        *string        `json:"contextId,omitempty"`
-	TaskID           *string        `json:"taskId,omitempty"`
-	Role             Role           `json:"role"`
-	Parts            []Part         `json:"parts"`
-	Metadata         map[string]any `json:"metadata,omitempty"`
-	Extensions       []string       `json:"extensions,omitempty"`
-	ReferenceTaskIDs []string       `json:"referenceTaskIds,omitempty"`
-}
-
-type TaskStatus struct {
-	State     TaskState  `json:"state"`
-	Message   *Message   `json:"message,omitempty"`
-	Timestamp *time.Time `json:"timestamp,omitempty"`
-}
-
-type Artifact struct {
-	ArtifactID  string         `json:"artifactId"`
-	Name        *string        `json:"name,omitempty"`
-	Description *string        `json:"description,omitempty"`
-	Parts       []Part         `json:"parts"`
-	Metadata    map[string]any `json:"metadata,omitempty"`
-	Extensions  []string       `json:"extensions,omitempty"`
-}
-
-type Task struct {
-	ID        string         `json:"id"`
-	ContextID *string        `json:"contextId,omitempty"`
-	Status    TaskStatus     `json:"status"`
-	Artifacts []Artifact     `json:"artifacts,omitempty"`
-	History   []Message      `json:"history,omitempty"`
-	Metadata  map[string]any `json:"metadata,omitempty"`
-}
-
-type SendMessageRequest struct {
-	Tenant   *string        `json:"tenant,omitempty"`
-	Message  Message        `json:"message"`
-	Metadata map[string]any `json:"metadata,omitempty"`
-}
-
-type JSONRPCRequest struct {
-	JSONRPC string `json:"jsonrpc"`
-	ID      any    `json:"id,omitempty"`
-	Method  string `json:"method"`
-	Params  any    `json:"params,omitempty"`
-}
-
-type JSONRPCError struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data,omitempty"`
-}
-
-type JSONRPCResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      any             `json:"id"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *JSONRPCError   `json:"error,omitempty"`
-}
-
-type HarnessHealth struct {
-	AcpPoolReady  bool     `json:"acpPoolReady"`
-	ActiveTasks   uint32   `json:"activeTasks"`
-	RevertRate    *float64 `json:"revertRate,omitempty"`
-	DaemonVersion string   `json:"daemonVersion"`
-}
-
-type ApprovalChallenge struct {
-	ApprovalID  string          `json:"approvalId"`
-	TaskID      string          `json:"taskId"`
-	Lane        ApprovalLane    `json:"lane"`
-	Channel     channel.Channel `json:"channel"`
-	Action      string          `json:"action"`
-	Summary     string          `json:"summary"`
-	DiffSHA256  string          `json:"diffSha256"`
-	DiffPreview *string         `json:"diffPreview,omitempty"`
-	ExpiresAt   time.Time       `json:"expiresAt"`
-	Nonce       string          `json:"nonce"`
 }
 
 // Ptr is a small generic helper for constructing optional fields.

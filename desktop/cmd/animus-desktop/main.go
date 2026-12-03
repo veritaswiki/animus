@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 
 	"github.com/egoist/mygo"
@@ -19,8 +20,10 @@ import (
 	"github.com/veritaswiki/animus/desktop/internal/widget"
 )
 
+const defaultVersion = "0.1.1"
+
 var (
-	version = "0.1.0"
+	version = defaultVersion
 	channel = ""
 	commit  = ""
 )
@@ -36,7 +39,7 @@ func main() {
 	}
 
 	appVersion := version
-	if mygoVer := mygo.App.Version(); mygoVer != "" && appVersion == "0.1.0" {
+	if mygoVer := mygo.App.Version(); mygoVer != "" && appVersion == defaultVersion {
 		appVersion = mygoVer
 	}
 
@@ -108,7 +111,9 @@ func main() {
 		studio.StartBackgroundConnect()
 
 		// Record N-1 crash recovery state once the native GPU window is ready.
-		_, _ = updater.RecordLastGood(spec, appVersion, commit)
+		if _, err := updater.RecordLastGood(spec, appVersion, commit); err != nil {
+			slog.Warn("record last_good.json failed", "path", spec.LastGoodPath, "err", err)
+		}
 	})
 
 	if err := mygo.App.Run(); err != nil {

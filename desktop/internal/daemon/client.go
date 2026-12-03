@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -41,39 +43,17 @@ type Target struct {
 	Description string          `json:"description"`
 }
 
-// HealthResponse mirrors GET /api/v1/health from animus-daemon (camelCase wire contract).
-type HealthResponse struct {
-	Status           string          `json:"status"`
-	Channel          channel.Channel `json:"channel"`
-	Version          string          `json:"version,omitempty"`
-	HarnessID        string          `json:"harnessId,omitempty"`
-	BindAddr         string          `json:"bindAddr,omitempty"`
-	UDSSocketPath    string          `json:"udsSocketPath,omitempty"`
-	AcpPoolReady     int             `json:"acpPoolReady,omitempty"`
-	ActiveSessions   int             `json:"activeSessions,omitempty"`
-	ActiveTasks      uint32          `json:"activeTasks,omitempty"`
-	PendingApprovals int             `json:"pendingApprovals,omitempty"`
-	RelayConnected   bool            `json:"relayConnected,omitempty"`
-	RelayEpoch       uint64          `json:"relayEpoch,omitempty"`
-	UptimeSecs       int64           `json:"uptimeSecs,omitempty"`
-}
-
-// OpsStatusResponse mirrors GET /api/v1/ops/status from animus-daemon (camelCase wire contract).
-type OpsStatusResponse struct {
-	Channel          channel.Channel `json:"channel"`
-	DaemonVersion    string          `json:"daemonVersion,omitempty"`
-	HarnessID        string          `json:"harnessId,omitempty"`
-	BindAddr         string          `json:"bindAddr,omitempty"`
-	UDSSocketPath    string          `json:"udsSocketPath,omitempty"`
-	AcpPoolReady     int             `json:"acpPoolReady,omitempty"`
-	ActiveSessions   int             `json:"activeSessions,omitempty"`
-	ActiveTasks      int             `json:"activeTasks,omitempty"`
-	PendingApprovals int             `json:"pendingApprovals,omitempty"`
-	RelayConnected   bool            `json:"relayConnected,omitempty"`
-	RelayEpoch       uint64          `json:"relayEpoch,omitempty"`
-	RollbackBackups  []string        `json:"rollbackBackups,omitempty"`
-	UptimeSecs       int64           `json:"uptimeSecs,omitempty"`
-}
+// Canonical wire DTO aliases rooted in internal/protocol (matching crates/animus-protocol/src/daemon_api.rs).
+type (
+	HealthResponse       = protocol.HealthResponse
+	OpsStatusResponse    = protocol.OpsStatusResponse
+	RolloverRequest      = protocol.RolloverRequest
+	RolloverResponse     = protocol.RolloverResponse
+	WidgetActionRequest  = protocol.WidgetActionRequest
+	WidgetActionResponse = protocol.WidgetActionResponse
+	ApprovalRequest      = protocol.ApprovalDecideRequest
+	ApprovalResponse     = protocol.ApprovalRecord
+)
 
 // SessionInfo represents a session descriptor returned by /api/v1/sessions.
 type SessionInfo struct {
@@ -81,31 +61,6 @@ type SessionInfo struct {
 	Title     string             `json:"title,omitempty"`
 	GenUiMode protocol.GenUiMode `json:"genui_mode"`
 	Turn      uint32             `json:"turn,omitempty"`
-}
-
-// ApprovalRequest mirrors POST /api/v1/approvals/{id}/decide from animus-daemon.
-type ApprovalRequest struct {
-	ApprovalID string `json:"-"`
-	Decision   string `json:"decision"` // "approve" | "reject"
-	DiffSHA256 string `json:"diffSha256"`
-	Nonce      string `json:"nonce,omitempty"`
-	Approver   string `json:"approver,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-}
-
-// ApprovalResponse mirrors the daemon response from POST /api/v1/approvals/{id}/decide.
-type ApprovalResponse struct {
-	Challenge *protocol.ApprovalChallenge `json:"challenge,omitempty"`
-	Status    string                      `json:"status"`
-	DecidedBy *string                     `json:"decided_by,omitempty"`
-	Reason    *string                     `json:"reason,omitempty"`
-}
-
-// RolloverResponse mirrors POST /api/v1/sessions/{id}/rollover (camelCase wire contract).
-type RolloverResponse struct {
-	OldSessionID   string `json:"oldSessionId"`
-	NewSessionID   string `json:"newSessionId"`
-	HandoffSummary string `json:"handoffSummary"`
 }
 
 // Client communicates with a channel-isolated local animus-daemon (0600 UDS or localhost HTTP+SSE)
@@ -186,12 +141,14 @@ func (c *Client) UseUDS(socketPath string) error {
 	}
 
 	c.mu.Lock()
+	oldHTTP, oldSSE := c.httpClient, c.sseClient
 	c.mode = ModeUDS
 	c.baseURL = "http://animus-daemon.local"
 	c.bearerToken = ""
 	c.httpClient = &http.Client{Transport: mkTransport(), Timeout: 8 * time.Second}
 	c.sseClient = &http.Client{Transport: mkTransport()}
 	c.mu.Unlock()
+	closeIdle(oldHTTP, oldSSE)
 	return nil
 }
 
@@ -199,19 +156,29 @@ func (c *Client) UseUDS(socketPath string) error {
 func (c *Client) UseHTTP(baseURL string, mode TransportMode, bearerToken string) {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmed == "" {
-		trimmed = "http://" + c.spec.HTTPBindAddr
+		trimmed = "http://" + c.Spec().HTTPBindAddr
 	}
 	if mode != ModeRelay {
 		mode = ModeHTTP
 	}
 
 	c.mu.Lock()
+	oldHTTP, oldSSE := c.httpClient, c.sseClient
 	c.mode = mode
 	c.baseURL = trimmed
 	c.bearerToken = strings.TrimSpace(bearerToken)
 	c.httpClient = &http.Client{Timeout: 10 * time.Second}
 	c.sseClient = &http.Client{}
 	c.mu.Unlock()
+	closeIdle(oldHTTP, oldSSE)
+}
+
+func closeIdle(clients ...*http.Client) {
+	for _, cl := range clients {
+		if cl != nil {
+			cl.CloseIdleConnections()
+		}
+	}
 }
 
 // SetOffline resets the client to offline fallback state.
@@ -361,6 +328,17 @@ func (c *Client) TriggerRollover(ctx context.Context, sessionID string) (*Rollov
 	return &out, nil
 }
 
+// ListApprovals calls GET /api/v1/approvals to retrieve active ApprovalChallenges (real approvalId, diffSha256, nonce).
+func (c *Client) ListApprovals(ctx context.Context) ([]ApprovalResponse, error) {
+	var out struct {
+		Approvals []ApprovalResponse `json:"approvals"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/approvals", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Approvals, nil
+}
+
 // SubmitApproval sends an approve/reject verdict to POST /api/v1/approvals/{id}/decide.
 func (c *Client) SubmitApproval(ctx context.Context, req ApprovalRequest) (*ApprovalResponse, error) {
 	approvalID := strings.TrimSpace(req.ApprovalID)
@@ -375,13 +353,41 @@ func (c *Client) SubmitApproval(ctx context.Context, req ApprovalRequest) (*Appr
 	return &out, nil
 }
 
-// SubmitWidgetAction forwards a Tier 2 untrusted widget interaction back to the daemon.
-func (c *Client) SubmitWidgetAction(ctx context.Context, artifactID string, payload json.RawMessage) error {
-	req := map[string]any{
-		"artifact_id": artifactID,
-		"payload":     payload,
+// SubmitWidgetAction forwards a Tier 2 untrusted widget interaction back to the daemon
+// using the canonical camelCase `actionId` wire field matching contracts/golden/daemon-api.json.
+func (c *Client) SubmitWidgetAction(ctx context.Context, artifactID, actionID string, payload json.RawMessage) (*WidgetActionResponse, error) {
+	if strings.TrimSpace(actionID) == "" {
+		actionID = extractWidgetActionID(payload)
 	}
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/action", req, nil)
+	req := WidgetActionRequest{
+		ActionID: actionID,
+		Payload:  payload,
+	}
+	var out WidgetActionResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/action", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func extractWidgetActionID(payload json.RawMessage) string {
+	var probe struct {
+		ActionID      string `json:"actionId"`
+		ActionIDSnake string `json:"action_id"`
+		Cmd           string `json:"cmd"`
+	}
+	if err := json.Unmarshal(payload, &probe); err == nil {
+		if v := strings.TrimSpace(probe.ActionID); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(probe.ActionIDSnake); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(probe.Cmd); v != "" {
+			return v
+		}
+	}
+	return "widget_action"
 }
 
 // FetchAgentCard retrieves /.well-known/agent-card.json from baseURL (or the active daemon if empty).
@@ -425,17 +431,14 @@ func (c *Client) FetchAgentCard(ctx context.Context, baseURL string) (*protocol.
 // Local UDS/HTTP targets always POST to `{baseURL}/a2a`; only ModeRelay appends `/{targetHarnessID}`.
 func (c *Client) SendA2AMessage(ctx context.Context, endpoint, targetHarnessID, promptText string, extensions []string) (*protocol.Task, error) {
 	hc, _, currentBase, token, mode := c.snapshotHTTP()
-	url := strings.TrimRight(strings.TrimSpace(endpoint), "/")
-	if url == "" {
-		url = currentBase
-	}
-	if !strings.Contains(url, "/a2a") {
-		if mode == ModeRelay && strings.TrimSpace(targetHarnessID) != "" {
-			url = url + "/a2a/" + strings.TrimSpace(targetHarnessID)
-		} else {
-			url = url + "/a2a"
+	rawURL := strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	if rawURL == "" {
+		if mode == ModeOffline {
+			return nil, errors.New("daemon client is offline")
 		}
+		rawURL = currentBase
 	}
+	targetURL := resolveA2AEndpoint(rawURL, mode, targetHarnessID)
 
 	msgID := fmt.Sprintf("msg-%d", time.Now().UnixNano())
 	params := protocol.SendMessageRequest{
@@ -461,7 +464,7 @@ func (c *Client) SendA2AMessage(ctx context.Context, endpoint, targetHarnessID, 
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(rawBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(rawBody))
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +568,9 @@ func ParseSSEStream(r io.Reader, onEvent func(protocol.DaemonStreamEvent)) error
 		dataLines = dataLines[:0]
 
 		var ev protocol.DaemonStreamEvent
-		if err := json.Unmarshal([]byte(payload), &ev); err == nil {
+		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			slog.Warn("ignoring malformed SSE DaemonStreamEvent frame", "err", err)
+		} else {
 			if ev.Event == "" && eventName != "" {
 				ev.Event = protocol.DaemonStreamEventType(eventName)
 			}
@@ -588,9 +593,39 @@ func ParseSSEStream(r io.Reader, onEvent func(protocol.DaemonStreamEvent)) error
 		if after, ok := strings.CutPrefix(line, "event:"); ok {
 			eventName = strings.TrimSpace(after)
 		} else if after, ok := strings.CutPrefix(line, "data:"); ok {
-			dataLines = append(dataLines, strings.TrimSpace(after))
+			dataLines = append(dataLines, strings.TrimPrefix(after, " "))
 		}
 	}
 	flush()
 	return scanner.Err()
+}
+
+func resolveA2AEndpoint(base string, mode TransportMode, targetHarnessID string) string {
+	target := strings.TrimSpace(targetHarnessID)
+	parsed, err := url.Parse(base)
+	if err != nil {
+		if !strings.Contains(base, "/a2a") {
+			if mode == ModeRelay && target != "" {
+				return base + "/a2a/" + target
+			}
+			return base + "/a2a"
+		}
+		return base
+	}
+	path := strings.TrimRight(parsed.Path, "/")
+	switch {
+	case path == "/a2a":
+		if mode == ModeRelay && target != "" {
+			parsed.Path = "/a2a/" + target
+		}
+	case strings.HasPrefix(path, "/a2a/"):
+		// Caller provided an explicit tenant path.
+	default:
+		if mode == ModeRelay && target != "" {
+			parsed.Path = path + "/a2a/" + target
+		} else {
+			parsed.Path = path + "/a2a"
+		}
+	}
+	return parsed.String()
 }
