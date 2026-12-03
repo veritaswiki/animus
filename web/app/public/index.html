@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Animus Relay Hub — Multi-Harness A2A v1.0.1 Control Plane</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <img src="/favicon.svg" alt="Animus" />
+          <div>
+            <div class="brand-title">Animus Control Plane</div>
+            <div class="brand-sub">A2A v1.0.1 Relay · Zero-Port WebSocket Hibernation</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="conn-pill" class="pill"><span class="dot offline"></span><span>Connecting</span></span>
+          <button id="demo-toggle-btn" type="button" class="btn btn-sm">Demo Preview</button>
+          <button id="pair-open-btn" type="button" class="btn btn-primary btn-sm">+ Pair</button>
+          <button id="theme-toggle-btn" type="button" class="btn btn-ghost btn-sm" aria-label="Toggle theme">Theme</button>
+        </div>
+      </header>
+
+      <main class="workbench">
+        <!-- Column 1: Fleet Overview -->
+        <section id="pane-fleet" class="pane mobile-active" aria-label="Harness Fleet">
+          <div class="pane-header">
+            <h2>Harness Fleet</h2>
+            <div class="tabs-inline" role="tablist" aria-label="Channel filter">
+              <button class="tab-btn active" data-channel-filter="all" type="button">All</button>
+              <button class="tab-btn" data-channel-filter="dev" type="button">DEV</button>
+              <button class="tab-btn" data-channel-filter="stable" type="button">STABLE</button>
+            </div>
+          </div>
+          <div id="fleet-list" class="pane-scroll"></div>
+        </section>
+
+        <!-- Column 2: Chat & Always-On Generative UI -->
+        <section id="pane-chat" class="pane" aria-label="Chat and Generative UI">
+          <div class="pane-header">
+            <div>
+              <h2 id="active-harness-title">Select a Harness</h2>
+            </div>
+            <div class="topbar-actions">
+              <span id="active-channel-badge" class="pill hidden">DEV</span>
+              <button id="connect-ws-btn" type="button" class="btn btn-sm">Connect WS</button>
+            </div>
+          </div>
+          <div id="chat-stream" class="chat-stream"></div>
+          <form id="chat-form" class="composer">
+            <div class="harness-meta">
+              <span class="pill pill-info">A2A-Version: 1.0</span>
+              <span class="pill">genui/v1</span>
+              <span class="pill">guarded-approval/v1</span>
+            </div>
+            <div class="composer-row">
+              <textarea
+                id="chat-input"
+                placeholder="Send A2A SendStreamingMessage prompt to selected harness..."
+                rows="2"
+              ></textarea>
+              <button type="submit" class="btn btn-primary">Send</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Column 3: Guarded Approvals & A2A Cross-Harness Mesh -->
+        <section id="pane-inspector" class="pane" aria-label="Approvals and A2A Federation">
+          <div class="pane-header">
+            <div class="tabs-inline" role="tablist">
+              <button id="ins-tab-approvals" class="tab-btn active" data-inspector-tab="approvals" type="button">
+                Approvals (<span id="approval-count">0</span>)
+              </button>
+              <button id="ins-tab-a2a" class="tab-btn" data-inspector-tab="a2a" type="button">
+                A2A Mesh
+              </button>
+            </div>
+            <button id="refresh-btn" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+          </div>
+
+          <div id="inspector-approvals" class="pane-scroll"></div>
+
+          <div id="inspector-a2a" class="pane-scroll hidden">
+            <div class="card">
+              <h3>Cross-Harness A2A Dispatch (SSE)</h3>
+              <label class="muted" for="a2a-source">Caller Harness</label>
+              <select id="a2a-source"></select>
+              <label class="muted" for="a2a-target">Target Harness</label>
+              <select id="a2a-target"></select>
+              <label class="muted" for="a2a-prompt">Task Prompt (`SendStreamingMessage`)</label>
+              <textarea id="a2a-prompt" rows="2" placeholder="Delegate task from Harness A to Harness B..."></textarea>
+              <button id="a2a-dispatch-btn" type="button" class="btn btn-primary">
+                Dispatch A2A v1.0 Stream
+              </button>
+              <div id="a2a-sse-log" class="sse-log"></div>
+            </div>
+
+            <div class="card">
+              <h3>Selected AgentCard (`/.well-known/agent-card.json`)</h3>
+              <div id="agent-card-view" class="muted">Select a harness to inspect its signed A2A v1.0.1 AgentCard.</div>
+            </div>
+
+            <div class="card">
+              <h3>Cross-Harness ACL (Default Deny)</h3>
+              <div class="muted">Peer harnesses can never be granted <code>ops-control</code> (human-only invariant).</div>
+              <div id="acl-list"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Mobile Bottom Navigation (390px single-hand friendly) -->
+      <nav class="mobile-nav" aria-label="Mobile sections">
+        <button class="mobile-nav-btn active" data-mobile-view="fleet" type="button">Fleet</button>
+        <button class="mobile-nav-btn" data-mobile-view="chat" type="button">Chat &amp; UI</button>
+        <button class="mobile-nav-btn" data-mobile-view="approvals" type="button">Approvals</button>
+        <button class="mobile-nav-btn" data-mobile-view="a2a" type="button">A2A Mesh</button>
+      </nav>
+    </div>
+
+    <!-- One-Time Harness Enrollment Modal -->
+    <div id="pair-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pair-modal-title">
+      <div class="modal-card">
+        <div class="harness-top">
+          <h3 id="pair-modal-title" style="margin:0;">Pair NAT-Private Animus Harness</h3>
+          <button id="pair-close-btn" type="button" class="btn btn-ghost btn-sm">Close</button>
+        </div>
+        <div class="muted">
+          Generates a 5-minute single-use enrollment token (only SHA-256 stored). Your daemon connects outbound over TLS 1.3 WebSocket — zero public inbound ports required.
+        </div>
+        <label class="muted" for="pair-channel">Isolation Channel</label>
+        <select id="pair-channel">
+          <option value="dev">dev (~/.animus-dev · port 17421)</option>
+          <option value="stable">stable (~/.animus · port 17420)</option>
+        </select>
+        <label class="muted" for="pair-suggested-id">Harness ID (optional)</label>
+        <input id="pair-suggested-id" class="input" placeholder="e.g. workstation-dev or laptop-stable" />
+        <button id="pair-generate-btn" type="button" class="btn btn-primary">Generate 5-Min Token</button>
+        <div id="pair-result" class="hidden">
+          <pre id="pair-command" class="code-pre"></pre>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

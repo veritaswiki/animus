@@ -1,0 +1,41 @@
+{
+  // Generic zero-personal-config Cloudflare Workers template for app.animus.wiki.
+  // NEVER commit account_id, zone_id, API tokens, personal domains, or Access secrets here.
+  // Use `node scripts/deploy-cf.mjs --target app` to merge environment/CI bindings into
+  // a transient gitignored `.wrangler.deploy.jsonc`.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "animus-relay",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*",
+      "/a2a/*",
+      "/relay/*",
+      "/.well-known/*",
+      "/healthz"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "REGISTRY", "class_name": "RegistryDO" },
+      { "name": "HARNESS_SESSION", "class_name": "HarnessSessionDO" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RegistryDO", "HarnessSessionDO"]
+    }
+  ],
+  "observability": { "enabled": true },
+  "vars": {
+    "ENVIRONMENT": "production",
+    "A2A_PROTOCOL_VERSION": "1.0",
+    "AUTH_MODE": "cloudflare_access"
+  }
+}
