@@ -1,0 +1,234 @@
+{
+  "cardSchemaAll7": {
+    "blocks": [
+      {
+        "badges": [
+          "dev",
+          "ssot"
+        ],
+        "body": "All cross-language wire schemas match contracts/golden/.",
+        "headline": "Protocol SSOT Synchronized",
+        "severity": "success",
+        "type": "summary"
+      },
+      {
+        "items": [
+          {
+            "delta": "+5",
+            "label": "Contracts",
+            "tone": "positive",
+            "value": "5/5"
+          },
+          {
+            "delta": "-0.2ms",
+            "label": "Hook Cold Start",
+            "tone": "neutral",
+            "value": "1.4ms"
+          }
+        ],
+        "type": "kpi_row"
+      },
+      {
+        "caption": "Dual-channel physical isolation",
+        "columns": [
+          "Channel",
+          "HTTP Bind",
+          "Profile Dir"
+        ],
+        "highlight_column": 1,
+        "rows": [
+          [
+            "dev",
+            "127.0.0.1:17421",
+            "~/.animus-dev"
+          ],
+          [
+            "stable",
+            "127.0.0.1:17420",
+            "~/.animus"
+          ]
+        ],
+        "type": "compare_table"
+      },
+      {
+        "approve_action_id": "approve:prop-golden-001",
+        "files": [
+          {
+            "additions": 1,
+            "deletions": 1,
+            "path": "hooks/stop.toml",
+            "preview": "-enforce = false\n+enforce = true"
+          }
+        ],
+        "lane": "guarded",
+        "proposal_id": "prop-golden-001",
+        "reject_action_id": "reject:prop-golden-001",
+        "summary": "Require animus_render_ui before final NO_TOOL_CALL turns.",
+        "title": "Enforce Stop hook GenUI gate",
+        "type": "diff_approval"
+      },
+      {
+        "active_rework_rounds": 1,
+        "dag_id": "dag-golden-001",
+        "nodes": [
+          {
+            "kind": "code",
+            "label": "arch-check",
+            "node_id": "n-code",
+            "rework_round": 0,
+            "state": "succeeded"
+          },
+          {
+            "kind": "agent",
+            "label": "verifier",
+            "node_id": "n-agent",
+            "rework_round": 1,
+            "state": "running"
+          }
+        ],
+        "type": "dag_status"
+      },
+      {
+        "code": "pub fn ok() -> bool { true }",
+        "filename": "security.rs",
+        "language": "rust",
+        "max_lines": 20,
+        "type": "code_block"
+      },
+      {
+        "actions": [
+          {
+            "confirm": false,
+            "id": "action:rerun-golden",
+            "label": "Verify Golden Suite",
+            "payload": {
+              "scope": "contracts"
+            },
+            "style": "primary"
+          }
+        ],
+        "type": "action_bar"
+      }
+    ],
+    "schema_version": "1.0",
+    "subtitle": "Tier 1 Deterministic Card Schema (All 7 Blocks)",
+    "title": "Animus Architecture Governance"
+  },
+  "genUiModes": [
+    "strict_genui",
+    "compact",
+    "plain"
+  ],
+  "schemaVersion": "1.0",
+  "sourceOfTruth": "crates/animus-protocol/src/genui.rs",
+  "tier2Constraints": {
+    "defaultMaxInlineHeightPx": 450,
+    "forbiddenPatterns": [
+      {
+        "reason": "viewport height '100vh' breaks embedded containers",
+        "token": "100vh"
+      },
+      {
+        "reason": "utility class 'h-screen' breaks embedded containers",
+        "token": "h-screen"
+      },
+      {
+        "reason": "'allow-same-origin' weakens untrusted iframe isolation",
+        "token": "allow-same-origin"
+      },
+      {
+        "reason": "external HTTP resources are forbidden in offline Tier 2 widgets",
+        "token": "http://"
+      },
+      {
+        "reason": "external HTTPS CDN resources are forbidden in offline Tier 2 widgets",
+        "token": "https://"
+      }
+    ],
+    "iframeSandbox": "allow-scripts",
+    "maxHtmlBytes": 262144,
+    "srcdocCsp": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none';"
+  },
+  "tier2InvalidHtmlCases": [
+    {
+      "expectedToken": "100vh",
+      "html": "<div style=\"height:100vh\">bad</div>",
+      "id": "viewport-100vh"
+    },
+    {
+      "expectedToken": "h-screen",
+      "html": "<section class=\"h-screen\">bad</section>",
+      "id": "viewport-h-screen"
+    },
+    {
+      "expectedToken": "allow-same-origin",
+      "html": "<iframe sandbox=\"allow-scripts allow-same-origin\"></iframe>",
+      "id": "sandbox-allow-same-origin"
+    },
+    {
+      "expectedToken": "http://",
+      "html": "<script src=\"http://cdn.example.invalid/app.js\"></script>",
+      "id": "external-http"
+    },
+    {
+      "expectedToken": "https://",
+      "html": "<link rel=\"stylesheet\" href=\"HTTPS://cdn.example.invalid/a.css\" />",
+      "id": "external-https-upper"
+    }
+  ],
+  "tier2InvalidWidgets": [
+    {
+      "kind": "ui_template",
+      "max_height_px": 300,
+      "structured_content": {},
+      "template_uri": "https://example.com/bad-template",
+      "title": "Invalid URI"
+    },
+    {
+      "html": "<p>offline ok</p>",
+      "kind": "html_widget",
+      "max_height_px": 200,
+      "summary": "   ",
+      "title": "Missing Summary"
+    },
+    {
+      "html": "<p>offline ok</p>",
+      "kind": "html_widget",
+      "max_height_px": 0,
+      "summary": "Zero height",
+      "title": "Height Zero"
+    },
+    {
+      "html": "<p>offline ok</p>",
+      "kind": "html_widget",
+      "max_height_px": 4000,
+      "summary": "Too tall",
+      "title": "Height Overflow"
+    }
+  ],
+  "tier2ValidWidgets": [
+    {
+      "kind": "ui_template",
+      "max_height_px": 420,
+      "structured_content": {
+        "nodes": 2,
+        "reworkRounds": 1
+      },
+      "template_uri": "ui://animus/dag-topology",
+      "title": "DAG Topology"
+    },
+    {
+      "html": "<svg viewBox=\"0 0 120 32\"><path d=\"M0 24 L60 12 L120 4\"/></svg>",
+      "kind": "html_widget",
+      "max_height_px": 240,
+      "summary": "Latency sparkline (p99 < 2ms)",
+      "title": "Latency Sparkline"
+    }
+  ],
+  "uiArtifactRef": {
+    "content_sha256": "bfb309e73f8655b4f704eb8d196bbc5de6ea76857d4be10eb46206d9e21093b4",
+    "kind": "html_widget",
+    "summary": "Latency sparkline (p99 < 2ms)",
+    "ui_artifact_id": "ui-golden-001"
+  }
+}

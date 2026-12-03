@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -201,24 +201,90 @@ impl ChannelSpec {
     }
 
     /// Validates that `candidate_profile_dir` does not collide with the opposite channel's
-    /// default directory under `home_dir`.
+    /// default directory under `home_dir` (lexically normalized to block `..` traversal).
     pub fn ensure_isolated(
         channel: Channel,
         home_dir: impl AsRef<Path>,
         candidate_profile_dir: impl AsRef<Path>,
     ) -> Result<Self, ProtocolError> {
-        let forbidden_dir = home_dir
-            .as_ref()
-            .join(channel.opposite().profile_dir_name());
-        let candidate = candidate_profile_dir.as_ref();
+        let forbidden_dir = normalize_lexical_path(
+            &home_dir
+                .as_ref()
+                .join(channel.opposite().profile_dir_name()),
+        );
+        let candidate = normalize_lexical_path(candidate_profile_dir.as_ref());
         if candidate == forbidden_dir || candidate.starts_with(&forbidden_dir) {
             return Err(ProtocolError::CrossChannelViolation {
                 channel: channel.to_string(),
                 path: candidate.display().to_string(),
             });
         }
-        Ok(Self::from_profile_dir(channel, candidate.to_path_buf()))
+        Ok(Self::from_profile_dir(channel, candidate))
     }
+
+    /// Pure-std canonical resolver for `(channel_override, profile_dir_override)` anchored at
+    /// `home_dir` with `~/` expansion, lexical normalization, strict channel parsing (zero silent
+    /// fallback), and cross-channel isolation enforcement.
+    ///
+    /// Shared by `animus-hook` (`<2ms` zero-async path) and `animus-core::profile`.
+    pub fn resolve_isolated(
+        home_dir: impl AsRef<Path>,
+        channel_override: Option<&str>,
+        profile_dir_override: Option<&str>,
+    ) -> Result<Self, ProtocolError> {
+        let channel = match channel_override {
+            Some(raw) if !raw.trim().is_empty() => Channel::parse(raw)?,
+            _ => Channel::from_env()?,
+        };
+        let home = home_dir.as_ref();
+        let env_profile = std::env::var(ENV_ANIMUS_PROFILE_DIR).ok();
+        let custom_dir = profile_dir_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                env_profile
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+
+        match custom_dir {
+            Some(raw_dir) => {
+                let expanded = expand_tilde(raw_dir, home);
+                Self::ensure_isolated(channel, home, expanded)
+            }
+            None => Ok(channel.spec(home)),
+        }
+    }
+}
+
+/// Expands a leading `~` or `~/` against `home_dir` (pure std, zero external deps).
+pub fn expand_tilde(raw: &str, home_dir: &Path) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return home_dir.to_path_buf();
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        return home_dir.join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Lexically normalizes `.` and `..` components without requiring the path to exist on disk.
+pub fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

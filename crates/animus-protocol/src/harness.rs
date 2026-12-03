@@ -2,10 +2,23 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::channel::Channel;
+use crate::error::ProtocolError;
 use crate::genui::{CardSchema, GenUiMode, Tier2Widget, UiArtifactRef};
 
 /// Maximum unit-level rework rounds before the Hanako circuit breaker escalates.
 pub const MAX_UNIT_REWORK_ROUNDS: u8 = 3;
+
+/// Minimum turns before low-KV-cache heuristics recommend rollover (protects short tasks).
+pub const SHORT_TASK_TURN_PROTECTION: u32 = 15;
+
+/// Default context window utilization ratio (`85%`) recommending rollover.
+pub const DEFAULT_ROLLOVER_UTILIZATION_THRESHOLD: f64 = 0.85;
+
+/// KV-cache hit ratio below which consecutive turns trigger [`RolloverReason::KvCacheCollapse`].
+pub const DEFAULT_LOW_CACHE_HIT_THRESHOLD: f64 = 0.35;
+
+/// Consecutive low-cache-hit turns required before triggering [`RolloverReason::KvCacheCollapse`].
+pub const DEFAULT_LOW_CACHE_CONSECUTIVE_TURNS: u32 = 3;
 
 /// Harness² atomic gene components (`c1..c8`).
 ///
@@ -66,6 +79,16 @@ pub enum ApprovalLane {
     Guarded,
     /// Forbidden from automated mutation; manual operator action only.
     Closed,
+}
+
+impl ApprovalLane {
+    /// Steps down autonomy by one safety tier (`Open -> Guarded -> Closed`).
+    pub const fn step_down(self) -> Self {
+        match self {
+            Self::Open => Self::Guarded,
+            Self::Guarded | Self::Closed => Self::Closed,
+        }
+    }
 }
 
 /// Causal attribution gate verdict for slow-loop shadow replay reflections.
@@ -142,6 +165,33 @@ pub struct LearningEdge {
     pub splitter_rule_update: String,
 }
 
+impl LearningEdge {
+    /// Validates that all 3 mandatory learning-edge fields are non-empty.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if self.failure_pattern.trim().is_empty()
+            || self.root_cause.trim().is_empty()
+            || self.splitter_rule_update.trim().is_empty()
+        {
+            return Err(ProtocolError::ConfigValidation(
+                "LearningEdge requires non-empty failure_pattern, root_cause, and splitter_rule_update"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Reason a session context rollover was recommended or executed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RolloverReason {
+    ModelAutonomous,
+    FallbackTokenThreshold,
+    ContextWindowPressure,
+    KvCacheCollapse,
+    OperatorRequested,
+}
+
 /// FreeHand-style context window & KV-cache telemetry injected via `PreInvocation`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextMeter {
@@ -169,6 +219,31 @@ impl ContextMeter {
             return 0.0;
         }
         (self.cache_read_tokens.min(self.input_tokens)) as f64 / self.input_tokens as f64
+    }
+
+    /// Canonical rollover recommendation algorithm shared by `animus-core`, `animus-acp`,
+    /// and `animus-daemon`.
+    ///
+    /// Protects short tasks (`turn < 15`) from premature low-cache rollover unless the fallback
+    /// token cap or `85%` context-window utilization threshold is reached.
+    pub fn evaluate_rollover(
+        &self,
+        fallback_tokens: u64,
+        consecutive_low_cache_turns: u32,
+    ) -> Option<RolloverReason> {
+        if self.input_tokens >= fallback_tokens {
+            return Some(RolloverReason::FallbackTokenThreshold);
+        }
+        if self.utilization_ratio() >= DEFAULT_ROLLOVER_UTILIZATION_THRESHOLD {
+            return Some(RolloverReason::ContextWindowPressure);
+        }
+        if self.turn >= SHORT_TASK_TURN_PROTECTION
+            && consecutive_low_cache_turns >= DEFAULT_LOW_CACHE_CONSECUTIVE_TURNS
+            && self.cache_hit_ratio() < DEFAULT_LOW_CACHE_HIT_THRESHOLD
+        {
+            return Some(RolloverReason::KvCacheCollapse);
+        }
+        None
     }
 
     /// Renders the single-line `[animus-meter]` trailer injected by `PreInvocation`.

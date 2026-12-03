@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::channel::Channel;
 use crate::harness::ApprovalLane;
+use crate::security::{canonicalize_json_jcs, ANIMUS_APPROVAL_ATTESTATION_DOMAIN};
 
 /// Permanent IANA well-known discovery URI for A2A Agent Cards.
 pub const AGENT_CARD_WELL_KNOWN_PATH: &str = "/.well-known/agent-card.json";
@@ -50,6 +51,7 @@ pub mod extensions {
     pub const MEDIA_TYPE_HTML_WIDGET_REF: &str = "application/vnd.animus.html-widget-ref+json";
     pub const MEDIA_TYPE_APPROVAL_CHALLENGE: &str =
         "application/vnd.animus.approval-challenge+json";
+    pub const MEDIA_TYPE_APPROVAL_DECISION: &str = "application/vnd.animus.approval-decision+json";
 }
 
 /// Canonical A2A v1.0.1 PascalCase JSON-RPC 2.0 method names.
@@ -695,6 +697,78 @@ pub struct ApprovalChallenge {
     pub diff_preview: Option<String>,
     pub expires_at: DateTime<Utc>,
     pub nonce: String,
+}
+
+/// Signed inner payload of a [`HubApprovalAttestation`].
+///
+/// `issued_at` and `expires_at` preserve exact RFC 3339 strings (e.g. JS `Date.toISOString()`
+/// `.000Z` precision) so RFC 8785 JCS canonicalization is byte-for-byte identical across
+/// Rust, Go, and TypeScript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubApprovalAttestationPayload {
+    pub approval_id: String,
+    pub task_id: String,
+    pub diff_sha256: String,
+    pub decision: String,
+    pub approver_sub: String,
+    pub nonce: String,
+    pub issued_at: String,
+    pub expires_at: String,
+}
+
+impl HubApprovalAttestationPayload {
+    /// Serializes this payload using RFC 8785 JCS (`camelCase` keys sorted by UTF-16 order).
+    pub fn canonical_jcs(&self) -> String {
+        let obj = serde_json::json!({
+            "approvalId": self.approval_id,
+            "taskId": self.task_id,
+            "diffSha256": self.diff_sha256,
+            "decision": self.decision,
+            "approverSub": self.approver_sub,
+            "nonce": self.nonce,
+            "issuedAt": self.issued_at,
+            "expiresAt": self.expires_at,
+        });
+        canonicalize_json_jcs(&obj)
+    }
+
+    /// Produces the domain-separated UTF-8 transcript covered by Ed25519 signature:
+    /// `animus-approval-attestation-v1\n<JCS(payload)>`
+    pub fn canonical_signing_string(&self) -> String {
+        format!(
+            "{ANIMUS_APPROVAL_ATTESTATION_DOMAIN}{}",
+            self.canonical_jcs()
+        )
+    }
+}
+
+/// Cryptographically attested human approval envelope issued by the Hub (Ed25519 `alg: "EdDSA"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubApprovalAttestation {
+    pub payload: HubApprovalAttestationPayload,
+    pub key_id: String,
+    pub alg: String,
+    pub signature: String,
+}
+
+impl HubApprovalAttestation {
+    /// Returns the RFC 8785 JCS canonical JSON string of `self.payload`.
+    pub fn canonical_jcs_payload(&self) -> String {
+        self.payload.canonical_jcs()
+    }
+
+    /// Produces the domain-separated UTF-8 transcript string covered by `signature`.
+    pub fn canonical_signing_string(&self) -> String {
+        self.payload.canonical_signing_string()
+    }
+
+    /// Produces the domain-separated JCS canonical bytes covered by `signature`:
+    /// `animus-approval-attestation-v1\n<JCS(payload)>`
+    pub fn canonical_signing_bytes(&self) -> Vec<u8> {
+        self.canonical_signing_string().into_bytes()
+    }
 }
 
 /// Caller context forwarded inside [`RelayFrame::A2aRequest`].
