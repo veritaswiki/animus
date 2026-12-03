@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -229,6 +230,36 @@ func (c *Client) AutoDiscover(ctx context.Context) (TransportMode, *HealthRespon
 
 var errChannelMismatch = errors.New("daemon channel mismatch")
 
+// DaemonTokenPath returns the canonical per-boot bearer token path `<profile>/run/daemon.token`.
+func DaemonTokenPath(spec channel.Spec) string {
+	return filepath.Join(spec.RunDir, "daemon.token")
+}
+
+// ReadDaemonToken reads and trims the optional per-boot bearer token from `<profile>/run/daemon.token`.
+// Missing or unreadable files silently return "" for full backwards compatibility.
+func ReadDaemonToken(spec channel.Spec) string {
+	if strings.TrimSpace(spec.RunDir) == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(DaemonTokenPath(spec))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// effectiveBearerToken returns an explicit token if configured, or lazily reads `<profile>/run/daemon.token`
+// for local UDS/HTTP transports. Local daemon tokens are NEVER sent to remote ModeRelay endpoints.
+func (c *Client) effectiveBearerToken(mode TransportMode, configured string) string {
+	if tok := strings.TrimSpace(configured); tok != "" {
+		return tok
+	}
+	if mode == ModeUDS || mode == ModeHTTP {
+		return ReadDaemonToken(c.Spec())
+	}
+	return ""
+}
+
 func (c *Client) probeCandidate(
 	ctx context.Context,
 	label string,
@@ -237,7 +268,8 @@ func (c *Client) probeCandidate(
 	hc, sc *http.Client,
 ) (*HealthResponse, error) {
 	var health HealthResponse
-	if err := executeJSONRequest(ctx, hc, http.MethodGet, baseURL+"/api/v1/health", "", nil, nil, 4<<20, "daemon GET /api/v1/health", &health); err != nil {
+	tok := c.effectiveBearerToken(mode, "")
+	if err := executeJSONRequest(ctx, hc, http.MethodGet, baseURL+"/api/v1/health", tok, nil, nil, 4<<20, "daemon GET /api/v1/health", &health); err != nil {
 		closeIdle(hc, sc)
 		return nil, err
 	}
@@ -282,6 +314,7 @@ func (c *Client) doJSON(ctx context.Context, opts jsonRequestOpts, respOut any) 
 		}
 		targetURL = baseURL + opts.path
 	}
+	token = c.effectiveBearerToken(mode, token)
 	maxBytes := opts.maxBytes
 	if maxBytes <= 0 {
 		maxBytes = 4 << 20

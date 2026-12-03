@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -21,6 +20,15 @@ import (
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 	"github.com/veritaswiki/animus/desktop/internal/updater"
 	"github.com/veritaswiki/animus/desktop/internal/widget"
+)
+
+// Inspector tab indices (single source of truth across rail, canvas, actions, and inspector).
+const (
+	InspectorTabContext   = 0
+	InspectorTabMemory    = 1
+	InspectorTabEvolution = 2
+	InspectorTabFleet     = 3
+	InspectorTabTerminal  = 4
 )
 
 // Studio owns application lifecycle and coordinates UI state for Animus Desktop.
@@ -68,14 +76,37 @@ type Studio struct {
 	streaming             bool
 	notice                *statusNotice
 
+	// Multi-host multi-ACP Agent Mesh state (v0.2.0)
+	meshLocalHostID       string
+	meshHosts             []protocol.MeshHostSummary
+	meshConnected         bool
+	meshTargetLocked      bool
+	expandedMeshHostID    string
+	selectedMeshHostID    string
+	selectedMeshAgentID   string
+	selectedMeshProvider  protocol.AcpProviderKind
+	selectedMeshAction    protocol.MeshControlAction
+	lastDispatchLatencyMs uint64
+
+	// AI Cognitive Memory Fabric state (v0.2.0)
+	memoryFrame     *protocol.AiMemoryFrame
+	memoryGraph     *protocol.MemoryGraphResponse
+	lastDecayReport *protocol.MemoryDecayReport
+
+	// Autonomous Self-PR & Hot-Reload state (v0.2.0)
+	selfImproveRuns   []protocol.SelfPrRun
+	selectedSelfPrIdx int
+	lastHotReload     *protocol.HotReloadReport
+	selfPrVerdicts    map[string]string
+
 	// Inspector evolution & updater state
 	proposals          []protocol.EvolutionProposal
 	approvalChallenges map[string]protocol.ApprovalChallenge
 	selectedProposal   int
 	rollback           updater.RollbackStatus
 
-	// Embedded Ghostty VT terminal
-	term       *terminal.Terminal
+	// Embedded Ghostty VT terminal (or slim placeholder under -tags animus_no_terminal)
+	term       terminalBackend
 	termStatus string
 
 	// Lifecycle cancellation for root app context, SSE stream, and derived async tasks
@@ -107,20 +138,23 @@ func NewStudio(spec channel.Spec, version, commit string, client *daemon.Client,
 		commit:             commit,
 		client:             client,
 		widgetHost:         host,
-		themeMode:          ThemeModeSystem,
-		leftWidth:          252,
-		centerWidth:        680,
-		showInspector:      true,
-		inspectorTab:       0,
-		connBanner:         fmt.Sprintf("Local %s daemon offline — running interactive studio showcase.", spec.Channel),
-		relayURL:           spec.DefaultRelayOrigin,
-		fleetTargets:       defaultFleetTargets(spec),
-		selectedTarget:     "local-uds",
-		fleetPeerIDs:       []string{"dev-ctyun", "stable-macbook", "relay-hub"},
-		a2aTarget:          "dev-ctyun",
-		cardState:          NewCardRenderState(),
-		approvalChallenges: map[string]protocol.ApprovalChallenge{},
-		rollback:           updater.InspectRollbackStatus(spec),
+		themeMode:            ThemeModeSystem,
+		leftWidth:            268,
+		centerWidth:          602,
+		showInspector:        true,
+		inspectorTab:         InspectorTabContext,
+		connBanner:           fmt.Sprintf("Local %s daemon offline — running interactive studio showcase.", spec.Channel),
+		relayURL:             spec.DefaultRelayOrigin,
+		fleetTargets:         defaultFleetTargets(spec),
+		selectedTarget:       "local-uds",
+		fleetPeerIDs:         []string{"dev-ctyun", "stable-macbook", "relay-hub"},
+		a2aTarget:            "dev-ctyun",
+		selectedMeshProvider: protocol.AcpProviderAntigravity,
+		selectedMeshAction:   protocol.MeshActionPrompt,
+		cardState:            NewCardRenderState(),
+		approvalChallenges:   map[string]protocol.ApprovalChallenge{},
+		selfPrVerdicts:       map[string]string{},
+		rollback:             updater.InspectRollbackStatus(spec),
 		appCtx:             appCtx,
 		appCancel:          appCancel,
 		sseBackoffBase:     1 * time.Second,
@@ -214,10 +248,7 @@ func (s *Studio) Close() {
 	if s.appCancel != nil {
 		s.appCancel()
 	}
-	if s.term != nil {
-		_ = s.term.Close()
-		s.term = nil
-	}
+	s.term.close()
 	s.widgetHost.DestroyAll()
 }
 

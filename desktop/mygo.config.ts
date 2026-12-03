@@ -1,9 +1,9 @@
 // Animus MyGo v0.9.1 dual-channel packaging configuration.
 // Zero npm dependencies: evaluated directly by Bun or Node >= 22.6.
 //
-// Channels (hard-isolated):
-//   - stable: Animus     | wiki.veritas.animus     | assets/icon.png     | desktop-v
-//   - dev:    Animus Dev | wiki.veritas.animus.dev | assets/icon-dev.png | desktop-dev-v
+// Channels (hard-isolated, Route A DEC-01 tag prefixes):
+//   - stable: Animus     | wiki.veritas.animus     | assets/icon.png     | v
+//   - dev:    Animus Dev | wiki.veritas.animus.dev | assets/icon-dev.png | dev-v
 
 export default ({ command }: { command: string }) => {
   const rawChannel = (process.env.ANIMUS_CHANNEL ?? "").trim().toLowerCase();
@@ -34,7 +34,7 @@ export default ({ command }: { command: string }) => {
           updates: {
             publicKey,
             github: "veritaswiki/animus",
-            tagPrefix: isDev ? "desktop-dev-v" : "desktop-v",
+            tagPrefix: isDev ? "dev-v" : "v",
             deltas: isDev ? 0 : 3,
             changelog: "../CHANGELOG.md",
           },

@@ -41,7 +41,7 @@ func TestDeriveSpecMatchesProtocolTable7(t *testing.T) {
 	if dev.UDSSocketPath != filepath.Join(home, ".animus-dev", "run", "animus-daemon.sock") {
 		t.Fatalf("unexpected dev UDS path: %s", dev.UDSSocketPath)
 	}
-	if dev.UpdateTagPrefix != "desktop-dev-v" || !dev.UpdatePrereleases {
+	if dev.UpdateTagPrefix != "dev-v" || !dev.UpdatePrereleases {
 		t.Fatalf("unexpected dev updater settings: %+v", dev)
 	}
 	if dev.BadgeText != "[DEV]" || dev.AppDataDir != "antigravity-acp-dev" {
@@ -64,7 +64,7 @@ func TestDeriveSpecMatchesProtocolTable7(t *testing.T) {
 	if stable.UDSSocketPath != filepath.Join(home, ".animus", "run", "animus-daemon.sock") {
 		t.Fatalf("unexpected stable UDS path: %s", stable.UDSSocketPath)
 	}
-	if stable.UpdateTagPrefix != "desktop-v" || stable.UpdatePrereleases {
+	if stable.UpdateTagPrefix != "v" || stable.UpdatePrereleases {
 		t.Fatalf("unexpected stable updater settings: %+v", stable)
 	}
 	if stable.BadgeText != "[STABLE]" || stable.AppDataDir != "antigravity-acp-stable" {
@@ -109,8 +109,8 @@ func TestMyGoConfigMatchesDualChannelContract(t *testing.T) {
 		"wiki.veritas.animus",
 		"assets/icon-dev.png",
 		"assets/icon.png",
-		"desktop-dev-v",
-		"desktop-v",
+		`"dev-v"`,
+		`"v"`,
 		`minimumSystemVersion: "13.0"`,
 		"./cmd/animus-desktop",
 	}

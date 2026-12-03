@@ -22,6 +22,7 @@ func (c *Client) SubscribeEvents(ctx context.Context, onEvent func(protocol.Daem
 	if mode == ModeOffline {
 		return errors.New("daemon client is offline")
 	}
+	token = c.effectiveBearerToken(mode, token)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/events", nil)
 	if err != nil {

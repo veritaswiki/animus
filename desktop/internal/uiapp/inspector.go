@@ -2,17 +2,14 @@ package uiapp
 
 import (
 	"fmt"
-	"math"
 	"strings"
-	"time"
 
-	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
-
-	"github.com/veritaswiki/animus/desktop/internal/protocol"
 )
 
+// renderInspector renders the collapsible 5-tab right inspector:
+// Context & Meter | AI Memory | Self-Evolution & Self-PR | A2A Fleet | Terminal.
+// Pure view function: zero goroutines or network I/O.
 func (s *Studio) renderInspector(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c.Key("inspector-root")).
@@ -35,7 +32,8 @@ func (s *Studio) renderInspector(c *ui.Context) {
 
 			ui.Box(c).FillWidth().Padding(SpaceSM, SpaceMD).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 				ui.Tabs(c.Key("inspector-tabs"), &s.inspectorTab,
-					"Context & Meter",
+					"Context",
+					"AI Memory",
 					"Self-Evolution",
 					"A2A Fleet",
 					"Terminal",
@@ -44,13 +42,15 @@ func (s *Studio) renderInspector(c *ui.Context) {
 
 			ui.Scroll(c.Key("inspector-scroll")).Grow(1).FillWidth().Padding(SpaceLG).Gap(SpaceLG).Children(func() {
 				switch s.inspectorTab {
-				case 0:
+				case InspectorTabContext:
 					s.renderContextMeterTab(c)
-				case 1:
+				case InspectorTabMemory:
+					s.renderMemoryTab(c)
+				case InspectorTabEvolution:
 					s.renderEvolutionTab(c)
-				case 2:
+				case InspectorTabFleet:
 					s.renderA2AFleetTab(c)
-				case 3:
+				case InspectorTabTerminal:
 					s.renderTerminalTab(c)
 				}
 			})
@@ -146,7 +146,7 @@ func (s *Studio) renderContextMeterTab(c *ui.Context) {
 		})
 	}
 
-	// N-1 Rollback & Updater Status card
+	// N-1 Rollback & Updater Status card (Route A DEC-01)
 	rb := s.rollback
 	renderCard(c, "rollback-card", cardOpts{Padding: SpaceLG, Gap: SpaceSM}, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
@@ -176,114 +176,6 @@ func (s *Studio) renderContextMeterTab(c *ui.Context) {
 			ui.Button(c.Key("inspector-refresh-rollback"), "Refresh Status").OnClick(func() {
 				s.refreshRollbackStatus()
 			})
-		})
-	})
-}
-
-func (s *Studio) renderEvolutionTab(c *ui.Context) {
-	t := c.Theme()
-
-	avgRevert := s.aggregateRevertRate()
-	revCol := t.Success
-	if avgRevert > 0.15 {
-		revCol = t.Danger
-	} else if avgRevert > 0.08 {
-		revCol = t.Warning
-	}
-
-	renderCard(c, "evo-meter-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "Self-Evolution Telemetry").Bold().FontSize(FontSubhead)
-			renderBadge(c, "", fmt.Sprintf("%d queued", len(s.proposals)), ToneAccent)
-		})
-		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "Revert Rate (Prune Gate <= 15%)").FontSize(FontCaption).TextColor(t.TextMuted)
-			ui.Textf(c, "%.1f%%", avgRevert*100).Bold().FontSize(FontBody).TextColor(revCol)
-		})
-		ui.Progress(c.Key("revert-rate-bar"), min(max(avgRevert, 0), 1)).
-			FillWidth().
-			Height(SpaceMD).
-			TextColor(revCol).
-			Label("Evolution revert rate")
-	})
-
-	if len(s.proposals) == 0 {
-		renderEmptyState(c, "evo-empty", "No Proposals Pending", "Guarded self-evolution proposals from animus-daemon will appear here for diff review.")
-		return
-	}
-
-	ui.Column(c.Key("evo-queue")).FillWidth().Gap(SpaceSM).Children(func() {
-		now := time.Now().UTC()
-		for i := range s.proposals {
-			prop := s.proposals[i]
-			idx := i
-			daysLeft := int(math.Ceil(prop.KillDate.Sub(now).Hours() / 24.0))
-			killLabel := fmt.Sprintf("Kill Date: %dd", daysLeft)
-			if daysLeft <= 0 {
-				killLabel = "KILL DATE EXPIRED"
-			}
-
-			renderSelectableCard(c, "evo-item-"+prop.ProposalID, i == s.selectedProposal, func() {
-				s.selectedProposal = idx
-			}, func() {
-				ui.Column(c).FillWidth().Gap(SpaceXS).Children(func() {
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
-						ui.Text(c, prop.Title).Bold().FontSize(FontBody).SingleLine()
-						renderBadge(c, "", strings.ToUpper(string(prop.Component)), ToneNeutral)
-					})
-					ui.Row(c).FillWidth().Gap(SpaceXS).Wrap().Children(func() {
-						renderBadge(c, "", string(prop.Lane), laneTone(prop.Lane))
-						renderBadge(c, "", string(prop.Verdict), verdictTone(prop.Verdict))
-						renderBadge(c, "", killLabel, ToneMuted)
-					})
-				})
-			})
-		}
-	})
-
-	if s.selectedProposal < 0 || s.selectedProposal >= len(s.proposals) {
-		s.selectedProposal = 0
-	}
-	prop := s.proposals[s.selectedProposal]
-	verdict := s.cardState.ApprovalVerdict(prop.ProposalID)
-	pruneWarn := prop.RequiresPrune(time.Now().UTC(), 0.15)
-	cached := s.cardState.proposalDiffEntry(prop.ProposalID, prop.TargetPath, prop.UnifiedDiff)
-	diffSHA := cached.diffSHA256
-	ds := cached.state
-
-	renderCard(c, "evo-detail-"+prop.ProposalID, cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, prop.TargetPath).Font("monospace").FontSize(FontCaption).Bold()
-			if pruneWarn {
-				renderBadge(c, "", "PRUNE DUE", ToneDanger)
-			}
-		})
-		ui.Text(c, prop.Rationale).FontSize(FontBody).TextColor(t.Text)
-		ui.Textf(c, "Goal: %s", prop.QuantifiedGoal).FontSize(FontCaption).TextColor(t.TextMuted)
-		ui.Textf(c, "Kill Date: %s · Revert Rate: %.1f%%", prop.KillDate.Format("2006-01-02"), prop.RevertRate*100).
-			Font("monospace").FontSize(FontCaption).TextColor(t.TextMuted)
-
-		editor.DiffView(c.Key("evo-diff-"+prop.ProposalID), ds).FillWidth().Height(170).Radius(RadiusSM).Border(1, t.Border)
-
-		if verdict != "" {
-			renderBadge(c, "", "DECISION: "+strings.ToUpper(verdict), ToneAccent)
-		}
-
-		disabled := verdict == "approved" || verdict == "rejected" || prop.Lane == protocol.ApprovalLaneClosed
-		pid := prop.ProposalID
-		ui.Row(c).FillWidth().Gap(SpaceMD).Children(func() {
-			ui.Button(c.Key("evo-reject-"+pid), "Reject").
-				Grow(1).
-				Disabled(disabled).
-				OnClick(func() {
-					s.submitApproval(pid, "reject:"+pid, "reject", diffSHA)
-				})
-			ui.PrimaryButton(c.Key("evo-approve-"+pid), "Approve Evolution").
-				Grow(1).
-				Disabled(disabled).
-				OnClick(func() {
-					s.submitApproval(pid, "approve:"+pid, "approve", diffSHA)
-				})
 		})
 	})
 }
@@ -376,52 +268,42 @@ func (s *Studio) renderTerminalTab(c *ui.Context) {
 	renderCard(c, "terminal-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c, "Ghostty VT Terminal").Bold().FontSize(FontSubhead)
-			if s.term != nil {
+			switch {
+			case !s.term.supported():
+				renderBadge(c, "", "SLIM BUILD", ToneWarning)
+			case s.term.active():
 				renderBadge(c, "", "LIVE PTY", ToneSuccess)
-			} else {
+			default:
 				renderBadge(c, "", "STANDBY", ToneMuted)
 			}
 		})
 
-		ui.Row(c).FillWidth().Gap(SpaceSM).Children(func() {
-			if s.term == nil {
-				ui.PrimaryButton(c.Key("term-start-btn"), "Start Terminal").
-					Grow(1).
-					OnClick(func() {
-						s.toggleTerminal()
-					})
-			} else {
-				ui.Button(c.Key("term-stop-btn"), "Close Terminal").
-					Grow(1).
-					OnClick(func() {
-						s.toggleTerminal()
-					})
-				ui.Button(c.Key("term-clear-btn"), "Clear").
-					OnClick(func() {
-						if s.term != nil {
-							s.term.ClearScreen()
-						}
-					})
-			}
-		})
+		if s.term.supported() {
+			ui.Row(c).FillWidth().Gap(SpaceSM).Children(func() {
+				if !s.term.active() {
+					ui.PrimaryButton(c.Key("term-start-btn"), "Start Terminal").
+						Grow(1).
+						OnClick(func() {
+							s.toggleTerminal()
+						})
+				} else {
+					ui.Button(c.Key("term-stop-btn"), "Close Terminal").
+						Grow(1).
+						OnClick(func() {
+							s.toggleTerminal()
+						})
+					ui.Button(c.Key("term-clear-btn"), "Clear").
+						OnClick(func() {
+							s.term.clear()
+						})
+				}
+			})
+		}
 
 		if s.termStatus != "" {
 			ui.Text(c, s.termStatus).Font("monospace").FontSize(FontCaption).TextColor(t.TextMuted)
 		}
 
-		if s.term != nil {
-			terminal.View(c.Key("ghostty-vt"), s.term).
-				FillWidth().
-				Height(340).
-				Radius(RadiusSM).
-				Border(1, t.Border)
-		} else {
-			renderEmptyState(
-				c,
-				"term-standby-empty",
-				"Zero-CGO libghostty-vt terminal panel",
-				"Click Start Terminal to spawn a channel-isolated local PTY or attach to animus-daemon logs.",
-			)
-		}
+		s.term.render(c)
 	})
 }

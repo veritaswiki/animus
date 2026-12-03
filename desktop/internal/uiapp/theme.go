@@ -246,3 +246,69 @@ func verdictTone(v protocol.AttributionVerdict) Tone {
 		return ToneMuted
 	}
 }
+
+func meshAgentStatusTone(st protocol.MeshAgentStatus) Tone {
+	switch st {
+	case protocol.MeshAgentReady:
+		return ToneSuccess
+	case protocol.MeshAgentBusy:
+		return ToneWarning
+	case protocol.MeshAgentDegraded:
+		return ToneDanger
+	default:
+		return ToneMuted
+	}
+}
+
+func meshTransportTone(tr protocol.MeshTransportKind) Tone {
+	switch tr {
+	case protocol.MeshTransportLocal:
+		return ToneSuccess
+	case protocol.MeshTransportRelayWS:
+		return ToneAccent
+	case protocol.MeshTransportDirectA2A:
+		return ToneNeutral
+	default:
+		return ToneMuted
+	}
+}
+
+func selfPrStageTone(stage protocol.SelfPrStage) Tone {
+	switch stage {
+	case protocol.SelfPrStageHotReloaded, protocol.SelfPrStageDryRunComplete:
+		return ToneSuccess
+	case protocol.SelfPrStageAwaitingApproval, protocol.SelfPrStagePrOpened:
+		return ToneWarning
+	case protocol.SelfPrStageAutoReverted, protocol.SelfPrStageRejected:
+		return ToneDanger
+	default:
+		return ToneAccent
+	}
+}
+
+func defectSeverityTone(sev protocol.DefectSeverity) Tone {
+	switch sev {
+	case protocol.DefectSeverityP0:
+		return ToneDanger
+	case protocol.DefectSeverityP1:
+		return ToneWarning
+	case protocol.DefectSeverityP2:
+		return ToneAccent
+	default:
+		return ToneMuted
+	}
+}
+
+func memorySlotTone(kind protocol.MemorySlotKind, stable bool) Tone {
+	if stable {
+		return ToneSuccess
+	}
+	switch kind {
+	case protocol.MemorySlotActiveGoal:
+		return ToneAccent
+	case protocol.MemorySlotFederatedRecall:
+		return ToneWarning
+	default:
+		return ToneMuted
+	}
+}

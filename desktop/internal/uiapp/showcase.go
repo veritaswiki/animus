@@ -90,7 +90,7 @@ func (s *Studio) seedShowcaseSession() {
 					{"Profile Dir", "~/.animus-dev", "~/.animus"},
 					{"Loopback Port", "127.0.0.1:17421", "127.0.0.1:17420"},
 					{"Bundle ID", "wiki.veritas.animus.dev", "wiki.veritas.animus"},
-					{"Release Prefix", "desktop-dev-v*", "desktop-v*"},
+					{"Release Prefix", "dev-v*", "v*"},
 				},
 			},
 			{
@@ -259,6 +259,8 @@ func (s *Studio) seedShowcaseSession() {
 		DefaultInputModes:  []string{"text/plain", "application/json"},
 		DefaultOutputModes: []string{"text/plain", protocol.MediaTypeCard},
 	}
+
+	s.seedV02ShowcaseFixtures(now)
 }
 
 func buildOfflineEchoItem(spec channel.Spec, mode protocol.GenUiMode, text, nowLabel string) *TimelineItem {
