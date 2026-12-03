@@ -66,6 +66,7 @@ const AUTH_TS_SKEW_MS = 60_000;
 const STABLE_APPROVAL_FRESH_SEC = 15 * 60;
 const STREAM_BUFFER_MAX_PER_TASK = 200;
 const STREAM_BUFFER_TTL_MS = 15 * 60 * 1000;
+const GC_ALARM_INTERVAL_MS = 5 * 60 * 1000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
 
 interface SyncWaiter {
@@ -166,6 +167,7 @@ export class HarnessSessionDO {
   private readonly ctx: DurableObjectState;
   private readonly env: Env;
   private initialized = false;
+  private scheduledAlarmAt: number | null = null;
   private readonly syncWaiters = new Map<string, SyncWaiter>();
   private readonly sseStreams = new Map<string, SseStreamHandle>();
 
@@ -378,24 +380,80 @@ export class HarnessSessionDO {
     ws.send(serialized);
   }
 
-  async alarm(): Promise<void> {
-    this.ensureSchema();
-    const now = Date.now();
-    for (const ws of this.ctx.getWebSockets("role:harness")) {
-      const att = getWsAttachment(ws);
-      if (att && att.role === "harness-pending" && now - att.challengeTs >= AUTH_CHALLENGE_TIMEOUT_MS) {
-        try {
-          ws.close(4401, "auth_timeout");
-        } catch {
-          // Already closed
-        }
+  private async scheduleAlarm(targetMs: number): Promise<void> {
+    if (typeof this.ctx.storage.setAlarm !== "function") return;
+    let currentAlarm: number | null = this.scheduledAlarmAt;
+    if (typeof this.ctx.storage.getAlarm === "function") {
+      try {
+        currentAlarm = await this.ctx.storage.getAlarm();
+      } catch {
+        currentAlarm = this.scheduledAlarmAt;
       }
     }
-    // Prune expired stream buffer entries
+    const now = Date.now();
+    if (currentAlarm !== null && currentAlarm > now && currentAlarm <= targetMs) {
+      return;
+    }
+    await this.ctx.storage.setAlarm(targetMs);
+    this.scheduledAlarmAt = targetMs;
+  }
+
+  private hasPendingGcRows(): boolean {
+    const bufRows = this.ctx.storage.sql.exec(`SELECT 1 AS ok FROM stream_buffer LIMIT 1`).toArray();
+    if (bufRows.length > 0) return true;
+    const inflightRows = this.ctx.storage.sql
+      .exec(`SELECT 1 AS ok FROM inflight_calls LIMIT 1`)
+      .toArray();
+    if (inflightRows.length > 0) return true;
+    const pendingApprovalRows = this.ctx.storage.sql
+      .exec(`SELECT 1 AS ok FROM pending_approvals WHERE status = 'pending' LIMIT 1`)
+      .toArray();
+    return pendingApprovalRows.length > 0;
+  }
+
+  async alarm(): Promise<void> {
+    this.ensureSchema();
+    this.scheduledAlarmAt = null;
+    const now = Date.now();
+    let earliestPendingDeadline: number | null = null;
+    let hasActiveHarness = false;
+
+    for (const ws of this.ctx.getWebSockets("role:harness")) {
+      const att = getWsAttachment(ws);
+      if (att && att.role === "harness-pending") {
+        const deadline = att.challengeTs + AUTH_CHALLENGE_TIMEOUT_MS;
+        if (now >= deadline) {
+          try {
+            ws.close(4401, "auth_timeout");
+          } catch {
+            // Already closed
+          }
+        } else if (earliestPendingDeadline === null || deadline < earliestPendingDeadline) {
+          earliestPendingDeadline = deadline;
+        }
+      } else if (att && att.role === "harness") {
+        hasActiveHarness = true;
+      }
+    }
+
+    // Prune expired stream_buffer & zombie inflight_calls rows, and mark overdue approvals expired.
     this.ctx.storage.sql.exec(
       `DELETE FROM stream_buffer WHERE created_at <= ?`,
       now - STREAM_BUFFER_TTL_MS,
     );
+    this.ctx.storage.sql.exec(`DELETE FROM inflight_calls WHERE expires_at <= ?`, now);
+    this.ctx.storage.sql.exec(
+      `UPDATE pending_approvals SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?`,
+      now,
+    );
+
+    // Reschedule periodic GC while long-lived WS connections are active or buffered rows remain,
+    // while keeping completely idle hibernating DOs at zero idle wakeups.
+    if (earliestPendingDeadline !== null) {
+      await this.scheduleAlarm(earliestPendingDeadline);
+    } else if (hasActiveHarness || this.hasPendingGcRows()) {
+      await this.scheduleAlarm(now + GC_ALARM_INTERVAL_MS);
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -439,9 +497,7 @@ export class HarnessSessionDO {
       };
       server.send(JSON.stringify(challenge));
 
-      if (typeof this.ctx.storage.setAlarm === "function") {
-        await this.ctx.storage.setAlarm(ts + AUTH_CHALLENGE_TIMEOUT_MS);
-      }
+      await this.scheduleAlarm(ts + AUTH_CHALLENGE_TIMEOUT_MS);
 
       return createWebSocketUpgradeResponse(client);
     }
@@ -594,7 +650,10 @@ export class HarnessSessionDO {
       const hubSigner = await resolveHubSigner(this.env);
       if (!hubSigner) {
         return jsonResponse(
-          { error: "Hub PKCS#8 signing key (ANIMUS_HUB_SIGNING_KEY_PKCS8) is not configured" },
+          {
+            error:
+              "Hub Ed25519 PKCS#8 signing key (ANIMUS_HUB_SIGNING_KEY_PKCS8) is not configured (fail-closed)",
+          },
           503,
         );
       }
@@ -671,6 +730,7 @@ export class HarnessSessionDO {
         now,
         now + 300_000,
       );
+      await this.scheduleAlarm(now + GC_ALARM_INTERVAL_MS);
       this.sendFrameToHarness(active.ws, a2aReq);
 
       this.broadcastToConsoles({
@@ -812,6 +872,7 @@ export class HarnessSessionDO {
       now,
       now + 300_000,
     );
+    await this.scheduleAlarm(now + GC_ALARM_INTERVAL_MS);
 
     const envelope: RelayEnvelope = {
       v: 1,
@@ -1157,6 +1218,7 @@ export class HarnessSessionDO {
       heartbeatMs: HEARTBEAT_INTERVAL_MS,
     };
     ws.send(JSON.stringify(okFrame));
+    await this.scheduleAlarm(now + GC_ALARM_INTERVAL_MS);
 
     this.broadcastToConsoles({
       type: "harness.online",
@@ -1286,6 +1348,7 @@ export class HarnessSessionDO {
           seq,
           streamId,
         );
+        await this.scheduleAlarm(now + GC_ALARM_INTERVAL_MS);
       }
 
       // Detect Guarded Approval challenge embedded inside TASK_STATE_INPUT_REQUIRED
@@ -1400,6 +1463,7 @@ export class HarnessSessionDO {
         now,
         now + 300_000,
       );
+      await this.scheduleAlarm(now + GC_ALARM_INTERVAL_MS);
 
       this.sendFrameToHarness(active.ws, {
         v: 1,
@@ -1475,6 +1539,8 @@ export class HarnessSessionDO {
     for (const streamId of Array.from(this.sseStreams.keys())) {
       this.closeSseStream(streamId, offlineErr);
     }
+    // Clear SQLite inflight_calls rows associated with the disconnected active session
+    this.ctx.storage.sql.exec(`DELETE FROM inflight_calls`);
 
     this.broadcastToConsoles({
       type: "harness.offline",

@@ -1,3 +1,23 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+function readWorkspaceVersion() {
+  try {
+    const cargoToml = readFileSync(resolve(__dirname, "../../../Cargo.toml"), "utf8");
+    const match = cargoToml.match(/\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
+    if (match?.[1]) return match[1];
+  } catch {
+    // Fallback if built outside workspace
+  }
+  return "0.1.1";
+}
+
+export const WORKSPACE_VERSION = readWorkspaceVersion();
+const RELEASE_TAG = `v${WORKSPACE_VERSION}`;
+
 function escapeHtml(str) {
   return String(str)
     .replace(/&/g, "&amp;")
@@ -38,7 +58,7 @@ export function renderLayout({ title, description, activeHref, content, isDocsPa
   <aside class="sidebar" aria-label="Documentation Navigation">
     <h4>Documentation</h4>
     <ul>${sidebarHtml}</ul>
-    <h4 style="margin-top:16px;">Links</h4>
+    <h4 class="sidebar-subhead">Links</h4>
     <ul>
       <li><a href="https://app.animus.wiki">Control Plane (app.animus.wiki)</a></li>
       <li><a href="https://github.com/veritaswiki/animus/releases">GitHub Releases</a></li>
@@ -220,7 +240,7 @@ export const PAGES = [
             <p>Downloads verified GitHub Release archives, checks <code>SHA256SUMS</code>, preserves <code>Animus.prev.app</code>, and supports one-command atomic rollback.</p>
             ${codeBlock("bash (macOS stable)", `curl -fsSL https://raw.githubusercontent.com/veritaswiki/animus/main/scripts/install-stable-macos.sh -o install-stable-macos.sh
 chmod +x install-stable-macos.sh
-./install-stable-macos.sh --version v0.1.0
+./install-stable-macos.sh --version ${RELEASE_TAG}
 # Instant rollback if needed:
 ./install-stable-macos.sh --rollback`)}
           </div>
@@ -391,7 +411,7 @@ node scripts/deploy-cf.mjs --target all`)}
           <tbody>
             <tr><td><code>CLOUDFLARE_API_TOKEN</code></td><td>Secret</td><td>Scoped token: Workers Scripts:Edit, Workers Routes:Edit, Zone:Read</td></tr>
             <tr><td><code>CLOUDFLARE_ACCOUNT_ID</code></td><td>Secret</td><td>Target Cloudflare Account ID</td></tr>
-            <tr><td><code>ANIMUS_HUB_SIGNING_KEY_PKCS8</code></td><td>Secret</td><td>Base64 PKCS#8 Ed25519 or ECDSA P-256 private key for Guarded Approval Attestations</td></tr>
+            <tr><td><code>ANIMUS_HUB_SIGNING_KEY_PKCS8</code></td><td>Secret</td><td>Base64 PKCS#8 Ed25519 private key (<code>EdDSA</code>) for Guarded Approval Attestations</td></tr>
             <tr><td><code>CF_ACCESS_TEAM_DOMAIN</code></td><td>Secret / Var</td><td>Zero Trust team URL, e.g. <code>https://your-team.cloudflareaccess.com</code></td></tr>
             <tr><td><code>CF_ACCESS_AUD</code></td><td>Secret / Var</td><td>Cloudflare Access Application Audience (AUD) tag</td></tr>
             <tr><td><code>ANIMUS_DOCS_DOMAIN</code> / <code>ANIMUS_APP_DOMAIN</code></td><td>Var</td><td>Custom domains (e.g. <code>animus.wiki</code> / <code>app.animus.wiki</code>); optional (defaults to <code>*.workers.dev</code>)</td></tr>
@@ -479,7 +499,7 @@ methods = ["GET", "POST"]`)}
       <h1>Releases, Installation &amp; Atomic Rollback</h1>
       <p>Official <code>stable</code> binaries and macOS app bundles are built exclusively from <code>main</code>-ancestor SemVer tags (<code>vX.Y.Z</code>) and published with <code>SHA256SUMS</code> on GitHub Releases.</p>
 
-      <div class="hero-cta" style="margin:18px 0;">
+      <div class="hero-cta release-cta">
         <a class="btn btn-primary" href="https://github.com/veritaswiki/animus/releases">Browse GitHub Releases</a>
         <a class="btn" href="https://github.com/veritaswiki/animus/releases/latest">Latest Stable Release</a>
       </div>
@@ -499,22 +519,22 @@ methods = ["GET", "POST"]`)}
       </div>
 
       <h2>macOS Apple Silicon — One-Command Install &amp; Rollback</h2>
-      <p><code>scripts/install-stable-macos.sh</code> targets strictly the <code>stable</code> channel (<code>/Applications/Animus.app</code> &amp; <code>$HOME/.animus/</code>), verifies <code>SHA256SUMS</code>, backs up <code>config.toml</code> to <code>$HOME/.animus/backups/config-&lt;prev&gt;/</code>, and preserves <code>/Applications/Animus.prev.app</code> for instant recovery without touching <code>Animus Dev.app</code>.</p>
+      <p><code>scripts/install-stable-macos.sh</code> targets strictly the <code>stable</code> channel (<code>/Applications/Animus.app</code> &amp; <code>$HOME/.animus/</code>), verifies <code>SHA256SUMS</code>, backs up <code>config.toml</code> to <code>$HOME/.animus/backups/config-&lt;prev&gt;/</code> and CLI/Daemon/Hook binaries to <code>$HOME/.animus/backups/bin-&lt;prev&gt;/</code>, and preserves <code>/Applications/Animus.prev.app</code> for instant atomic recovery without touching <code>Animus Dev.app</code>.</p>
       ${codeBlock("bash (macOS stable install)", `# Download installer from veritaswiki/animus
 curl -fsSL https://raw.githubusercontent.com/veritaswiki/animus/main/scripts/install-stable-macos.sh -o install-stable-macos.sh
 chmod +x install-stable-macos.sh
 
 # Preview operations without modifying disk
-./install-stable-macos.sh --version v0.1.0 --dry-run
+./install-stable-macos.sh --version ${RELEASE_TAG} --dry-run
 
 # Install verified stable release
-./install-stable-macos.sh --version v0.1.0`)}
+./install-stable-macos.sh --version ${RELEASE_TAG}`)}
 
-      ${codeBlock("bash (macOS instant atomic rollback)", `# Atomically restore /Applications/Animus.prev.app and latest config backup
+      ${codeBlock("bash (macOS instant atomic rollback)", `# Atomically restore /Applications/Animus.prev.app, CLI/Daemon/Hook binaries & latest config backup
 ./install-stable-macos.sh --rollback`)}
 
       <h2>Linux (<code>x86_64</code> / <code>aarch64</code>) — Verified Install &amp; Rollback</h2>
-      ${codeBlock("bash (Linux stable install with backup)", `VERSION="v0.1.0"
+      ${codeBlock("bash (Linux stable install with backup)", `VERSION="${RELEASE_TAG}"
 ARCH="$(uname -m)"
 TARGET="$( [ "$ARCH" = "aarch64" ] && echo "aarch64-unknown-linux-gnu" || echo "x86_64-unknown-linux-gnu" )"
 BASE="https://github.com/veritaswiki/animus/releases/download/\${VERSION}"
@@ -553,13 +573,13 @@ systemctl --user restart animus-daemon.service`)}
     activeHref: "",
     isDocsPage: false,
     content: `
-      <section class="hero" style="text-align:center;">
+      <section class="hero hero-centered">
         <span class="hero-kicker">404 · Not Found</span>
         <h1>Documentation Page Not Found</h1>
-        <p class="hero-lead" style="margin:0 auto 24px;">
+        <p class="hero-lead hero-lead-centered">
           The path you requested does not exist on <code>animus.wiki</code>. Jump back to the homepage or browse the technical specifications below.
         </p>
-        <div class="hero-cta" style="justify-content:center;">
+        <div class="hero-cta hero-cta-centered">
           <a class="btn btn-primary" href="/">Return Home</a>
           <a class="btn" href="/docs/architecture/">Architecture</a>
           <a class="btn" href="/docs/a2a/">A2A v1.0.1 Guide</a>

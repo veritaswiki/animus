@@ -714,7 +714,7 @@ test("Guarded Approval closure: TASK_STATE_INPUT_REQUIRED -> Hub PKCS#8 attestat
         sha256Sums: "deadbeef  animus-v0.2.0.tar.gz",
         releaseSignature: "sig-v0.2.0",
         signedRelease: true,
-        rollbackTarget: "v0.1.0",
+        rollbackTarget: "v0.1.1",
       }),
     }),
     env,
@@ -731,7 +731,7 @@ test("Guarded Approval closure: TASK_STATE_INPUT_REQUIRED -> Hub PKCS#8 attestat
   assert.equal(opsData.sha256Sums, "deadbeef  animus-v0.2.0.tar.gz");
   assert.equal(opsData.releaseSignature, "sig-v0.2.0");
   assert.equal(opsData.signedRelease, true);
-  assert.equal(opsData.rollbackTarget, "v0.1.0");
+  assert.equal(opsData.rollbackTarget, "v0.1.1");
 
   // Human approves Guarded challenge
   const decideRes = await worker.fetch(

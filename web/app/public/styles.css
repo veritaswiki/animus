@@ -451,6 +451,7 @@ textarea { resize: vertical; min-height: 44px; max-height: 140px; }
   flex-direction: column;
   gap: 12px;
 }
+.modal-title { margin: 0; }
 
 /* Mobile bottom navigation (hidden on desktop) */
 .mobile-nav {

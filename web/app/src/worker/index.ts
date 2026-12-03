@@ -13,6 +13,7 @@ import {
   A2A_HEADER_VERSION,
   A2A_MEDIA_TYPE,
   A2A_METHODS,
+  A2A_SPEC_RELEASE,
   A2A_WIRE_VERSION,
   AGENT_CARD_WELL_KNOWN_PATH,
   ALL_A2A_METHODS,
@@ -37,6 +38,7 @@ import { HarnessSessionDO } from "./do/harness-session-do.ts";
 import { RegistryDO } from "./do/registry-do.ts";
 import { isUnsafeDevNoAuthEnabled, verifyCloudflareAccessRequest } from "./security/access.ts";
 import { resolveHubSigner, sha256Hex, verifyHarnessPeerJwt } from "./security/crypto.ts";
+import { normalizeEnvironment } from "./security/env.ts";
 import { applySecurityHeaders, logSecure, validateSafeExternalUrl } from "./security/ssrf.ts";
 import type { AuthPrincipal, Env, HarnessRecord } from "./types.ts";
 import { parseWsTicketFromSubprotocol } from "./ws-compat.ts";
@@ -700,7 +702,7 @@ async function handleApiRoute(request: Request, env: Env, url: URL): Promise<Res
   if (method === "GET" && path === "/api/v1/me") {
     return jsonResponse({
       principal: human,
-      environment: env.ENVIRONMENT ?? "production",
+      environment: normalizeEnvironment(env),
       unsafeDevNoAuth: isUnsafeDevNoAuthEnabled(env),
       a2aWireVersion: A2A_WIRE_VERSION,
     });
@@ -990,8 +992,8 @@ export default {
           ok: true,
           service: "animus-relay-hub",
           a2aVersion: A2A_WIRE_VERSION,
-          specRelease: "1.0.1",
-          environment: env.ENVIRONMENT ?? "production",
+          specRelease: A2A_SPEC_RELEASE,
+          environment: normalizeEnvironment(env),
         });
       }
 

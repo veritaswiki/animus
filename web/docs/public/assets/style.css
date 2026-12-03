@@ -192,6 +192,10 @@ p code, li code, td code {
   margin: 0 0 24px;
 }
 .hero-cta { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 24px; }
+.release-cta { margin: 18px 0; }
+.hero-centered { text-align: center; }
+.hero-lead-centered { margin: 0 auto 24px; }
+.hero-cta-centered { justify-content: center; }
 .hero-badges { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .pill {
@@ -249,6 +253,7 @@ p code, li code, td code {
   color: var(--text-muted);
   padding: 0 8px;
 }
+.sidebar .sidebar-subhead { margin-top: 16px; }
 .sidebar ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
 .sidebar a {
   display: block;

@@ -6,6 +6,7 @@
 import { DatabaseSync } from "node:sqlite";
 import {
   A2A_WIRE_VERSION,
+  ANIMUS_VERSION,
   EXTENSIONS,
   type AgentCard,
   type Channel,
@@ -404,7 +405,7 @@ export function buildSampleDaemonCard(harnessId: string, channel: Channel): Omit
       },
     ],
     provider: { organization: "Animus Open Source", url: "https://animus.wiki" },
-    version: "0.1.0",
+    version: ANIMUS_VERSION,
     documentationUrl: "https://animus.wiki/docs/a2a",
     capabilities: {
       streaming: true,

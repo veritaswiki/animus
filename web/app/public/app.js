@@ -1,4 +1,9 @@
-import { renderCardSchema, renderDiffPreview, renderTier2Widget } from "./genui.js";
+import {
+  disposeTier2WidgetsIn,
+  renderCardSchema,
+  renderDiffPreview,
+  renderTier2Widget,
+} from "./genui.js";
 
 const DEMO_HARNESSES = [
   {
@@ -13,14 +18,14 @@ const DEMO_HARNESSES = [
       acpPoolReady: true,
       activeTasks: 2,
       revertRate: 0.04,
-      daemonVersion: "0.1.0-dev",
+      daemonVersion: "0.1.1-dev",
       contextUtilization: 0.34,
       cacheHitRatio: 0.88,
     },
     agentCard: {
       name: "Animus Harness (cloud-dev)",
       description: "Self-evolving ACP + GenUI harness behind NAT (channel=dev).",
-      version: "0.1.0",
+      version: "0.1.1",
       supportedInterfaces: [
         { url: `${location.origin}/a2a/cloud-dev`, protocolBinding: "JSONRPC", protocolVersion: "1.0", tenant: "cloud-dev" },
         { url: `${location.origin}/a2a/cloud-dev`, protocolBinding: "HTTP+JSON", protocolVersion: "1.0", tenant: "cloud-dev" },
@@ -56,14 +61,14 @@ const DEMO_HARNESSES = [
       acpPoolReady: true,
       activeTasks: 0,
       revertRate: 0.01,
-      daemonVersion: "0.1.0",
+      daemonVersion: "0.1.1",
       contextUtilization: 0.16,
       cacheHitRatio: 0.93,
     },
     agentCard: {
       name: "Animus Harness (macbook-stable)",
       description: "Daily-driver stable Animus harness behind NAT.",
-      version: "0.1.0",
+      version: "0.1.1",
       supportedInterfaces: [
         { url: `${location.origin}/a2a/macbook-stable`, protocolBinding: "JSONRPC", protocolVersion: "1.0", tenant: "macbook-stable" },
         { url: `${location.origin}/a2a/macbook-stable`, protocolBinding: "HTTP+JSON", protocolVersion: "1.0", tenant: "macbook-stable" },
@@ -208,8 +213,10 @@ const state = {
   aclRules: [],
   messages: [],
   sessionWs: null,
-  fleetWs: null,
 };
+
+let chatMessageSeq = 0;
+const renderedChatNodes = new Map();
 
 const $ = (id) => document.getElementById(id);
 
@@ -223,8 +230,31 @@ function setConnStatus(label, online) {
   pill.append(dot, txt);
 }
 
+function resolveMessageKey(entry) {
+  if (entry.id) return String(entry.id);
+  if (entry.messageId) return `msg:${entry.messageId}`;
+  if (entry.artifactId) return `art:${entry.artifactId}`;
+  return `chat-${++chatMessageSeq}`;
+}
+
 function appendMessage(entry) {
-  state.messages.push(entry);
+  const key = resolveMessageKey(entry);
+  const normalized = { ...entry, id: key };
+  const existingIdx = state.messages.findIndex((m) => m.id === key);
+  if (existingIdx >= 0) {
+    state.messages[existingIdx] = normalized;
+  } else {
+    state.messages.push(normalized);
+  }
+  renderChatStream();
+}
+
+function clearChatStream() {
+  const box = $("chat-stream");
+  disposeTier2WidgetsIn(box);
+  renderedChatNodes.clear();
+  state.messages = [];
+  box.textContent = "";
   renderChatStream();
 }
 
@@ -381,43 +411,90 @@ function populateA2aSelectors() {
   else if (state.harnesses.length > 1) tgt.value = state.harnesses[1].harnessId;
 }
 
+function buildChatBubble(msg) {
+  const bubble = document.createElement("div");
+  bubble.className = `msg-bubble ${msg.role === "ROLE_USER" ? "user" : "agent"}`;
+  bubble.dataset.messageId = msg.id;
+
+  const meta = document.createElement("div");
+  meta.className = "msg-meta";
+  const who = document.createElement("strong");
+  who.textContent = msg.role === "ROLE_USER" ? "Operator" : msg.harnessId || "Animus Harness";
+  const ts = document.createElement("span");
+  ts.className = "msg-ts";
+  ts.textContent = msg.state || new Date(msg.ts || Date.now()).toLocaleTimeString();
+  meta.append(who, ts);
+  bubble.appendChild(meta);
+
+  if (msg.text) {
+    const p = document.createElement("div");
+    p.className = "msg-text";
+    p.textContent = msg.text;
+    bubble.appendChild(p);
+  }
+  if (msg.card) {
+    bubble.appendChild(renderCardSchema(msg.card, handleGenUiAction));
+  }
+  if (msg.tier2) {
+    bubble.appendChild(renderTier2Widget(msg.tier2, handleGenUiAction));
+  }
+  return bubble;
+}
+
+function updateChatBubbleInPlace(bubble, msg) {
+  const ts = bubble.querySelector(".msg-ts");
+  if (ts) {
+    ts.textContent = msg.state || new Date(msg.ts || Date.now()).toLocaleTimeString();
+  }
+  if (msg.text !== undefined) {
+    let textEl = bubble.querySelector(".msg-text");
+    if (!textEl && msg.text) {
+      textEl = document.createElement("div");
+      textEl.className = "msg-text";
+      bubble.appendChild(textEl);
+    }
+    if (textEl) textEl.textContent = msg.text;
+  }
+}
+
 function renderChatStream() {
   const box = $("chat-stream");
-  box.textContent = "";
   if (state.messages.length === 0) {
+    disposeTier2WidgetsIn(box);
+    renderedChatNodes.clear();
+    box.textContent = "";
     const empty = document.createElement("div");
-    empty.className = "card muted";
+    empty.className = "card muted chat-empty-state";
     empty.textContent =
       "Select an online harness and send an A2A v1.0 message. Tier 1 CardSchema cards and Tier 2 null-origin sandboxed widgets render live here.";
     box.appendChild(empty);
     return;
   }
 
-  for (const msg of state.messages) {
-    const bubble = document.createElement("div");
-    bubble.className = `msg-bubble ${msg.role === "ROLE_USER" ? "user" : "agent"}`;
-    const meta = document.createElement("div");
-    meta.className = "msg-meta";
-    const who = document.createElement("strong");
-    who.textContent = msg.role === "ROLE_USER" ? "Operator" : msg.harnessId || "Animus Harness";
-    const ts = document.createElement("span");
-    ts.textContent = msg.state || new Date(msg.ts || Date.now()).toLocaleTimeString();
-    meta.append(who, ts);
-    bubble.appendChild(meta);
+  const emptyEl = box.querySelector(".chat-empty-state");
+  if (emptyEl) emptyEl.remove();
 
-    if (msg.text) {
-      const p = document.createElement("div");
-      p.className = "msg-text";
-      p.textContent = msg.text;
-      bubble.appendChild(p);
+  const activeIds = new Set();
+  for (const msg of state.messages) {
+    if (!msg.id) msg.id = resolveMessageKey(msg);
+    activeIds.add(msg.id);
+    const existing = renderedChatNodes.get(msg.id);
+    if (existing && existing.isConnected) {
+      updateChatBubbleInPlace(existing, msg);
+    } else {
+      const bubble = buildChatBubble(msg);
+      renderedChatNodes.set(msg.id, bubble);
+      box.appendChild(bubble);
     }
-    if (msg.card) {
-      bubble.appendChild(renderCardSchema(msg.card, handleGenUiAction));
+  }
+
+  // Prune only removed messages; existing sibling bubbles & Tier 2 iframes are NEVER rebuilt.
+  for (const [id, node] of renderedChatNodes.entries()) {
+    if (!activeIds.has(id)) {
+      disposeTier2WidgetsIn(node);
+      node.remove();
+      renderedChatNodes.delete(id);
     }
-    if (msg.tier2) {
-      bubble.appendChild(renderTier2Widget(msg.tier2, handleGenUiAction));
-    }
-    box.appendChild(bubble);
   }
   box.scrollTop = box.scrollHeight;
 }
@@ -636,7 +713,7 @@ async function triggerOpsControl(harness, op) {
   if (op === "ops.deploy" && harness.channel === "stable") {
     releaseTag = window.prompt(
       "Stable channel requires a signed GitHub Release SemVer tag (e.g. v0.2.0):",
-      "v0.1.0",
+      "v0.1.1",
     );
     if (!releaseTag) return;
   } else if (op !== "ops.status") {
@@ -704,11 +781,13 @@ function handleStreamResponsePayload(harnessId, payload) {
   if (!payload || typeof payload !== "object") return;
   if (payload.statusUpdate) {
     const st = payload.statusUpdate.status;
+    const msgId = st?.message?.messageId;
     const txt = (st?.message?.parts || [])
       .filter((p) => typeof p.text === "string")
       .map((p) => p.text)
       .join("\n");
     appendMessage({
+      messageId: msgId,
       role: "ROLE_AGENT",
       harnessId,
       state: st?.state,
@@ -721,12 +800,22 @@ function handleStreamResponsePayload(harnessId, payload) {
     return;
   }
   if (payload.artifactUpdate) {
-    const parts = payload.artifactUpdate.artifact?.parts || [];
-    for (const part of parts) {
+    const artifact = payload.artifactUpdate.artifact;
+    const artifactId = artifact?.artifactId;
+    const parts = artifact?.parts || [];
+    parts.forEach((part, idx) => {
+      const partKey = artifactId ? `${artifactId}:${idx}` : undefined;
       if (part.mediaType === "application/vnd.animus.card+json" && part.data) {
-        appendMessage({ role: "ROLE_AGENT", harnessId, card: part.data, ts: Date.now() });
+        appendMessage({
+          artifactId: partKey,
+          role: "ROLE_AGENT",
+          harnessId,
+          card: part.data,
+          ts: Date.now(),
+        });
       } else if (part.mediaType === "application/vnd.animus.ui-template+json" && part.data) {
         appendMessage({
+          artifactId: partKey,
           role: "ROLE_AGENT",
           harnessId,
           tier2: { kind: "ui_template", ...part.data },
@@ -734,13 +823,14 @@ function handleStreamResponsePayload(harnessId, payload) {
         });
       } else if (part.mediaType === "application/vnd.animus.html-widget-ref+json" && part.data?.html) {
         appendMessage({
+          artifactId: partKey,
           role: "ROLE_AGENT",
           harnessId,
           tier2: { kind: "html_widget", ...part.data },
           ts: Date.now(),
         });
       }
-    }
+    });
     return;
   }
   if (payload.message) {
@@ -748,7 +838,15 @@ function handleStreamResponsePayload(harnessId, payload) {
       .filter((p) => typeof p.text === "string")
       .map((p) => p.text)
       .join("\n");
-    if (txt) appendMessage({ role: "ROLE_AGENT", harnessId, text: txt, ts: Date.now() });
+    if (txt) {
+      appendMessage({
+        messageId: payload.message.messageId,
+        role: "ROLE_AGENT",
+        harnessId,
+        text: txt,
+        ts: Date.now(),
+      });
+    }
   }
 }
 
@@ -832,6 +930,7 @@ function enableDemoMode(on) {
     ];
     state.messages = [
       {
+        id: "demo-card-1",
         role: "ROLE_AGENT",
         harnessId: "cloud-dev",
         state: "TASK_STATE_WORKING",
@@ -839,6 +938,7 @@ function enableDemoMode(on) {
         ts: Date.now() - 5000,
       },
       {
+        id: "demo-tier2-1",
         role: "ROLE_AGENT",
         harnessId: "cloud-dev",
         tier2: DEMO_TIER2_WIDGET,
@@ -851,7 +951,7 @@ function enableDemoMode(on) {
     renderAclList();
     renderChatStream();
   } else {
-    state.messages = [];
+    clearChatStream();
     void loadLiveFleet();
   }
 }
@@ -875,10 +975,29 @@ document.querySelectorAll("[data-inspector-tab]").forEach((btn) => {
   btn.addEventListener("click", () => applyInspectorTab(btn.dataset.inspectorTab));
 });
 
+const savedTheme = (() => {
+  try {
+    return localStorage.getItem("animus-theme");
+  } catch {
+    return null;
+  }
+})();
+if (savedTheme === "dark" || savedTheme === "light") {
+  document.documentElement.setAttribute("data-theme", savedTheme);
+}
+
 $("theme-toggle-btn").addEventListener("click", () => {
   const root = document.documentElement;
-  const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+  const current =
+    root.getAttribute("data-theme") ||
+    (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  const next = current === "dark" ? "light" : "dark";
   root.setAttribute("data-theme", next);
+  try {
+    localStorage.setItem("animus-theme", next);
+  } catch {
+    // Ignore storage quota / private mode restrictions
+  }
 });
 
 $("demo-toggle-btn").addEventListener("click", () => enableDemoMode(!state.demoMode));
