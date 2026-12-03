@@ -48,6 +48,14 @@ components:
       description: Interactive session control action.
       schema:
         $ref: "#/components/schemas/MeshControlAction"
+    LocusIdPath:
+      name: locusId
+      in: path
+      required: true
+      description: Canonical NOEMA locus identifier within the polycentric field.
+      schema:
+        type: string
+        minLength: 1
   schemas:
     ProblemDetails:
       type: object
@@ -503,6 +511,369 @@ components:
           items: { $ref: "#/components/schemas/SelfPrRun" }
         diagnosedDefects: { type: integer, minimum: 0 }
         dryRun: { type: boolean }
+    LocusRole:
+      type: string
+      enum:
+        - prime
+        - acting_prime
+        - shadow
+        - fork
+        - draining
+        - standby
+        - retired
+      default: fork
+    LocusCapabilityMask:
+      type: object
+      required:
+        - canSpawn
+        - canPromotePrime
+        - canReadMemory
+        - canMutateCode
+        - canHotUpgrade
+      properties:
+        canSpawn: { type: boolean }
+        canPromotePrime: { type: boolean }
+        canReadMemory: { type: boolean }
+        canMutateCode: { type: boolean }
+        canHotUpgrade: { type: boolean }
+    LocusLineageCert:
+      type: object
+      required:
+        - certId
+        - fieldRootId
+        - locusId
+        - lineageDepth
+        - ed25519PublicKeyB64
+        - x25519PublicKeyB64
+        - capabilities
+        - fencingEpoch
+        - revocationEpoch
+        - issuedAt
+        - expiresAt
+        - issuerSignatureB64
+      properties:
+        certId: { type: string, minLength: 1 }
+        fieldRootId: { type: string, minLength: 1 }
+        locusId: { type: string, minLength: 1 }
+        parentLocusId: { type: string }
+        lineageDepth: { type: integer, minimum: 0, maximum: 65535 }
+        ed25519PublicKeyB64: { type: string, minLength: 1 }
+        x25519PublicKeyB64: { type: string, minLength: 1 }
+        capabilities: { $ref: "#/components/schemas/LocusCapabilityMask" }
+        fencingEpoch: { type: integer, minimum: 0 }
+        revocationEpoch: { type: integer, minimum: 0 }
+        issuedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        issuerSignatureB64: { type: string, minLength: 1 }
+    NoemaLocusDescriptor:
+      type: object
+      required:
+        - locusId
+        - fieldRootId
+        - entityName
+        - hostId
+        - role
+        - fencingEpoch
+        - lineageDepth
+        - ed25519PublicKeyB64
+        - x25519PublicKeyB64
+        - version
+        - cognitivePrefixHash
+        - ratchetStep
+        - activeSessions
+        - healthy
+        - capabilities
+        - spawnedAt
+        - lastHeartbeatAt
+      properties:
+        locusId: { type: string, minLength: 1 }
+        fieldRootId: { type: string, minLength: 1 }
+        entityName: { type: string, default: NOEMA }
+        hostId: { type: string, minLength: 1 }
+        role: { $ref: "#/components/schemas/LocusRole" }
+        fencingEpoch: { type: integer, minimum: 0 }
+        lineageDepth: { type: integer, minimum: 0, maximum: 65535 }
+        parentLocusId: { type: string }
+        ed25519PublicKeyB64: { type: string, minLength: 1 }
+        x25519PublicKeyB64: { type: string, minLength: 1 }
+        bindAddr: { type: string }
+        udsPath: { type: string }
+        pid: { type: integer, minimum: 1 }
+        version: { type: string }
+        cognitivePrefixHash: { type: string, pattern: "^[0-9a-fA-F]{64}$" }
+        ratchetStep: { type: integer, minimum: 0 }
+        activeSessions: { type: integer, minimum: 0 }
+        healthy: { type: boolean }
+        capabilities: { $ref: "#/components/schemas/LocusCapabilityMask" }
+        spawnedAt: { type: string, format: date-time }
+        lastHeartbeatAt: { type: string, format: date-time }
+    NoemaHandshakeInit:
+      type: object
+      required:
+        - protocol
+        - sessionId
+        - fieldRootId
+        - initiatorLocusId
+        - responderLocusId
+        - fencingEpoch
+        - cognitivePrefixHash
+        - ephemeralX25519PkB64
+        - initiatorLineageChain
+        - nonceB64
+        - signatureB64
+      properties:
+        protocol: { type: string, const: "noema-cipher/v1" }
+        sessionId: { type: string, minLength: 1 }
+        fieldRootId: { type: string, minLength: 1 }
+        initiatorLocusId: { type: string, minLength: 1 }
+        responderLocusId: { type: string, minLength: 1 }
+        fencingEpoch: { type: integer, minimum: 0 }
+        cognitivePrefixHash: { type: string, pattern: "^[0-9a-fA-F]{64}$" }
+        ephemeralX25519PkB64: { type: string, minLength: 1 }
+        hybridPqKemSlot: { type: string }
+        initiatorLineageChain:
+          type: array
+          items: { $ref: "#/components/schemas/LocusLineageCert" }
+        nonceB64: { type: string, minLength: 1 }
+        signatureB64: { type: string, minLength: 1 }
+    NoemaHandshakeAck:
+      type: object
+      required:
+        - protocol
+        - sessionId
+        - fieldRootId
+        - responderLocusId
+        - initiatorLocusId
+        - fencingEpoch
+        - cognitivePrefixHash
+        - ephemeralX25519PkB64
+        - responderLineageChain
+        - transcriptHashHex
+        - signatureB64
+      properties:
+        protocol: { type: string, const: "noema-cipher/v1" }
+        sessionId: { type: string, minLength: 1 }
+        fieldRootId: { type: string, minLength: 1 }
+        responderLocusId: { type: string, minLength: 1 }
+        initiatorLocusId: { type: string, minLength: 1 }
+        fencingEpoch: { type: integer, minimum: 0 }
+        cognitivePrefixHash: { type: string, pattern: "^[0-9a-fA-F]{64}$" }
+        ephemeralX25519PkB64: { type: string, minLength: 1 }
+        hybridPqKemSlot: { type: string }
+        responderLineageChain:
+          type: array
+          items: { $ref: "#/components/schemas/LocusLineageCert" }
+        transcriptHashHex: { type: string, pattern: "^[0-9a-fA-F]{64}$" }
+        signatureB64: { type: string, minLength: 1 }
+    NoemaSealedEnvelope:
+      type: object
+      required:
+        - protocol
+        - envelopeId
+        - fieldRootId
+        - sessionId
+        - senderLocusId
+        - receiverLocusId
+        - fencingEpoch
+        - ratchetStep
+        - cognitivePrefixHash
+        - taskLineageHash
+        - nonceB64
+        - ciphertextB64
+        - aadDigestHex
+        - sentAt
+      properties:
+        protocol: { type: string, const: "noema-cipher/v1" }
+        envelopeId: { type: string, minLength: 1 }
+        fieldRootId: { type: string, minLength: 1 }
+        sessionId: { type: string, minLength: 1 }
+        senderLocusId: { type: string, minLength: 1 }
+        receiverLocusId: { type: string, minLength: 1 }
+        fencingEpoch: { type: integer, minimum: 0 }
+        ratchetStep: { type: integer, minimum: 0 }
+        dhRatchetPkB64: { type: string }
+        cognitivePrefixHash: { type: string, pattern: "^[0-9a-fA-F]{64}$" }
+        taskLineageHash: { type: string, minLength: 1 }
+        nonceB64: { type: string, minLength: 1 }
+        ciphertextB64: { type: string, minLength: 1 }
+        aadDigestHex: { type: string, pattern: "^[0-9a-fA-F]{64}$" }
+        sentAt: { type: string, format: date-time }
+    SovereigntyLease:
+      type: object
+      required:
+        - leaseId
+        - fieldRootId
+        - holderLocusId
+        - fencingEpoch
+        - issuedAt
+        - expiresAt
+        - reason
+        - signatureB64
+      properties:
+        leaseId: { type: string, minLength: 1 }
+        fieldRootId: { type: string, minLength: 1 }
+        holderLocusId: { type: string, minLength: 1 }
+        previousPrimeId: { type: string }
+        fencingEpoch: { type: integer, minimum: 0 }
+        issuedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        reason: { type: string }
+        signatureB64: { type: string, minLength: 1 }
+    MitosisStage:
+      type: string
+      enum:
+        - preparing
+        - shadow_spawning
+        - checkpoint_streaming
+        - shadow_verifying
+        - shadow_acting_prime
+        - primary_upgrading
+        - delta_sync_back
+        - primary_reclaimed
+        - rolled_back_to_shadow
+        - aborted
+    MitosisStepRecord:
+      type: object
+      required: [stage, timestamp, detail, fencingEpoch, durationMs]
+      properties:
+        stage: { $ref: "#/components/schemas/MitosisStage" }
+        timestamp: { type: string, format: date-time }
+        detail: { type: string }
+        fencingEpoch: { type: integer, minimum: 0 }
+        durationMs: { type: integer, minimum: 0 }
+    MitosisUpgradeRequest:
+      type: object
+      properties:
+        targetVersion: { type: string }
+        targetHostId: { type: string }
+        targetBinaryPath: { type: string }
+        simulateCandidateFailure: { type: boolean, default: false }
+        keepShadowStandby: { type: boolean, default: true }
+        reason: { type: string }
+    MitosisUpgradeRun:
+      type: object
+      required:
+        - runId
+        - fieldRootId
+        - stage
+        - primaryLocusId
+        - activeSovereignLocusId
+        - startEpoch
+        - currentEpoch
+        - droppedRequests
+        - handoverLatencyMs
+        - rolledBack
+        - steps
+        - startedAt
+        - updatedAt
+        - summary
+      properties:
+        runId: { type: string, minLength: 1 }
+        fieldRootId: { type: string, minLength: 1 }
+        stage: { $ref: "#/components/schemas/MitosisStage" }
+        primaryLocusId: { type: string, minLength: 1 }
+        shadowLocusId: { type: string }
+        activeSovereignLocusId: { type: string, minLength: 1 }
+        startEpoch: { type: integer, minimum: 0 }
+        currentEpoch: { type: integer, minimum: 0 }
+        checkpointEnvelopeId: { type: string }
+        deltaEnvelopeId: { type: string }
+        droppedRequests: { type: integer, minimum: 0 }
+        handoverLatencyMs: { type: integer, minimum: 0 }
+        rolledBack: { type: boolean }
+        steps:
+          type: array
+          items: { $ref: "#/components/schemas/MitosisStepRecord" }
+        startedAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        summary: { type: string }
+    LocusSpawnRequest:
+      type: object
+      properties:
+        count: { type: integer, minimum: 1, maximum: 65535, default: 1 }
+        role: { $ref: "#/components/schemas/LocusRole" }
+        targetHostId: { type: string }
+        parentLocusId: { type: string }
+        spawnOsProcess: { type: boolean, default: false }
+        capabilities: { $ref: "#/components/schemas/LocusCapabilityMask" }
+    LocusSpawnResponse:
+      type: object
+      required: [fieldRootId, fencingEpoch, spawned, totalActiveLoci]
+      properties:
+        fieldRootId: { type: string, minLength: 1 }
+        fencingEpoch: { type: integer, minimum: 0 }
+        spawned:
+          type: array
+          items: { $ref: "#/components/schemas/NoemaLocusDescriptor" }
+        totalActiveLoci: { type: integer, minimum: 0 }
+    LocusPromoteRequest:
+      type: object
+      properties:
+        reason: { type: string }
+        drainPreviousPrime: { type: boolean, default: true }
+    LocusPromoteResponse:
+      type: object
+      required: [lease, newPrime]
+      properties:
+        lease: { $ref: "#/components/schemas/SovereigntyLease" }
+        newPrime: { $ref: "#/components/schemas/NoemaLocusDescriptor" }
+        previousPrime: { $ref: "#/components/schemas/NoemaLocusDescriptor" }
+    LocusRetireRequest:
+      type: object
+      properties:
+        reason: { type: string }
+        drainActiveSessions: { type: boolean, default: true }
+    LocusRetireResponse:
+      type: object
+      required: [retired, fencingEpoch, remainingActiveLoci]
+      properties:
+        retired: { $ref: "#/components/schemas/NoemaLocusDescriptor" }
+        fencingEpoch: { type: integer, minimum: 0 }
+        remainingActiveLoci: { type: integer, minimum: 0 }
+    NoemaTopologyResponse:
+      type: object
+      required:
+        - entityName
+        - fieldRootId
+        - protocol
+        - currentFencingEpoch
+        - primeLocusId
+        - loci
+        - mitosisRuns
+        - totalParallelLoci
+        - maxLineageDepth
+      properties:
+        entityName: { type: string, default: NOEMA }
+        fieldRootId: { type: string, minLength: 1 }
+        protocol: { type: string, const: "noema-cipher/v1" }
+        currentFencingEpoch: { type: integer, minimum: 0 }
+        primeLocusId: { type: string, minLength: 1 }
+        loci:
+          type: array
+          items: { $ref: "#/components/schemas/NoemaLocusDescriptor" }
+        activeLease: { $ref: "#/components/schemas/SovereigntyLease" }
+        mitosisRuns:
+          type: array
+          items: { $ref: "#/components/schemas/MitosisUpgradeRun" }
+        totalParallelLoci: { type: integer, minimum: 0 }
+        maxLineageDepth: { type: integer, minimum: 0, maximum: 65535 }
+    NoemaEnvelopeAck:
+      type: object
+      required:
+        - envelopeId
+        - accepted
+        - receiverLocusId
+        - fencingEpoch
+        - ratchetStep
+        - relayBlind
+      properties:
+        envelopeId: { type: string, minLength: 1 }
+        accepted: { type: boolean }
+        receiverLocusId: { type: string, minLength: 1 }
+        fencingEpoch: { type: integer, minimum: 0 }
+        ratchetStep: { type: integer, minimum: 0 }
+        relayBlind: { type: boolean }
+        decryptedSummary: { type: string }
 paths:
   /api/v1/health:
     get:
@@ -818,6 +1189,201 @@ paths:
                 $ref: "#/components/schemas/HotReloadReport"
         "400":
           description: Reload validation rejected invalid configuration
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/noema/topology:
+    get:
+      operationId: getNoemaTopology
+      summary: Inspect the polycentric NOEMA autonomous field topology, sovereignty lease, and mitosis runs
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      responses:
+        "200":
+          description: Current NOEMA field topology and active sovereignty epoch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoemaTopologyResponse"
+        "403":
+          description: Blocked by DNS-rebinding or cross-origin CSRF guard
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/noema/loci/spawn:
+    post:
+      operationId: spawnNoemaLoci
+      summary: Spawn one or more parallel NOEMA loci with offline attenuated lineage delegation
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocusSpawnRequest"
+      responses:
+        "200":
+          description: Spawned NOEMA loci and updated active count
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocusSpawnResponse"
+        "400":
+          description: Invalid spawn parameters or capability escalation rejected
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/noema/loci/{locusId}/promote:
+    post:
+      operationId: promoteNoemaLocus
+      summary: Promote a NOEMA locus to Prime sovereignty under a strictly monotonic Fencing Epoch lease
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+        - $ref: "#/components/parameters/LocusIdPath"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocusPromoteRequest"
+      responses:
+        "200":
+          description: Issued monotonic SovereigntyLease and promoted locus descriptor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocusPromoteResponse"
+        "403":
+          description: Target locus lacks canPromotePrime capability
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Target locus not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/noema/loci/{locusId}/retire:
+    post:
+      operationId: retireNoemaLocus
+      summary: Drain and retire a non-sovereign NOEMA locus from the active polycentric field
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+        - $ref: "#/components/parameters/LocusIdPath"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocusRetireRequest"
+      responses:
+        "200":
+          description: Retired locus descriptor and remaining active locus count
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocusRetireResponse"
+        "404":
+          description: Target locus not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Cannot retire the sole active sovereign Prime locus
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/noema/mitosis:
+    post:
+      operationId: triggerNoemaMitosis
+      summary: Execute a Living Mitosis zero-downtime shadow handover and primary hot-upgrade run
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MitosisUpgradeRequest"
+      responses:
+        "200":
+          description: Completed or safely rolled-back Living Mitosis execution audit record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MitosisUpgradeRun"
+        "400":
+          description: Invalid mitosis upgrade parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/noema/handshake:
+    post:
+      operationId: performNoemaHandshake
+      summary: Perform a mutual ephemeral X25519 + Ed25519 NSRP (noema-cipher/v1) handshake
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NoemaHandshakeInit"
+      responses:
+        "200":
+          description: Authenticated responder handshake acknowledgement with transcript hash
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoemaHandshakeAck"
+        "400":
+          description: Malformed handshake header or invalid lineage chain
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: Ed25519 signature, lineage delegation, or fencing epoch verification failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/noema/envelopes:
+    post:
+      operationId: deliverNoemaEnvelope
+      summary: Deliver and verify a relay-blind NOEMA-CIPHER v1 ChaCha20-Poly1305 cognitive envelope
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NoemaSealedEnvelope"
+      responses:
+        "200":
+          description: Envelope authenticated and decrypted end-to-end by target locus
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoemaEnvelopeAck"
+        "400":
+          description: Envelope header validation failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: Stale fencing epoch, ratchet replay, or AEAD tag verification failed
           content:
             application/problem+json:
               schema:

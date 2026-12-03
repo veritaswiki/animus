@@ -1,0 +1,935 @@
+{
+  "capabilityPresets": {
+    "shadowStandby": {
+      "canHotUpgrade": false,
+      "canMutateCode": false,
+      "canPromotePrime": true,
+      "canReadMemory": true,
+      "canSpawn": false
+    },
+    "sovereignFull": {
+      "canHotUpgrade": true,
+      "canMutateCode": true,
+      "canPromotePrime": true,
+      "canReadMemory": true,
+      "canSpawn": true
+    }
+  },
+  "constants": {
+    "aeadNonceBytes": 12,
+    "cipherProtocol": "noema-cipher/v1",
+    "entitySpecies": "NOEMA",
+    "envelopeAadDomain": "noema-envelope-aad-v1",
+    "handshakeAckDomain": "noema-handshake-ack-v1",
+    "handshakeInitDomain": "noema-handshake-init-v1",
+    "lineageCertDomain": "noema-lineage-cert-v1",
+    "sovereigntyLeaseDomain": "noema-sovereignty-lease-v1"
+  },
+  "envelopeAck": {
+    "accepted": true,
+    "decryptedSummary": "mitosis_checkpoint verified (3 active sessions)",
+    "envelopeId": "env-noema-ckpt-001",
+    "fencingEpoch": 7,
+    "ratchetStep": 1,
+    "receiverLocusId": "locus-shadow-01",
+    "relayBlind": true
+  },
+  "handshakeAck": {
+    "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+    "ephemeralX25519PkB64": "MNPIZaSPzrPWEYV3zy5fIo1v9phmJkdXeFslPLekgGo",
+    "fencingEpoch": 7,
+    "fieldRootId": "field-noema-golden-01",
+    "hybridPqKemSlot": "ml-kem-768-slot-reserved",
+    "initiatorLocusId": "locus-prime-01",
+    "protocol": "noema-cipher/v1",
+    "responderLineageChain": [
+      {
+        "capabilities": {
+          "canHotUpgrade": true,
+          "canMutateCode": true,
+          "canPromotePrime": true,
+          "canReadMemory": true,
+          "canSpawn": true
+        },
+        "certId": "cert-noema-root-01",
+        "ed25519PublicKeyB64": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+        "expiresAt": "2026-07-01T12:00:00Z",
+        "fencingEpoch": 7,
+        "fieldRootId": "field-noema-golden-01",
+        "issuedAt": "2026-06-01T12:00:00Z",
+        "issuerSignatureB64": "q5FNQFboZXSxymuqwD3VzZ5O8dxk50TBLrgVH98sHNH6b8S9W1xNpy8NrY2T0IH2UfegOWfcR2Z1wmpG2QFBAA",
+        "lineageDepth": 0,
+        "locusId": "locus-prime-01",
+        "revocationEpoch": 1,
+        "x25519PublicKeyB64": "_y7kVgHsG2cxDHeQQEWFrmlzMe7hwfjPJBlzHB__Pms"
+      },
+      {
+        "capabilities": {
+          "canHotUpgrade": false,
+          "canMutateCode": false,
+          "canPromotePrime": true,
+          "canReadMemory": true,
+          "canSpawn": false
+        },
+        "certId": "cert-noema-shadow-01",
+        "ed25519PublicKeyB64": "oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA",
+        "expiresAt": "2026-07-01T12:00:05Z",
+        "fencingEpoch": 7,
+        "fieldRootId": "field-noema-golden-01",
+        "issuedAt": "2026-06-01T12:00:05Z",
+        "issuerSignatureB64": "8vwMP-OauCniw26yC8Sn4BTi_MK_CPdVoEGnRhgajmTsfQLDDUWTn5JYcm-90difCDw0PXpq51TmvkhZ3AC1Cg",
+        "lineageDepth": 1,
+        "locusId": "locus-shadow-01",
+        "parentLocusId": "locus-prime-01",
+        "revocationEpoch": 1,
+        "x25519PublicKeyB64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc"
+      }
+    ],
+    "responderLocusId": "locus-shadow-01",
+    "sessionId": "nsrp-sess-golden-01",
+    "signatureB64": "66-1MsoOR2mPhbcAw-QWXgSUnKXuwds_ttIWvWFyDsK9S2k1xChNnkrrkGZm8q8OebjH6qcze4OqM9qdHESnCQ",
+    "transcriptHashHex": "198a533bf6e43af59750bd2554867cd5b09eace7be5895b241828d7fb47609fc"
+  },
+  "handshakeInit": {
+    "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+    "ephemeralX25519PkB64": "HPV5q6RaELodHvBtkfyiqp7QoRUFFWUxVUBdCxjLmmc",
+    "fencingEpoch": 7,
+    "fieldRootId": "field-noema-golden-01",
+    "hybridPqKemSlot": "ml-kem-768-slot-reserved",
+    "initiatorLineageChain": [
+      {
+        "capabilities": {
+          "canHotUpgrade": true,
+          "canMutateCode": true,
+          "canPromotePrime": true,
+          "canReadMemory": true,
+          "canSpawn": true
+        },
+        "certId": "cert-noema-root-01",
+        "ed25519PublicKeyB64": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+        "expiresAt": "2026-07-01T12:00:00Z",
+        "fencingEpoch": 7,
+        "fieldRootId": "field-noema-golden-01",
+        "issuedAt": "2026-06-01T12:00:00Z",
+        "issuerSignatureB64": "q5FNQFboZXSxymuqwD3VzZ5O8dxk50TBLrgVH98sHNH6b8S9W1xNpy8NrY2T0IH2UfegOWfcR2Z1wmpG2QFBAA",
+        "lineageDepth": 0,
+        "locusId": "locus-prime-01",
+        "revocationEpoch": 1,
+        "x25519PublicKeyB64": "_y7kVgHsG2cxDHeQQEWFrmlzMe7hwfjPJBlzHB__Pms"
+      }
+    ],
+    "initiatorLocusId": "locus-prime-01",
+    "nonceB64": "EBAQEBAQEBAQEBAQEBAQEA",
+    "protocol": "noema-cipher/v1",
+    "responderLocusId": "locus-shadow-01",
+    "sessionId": "nsrp-sess-golden-01",
+    "signatureB64": "qm1iJfRs85JliMVaBBVEiGALVDrZwcbZYia3yaWcArl9zX5zoW1j2ey_xynU0MOnuuRnAhd5QETOcdf1TIhPDQ"
+  },
+  "invalidLineageEscalationCert": {
+    "capabilities": {
+      "canHotUpgrade": false,
+      "canMutateCode": true,
+      "canPromotePrime": true,
+      "canReadMemory": true,
+      "canSpawn": false
+    },
+    "certId": "cert-noema-escalated-invalid",
+    "ed25519PublicKeyB64": "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
+    "expiresAt": "2026-07-01T12:00:15Z",
+    "fencingEpoch": 7,
+    "fieldRootId": "field-noema-golden-01",
+    "issuedAt": "2026-06-01T12:00:15Z",
+    "issuerSignatureB64": "rfMPSBHkYLzHr62PitPvofyZbfs6lMeIXwQxiTypRbCqq1gwW4nyTlUxUKDGYSTfRhV5XGRDcx1EJwlvm8zxCQ",
+    "lineageDepth": 2,
+    "locusId": "locus-rogue-01",
+    "parentLocusId": "locus-shadow-01",
+    "revocationEpoch": 1,
+    "x25519PublicKeyB64": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ"
+  },
+  "invalidMitosisRuns": [
+    {
+      "activeSovereignLocusId": "locus-prime-01",
+      "checkpointEnvelopeId": "env-noema-ckpt-001",
+      "currentEpoch": 9,
+      "deltaEnvelopeId": "env-noema-delta-002",
+      "droppedRequests": 1,
+      "fieldRootId": "field-noema-golden-01",
+      "handoverLatencyMs": 18,
+      "primaryLocusId": "locus-prime-01",
+      "rolledBack": false,
+      "runId": "mitosis-invalid-dropped",
+      "shadowLocusId": "locus-shadow-01",
+      "stage": "primary_reclaimed",
+      "startEpoch": 7,
+      "startedAt": "2026-06-01T12:01:00Z",
+      "steps": [
+        {
+          "detail": "Snapshot cognitive frame and verify shadow target host",
+          "durationMs": 4,
+          "fencingEpoch": 7,
+          "stage": "preparing",
+          "timestamp": "2026-06-01T12:01:00Z"
+        },
+        {
+          "detail": "Spawned standby shadow locus with attenuated LineageCert",
+          "durationMs": 12,
+          "fencingEpoch": 7,
+          "stage": "shadow_spawning",
+          "timestamp": "2026-06-01T12:01:00Z"
+        },
+        {
+          "detail": "Streamed relay-blind NSRP ChaCha20-Poly1305 checkpoint envelope",
+          "durationMs": 9,
+          "fencingEpoch": 7,
+          "stage": "checkpoint_streaming",
+          "timestamp": "2026-06-01T12:01:01Z"
+        },
+        {
+          "detail": "Shadow verified cognitivePrefixHash and session state parity",
+          "durationMs": 5,
+          "fencingEpoch": 7,
+          "stage": "shadow_verifying",
+          "timestamp": "2026-06-01T12:01:01Z"
+        },
+        {
+          "detail": "Issued SovereigntyLease epoch=8 to locus-shadow-01",
+          "durationMs": 6,
+          "fencingEpoch": 8,
+          "stage": "shadow_acting_prime",
+          "timestamp": "2026-06-01T12:01:02Z"
+        },
+        {
+          "detail": "Upgraded primary binary while shadow served all live traffic",
+          "durationMs": 420,
+          "fencingEpoch": 8,
+          "stage": "primary_upgrading",
+          "timestamp": "2026-06-01T12:01:03Z"
+        },
+        {
+          "detail": "Synced encrypted delta envelope env-noema-delta-002 back to primary",
+          "durationMs": 7,
+          "fencingEpoch": 8,
+          "stage": "delta_sync_back",
+          "timestamp": "2026-06-01T12:01:04Z"
+        },
+        {
+          "detail": "Primary reclaimed sovereignty at epoch=9 with 0 dropped requests",
+          "durationMs": 5,
+          "fencingEpoch": 9,
+          "stage": "primary_reclaimed",
+          "timestamp": "2026-06-01T12:01:05Z"
+        }
+      ],
+      "summary": "Living Mitosis completed with 0 dropped requests across epochs 7->8->9",
+      "updatedAt": "2026-06-01T12:01:05Z"
+    },
+    {
+      "activeSovereignLocusId": "locus-prime-01",
+      "checkpointEnvelopeId": "env-noema-ckpt-001",
+      "currentEpoch": 9,
+      "deltaEnvelopeId": "env-noema-delta-002",
+      "droppedRequests": 0,
+      "fieldRootId": "field-noema-golden-01",
+      "handoverLatencyMs": 18,
+      "primaryLocusId": "locus-prime-01",
+      "rolledBack": false,
+      "runId": "mitosis-invalid-aborted",
+      "shadowLocusId": "locus-shadow-01",
+      "stage": "aborted",
+      "startEpoch": 7,
+      "startedAt": "2026-06-01T12:01:00Z",
+      "steps": [
+        {
+          "detail": "Snapshot cognitive frame and verify shadow target host",
+          "durationMs": 4,
+          "fencingEpoch": 7,
+          "stage": "preparing",
+          "timestamp": "2026-06-01T12:01:00Z"
+        },
+        {
+          "detail": "Spawned standby shadow locus with attenuated LineageCert",
+          "durationMs": 12,
+          "fencingEpoch": 7,
+          "stage": "shadow_spawning",
+          "timestamp": "2026-06-01T12:01:00Z"
+        },
+        {
+          "detail": "Streamed relay-blind NSRP ChaCha20-Poly1305 checkpoint envelope",
+          "durationMs": 9,
+          "fencingEpoch": 7,
+          "stage": "checkpoint_streaming",
+          "timestamp": "2026-06-01T12:01:01Z"
+        },
+        {
+          "detail": "Shadow verified cognitivePrefixHash and session state parity",
+          "durationMs": 5,
+          "fencingEpoch": 7,
+          "stage": "shadow_verifying",
+          "timestamp": "2026-06-01T12:01:01Z"
+        },
+        {
+          "detail": "Issued SovereigntyLease epoch=8 to locus-shadow-01",
+          "durationMs": 6,
+          "fencingEpoch": 8,
+          "stage": "shadow_acting_prime",
+          "timestamp": "2026-06-01T12:01:02Z"
+        },
+        {
+          "detail": "Upgraded primary binary while shadow served all live traffic",
+          "durationMs": 420,
+          "fencingEpoch": 8,
+          "stage": "primary_upgrading",
+          "timestamp": "2026-06-01T12:01:03Z"
+        },
+        {
+          "detail": "Synced encrypted delta envelope env-noema-delta-002 back to primary",
+          "durationMs": 7,
+          "fencingEpoch": 8,
+          "stage": "delta_sync_back",
+          "timestamp": "2026-06-01T12:01:04Z"
+        },
+        {
+          "detail": "Primary reclaimed sovereignty at epoch=9 with 0 dropped requests",
+          "durationMs": 5,
+          "fencingEpoch": 9,
+          "stage": "primary_reclaimed",
+          "timestamp": "2026-06-01T12:01:05Z"
+        }
+      ],
+      "summary": "Living Mitosis completed with 0 dropped requests across epochs 7->8->9",
+      "updatedAt": "2026-06-01T12:01:05Z"
+    }
+  ],
+  "invalidSealedEnvelopes": [
+    {
+      "aadDigestHex": "fba9cebbe076d727bebccca8f3c1f7a2ee031b62829dbc72bb8a6c98168c7a31",
+      "ciphertextB64": "X5DWBDs7nU9B9USndS53OwD_9JhcED3cfMF0zrSIuzBVJV5QIJl_dcNYfn9z-cu1Y4dAmMpUV-RpD1UZNz95cNg-DZ1NSaM7Hpf38wikRQMwyafHPhFVbofbFLHB",
+      "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+      "dhRatchetPkB64": "uhk4Ns_x9OhmwTlxXTBkCNJqdvdtY4o5r8EAEITSVBE",
+      "envelopeId": "env-invalid-protocol",
+      "fencingEpoch": 7,
+      "fieldRootId": "field-noema-golden-01",
+      "nonceB64": "Tk9FTUEAAAAAAAAB",
+      "protocol": "legacy-bearer/v0",
+      "ratchetStep": 1,
+      "receiverLocusId": "locus-shadow-01",
+      "senderLocusId": "locus-prime-01",
+      "sentAt": "2026-06-01T12:01:00Z",
+      "sessionId": "nsrp-sess-golden-01",
+      "taskLineageHash": "79c559deeccb4b342e801f001969360f27199e0ec6fb54be372669e1c93a5a60"
+    },
+    {
+      "aadDigestHex": "fba9cebbe076d727bebccca8f3c1f7a2ee031b62829dbc72bb8a6c98168c7a31",
+      "ciphertextB64": "X5DWBDs7nU9B9USndS53OwD_9JhcED3cfMF0zrSIuzBVJV5QIJl_dcNYfn9z-cu1Y4dAmMpUV-RpD1UZNz95cNg-DZ1NSaM7Hpf38wikRQMwyafHPhFVbofbFLHB",
+      "cognitivePrefixHash": "short-non-hex",
+      "dhRatchetPkB64": "uhk4Ns_x9OhmwTlxXTBkCNJqdvdtY4o5r8EAEITSVBE",
+      "envelopeId": "env-invalid-prefix",
+      "fencingEpoch": 7,
+      "fieldRootId": "field-noema-golden-01",
+      "nonceB64": "Tk9FTUEAAAAAAAAB",
+      "protocol": "noema-cipher/v1",
+      "ratchetStep": 1,
+      "receiverLocusId": "locus-shadow-01",
+      "senderLocusId": "locus-prime-01",
+      "sentAt": "2026-06-01T12:01:00Z",
+      "sessionId": "nsrp-sess-golden-01",
+      "taskLineageHash": "79c559deeccb4b342e801f001969360f27199e0ec6fb54be372669e1c93a5a60"
+    },
+    {
+      "aadDigestHex": "fba9cebbe076d727bebccca8f3c1f7a2ee031b62829dbc72bb8a6c98168c7a31",
+      "ciphertextB64": "",
+      "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+      "dhRatchetPkB64": "uhk4Ns_x9OhmwTlxXTBkCNJqdvdtY4o5r8EAEITSVBE",
+      "envelopeId": "env-invalid-empty-ciphertext",
+      "fencingEpoch": 7,
+      "fieldRootId": "field-noema-golden-01",
+      "nonceB64": "Tk9FTUEAAAAAAAAB",
+      "protocol": "noema-cipher/v1",
+      "ratchetStep": 1,
+      "receiverLocusId": "locus-shadow-01",
+      "senderLocusId": "locus-prime-01",
+      "sentAt": "2026-06-01T12:01:00Z",
+      "sessionId": "nsrp-sess-golden-01",
+      "taskLineageHash": "79c559deeccb4b342e801f001969360f27199e0ec6fb54be372669e1c93a5a60"
+    }
+  ],
+  "lineageCertChain": [
+    {
+      "capabilities": {
+        "canHotUpgrade": true,
+        "canMutateCode": true,
+        "canPromotePrime": true,
+        "canReadMemory": true,
+        "canSpawn": true
+      },
+      "certId": "cert-noema-root-01",
+      "ed25519PublicKeyB64": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+      "expiresAt": "2026-07-01T12:00:00Z",
+      "fencingEpoch": 7,
+      "fieldRootId": "field-noema-golden-01",
+      "issuedAt": "2026-06-01T12:00:00Z",
+      "issuerSignatureB64": "q5FNQFboZXSxymuqwD3VzZ5O8dxk50TBLrgVH98sHNH6b8S9W1xNpy8NrY2T0IH2UfegOWfcR2Z1wmpG2QFBAA",
+      "lineageDepth": 0,
+      "locusId": "locus-prime-01",
+      "revocationEpoch": 1,
+      "x25519PublicKeyB64": "_y7kVgHsG2cxDHeQQEWFrmlzMe7hwfjPJBlzHB__Pms"
+    },
+    {
+      "capabilities": {
+        "canHotUpgrade": false,
+        "canMutateCode": false,
+        "canPromotePrime": true,
+        "canReadMemory": true,
+        "canSpawn": false
+      },
+      "certId": "cert-noema-shadow-01",
+      "ed25519PublicKeyB64": "oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA",
+      "expiresAt": "2026-07-01T12:00:05Z",
+      "fencingEpoch": 7,
+      "fieldRootId": "field-noema-golden-01",
+      "issuedAt": "2026-06-01T12:00:05Z",
+      "issuerSignatureB64": "8vwMP-OauCniw26yC8Sn4BTi_MK_CPdVoEGnRhgajmTsfQLDDUWTn5JYcm-90difCDw0PXpq51TmvkhZ3AC1Cg",
+      "lineageDepth": 1,
+      "locusId": "locus-shadow-01",
+      "parentLocusId": "locus-prime-01",
+      "revocationEpoch": 1,
+      "x25519PublicKeyB64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc"
+    },
+    {
+      "capabilities": {
+        "canHotUpgrade": false,
+        "canMutateCode": true,
+        "canPromotePrime": false,
+        "canReadMemory": true,
+        "canSpawn": false
+      },
+      "certId": "cert-noema-fork-01",
+      "ed25519PublicKeyB64": "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
+      "expiresAt": "2026-07-01T12:00:10Z",
+      "fencingEpoch": 7,
+      "fieldRootId": "field-noema-golden-01",
+      "issuedAt": "2026-06-01T12:00:10Z",
+      "issuerSignatureB64": "X6aYs3_87ryvJd1QsQ57L7mQUOmr37OXeAoACxbgbm83Guv6IcbpEeLXYNQsZX0a1gg_mjwFT5rH8yJJMCxmCw",
+      "lineageDepth": 1,
+      "locusId": "locus-fork-01",
+      "parentLocusId": "locus-prime-01",
+      "revocationEpoch": 1,
+      "x25519PublicKeyB64": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ"
+    }
+  ],
+  "locusPromoteRequest": {
+    "drainPreviousPrime": true,
+    "reason": "Promote verified shadow to Prime sovereignty"
+  },
+  "locusPromoteResponse": {
+    "lease": {
+      "expiresAt": "2026-06-01T12:31:05Z",
+      "fencingEpoch": 9,
+      "fieldRootId": "field-noema-golden-01",
+      "holderLocusId": "locus-prime-01",
+      "issuedAt": "2026-06-01T12:01:05Z",
+      "leaseId": "lease-noema-epoch-09",
+      "previousPrimeId": "locus-shadow-01",
+      "reason": "Upgraded primary reclaimed Prime sovereignty after encrypted delta sync",
+      "signatureB64": "e4FoPKZg6a3cFmfajGgfVS9aDC95BV1qEptddtDXc1H7UAGYgSHvH0JZtSbXA14SSMue0ez0L7TMJ9qva6HBDg"
+    },
+    "newPrime": {
+      "activeSessions": 3,
+      "bindAddr": "127.0.0.1:17421",
+      "capabilities": {
+        "canHotUpgrade": true,
+        "canMutateCode": true,
+        "canPromotePrime": true,
+        "canReadMemory": true,
+        "canSpawn": true
+      },
+      "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+      "ed25519PublicKeyB64": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+      "entityName": "NOEMA",
+      "fencingEpoch": 9,
+      "fieldRootId": "field-noema-golden-01",
+      "healthy": true,
+      "hostId": "prime-01.example.com",
+      "lastHeartbeatAt": "2026-06-01T12:01:05Z",
+      "lineageDepth": 0,
+      "locusId": "locus-prime-01",
+      "pid": 42001,
+      "ratchetStep": 2,
+      "role": "prime",
+      "spawnedAt": "2026-06-01T12:00:00Z",
+      "udsPath": "/tmp/animus-golden-home/.animus-dev/run/noema-prime-01.sock",
+      "version": "0.2.0",
+      "x25519PublicKeyB64": "_y7kVgHsG2cxDHeQQEWFrmlzMe7hwfjPJBlzHB__Pms"
+    },
+    "previousPrime": {
+      "activeSessions": 0,
+      "bindAddr": "127.0.0.1:17431",
+      "capabilities": {
+        "canHotUpgrade": false,
+        "canMutateCode": false,
+        "canPromotePrime": true,
+        "canReadMemory": true,
+        "canSpawn": false
+      },
+      "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+      "ed25519PublicKeyB64": "oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA",
+      "entityName": "NOEMA",
+      "fencingEpoch": 9,
+      "fieldRootId": "field-noema-golden-01",
+      "healthy": true,
+      "hostId": "shadow-01.example.com",
+      "lastHeartbeatAt": "2026-06-01T12:01:05Z",
+      "lineageDepth": 1,
+      "locusId": "locus-shadow-01",
+      "parentLocusId": "locus-prime-01",
+      "pid": 42002,
+      "ratchetStep": 2,
+      "role": "standby",
+      "spawnedAt": "2026-06-01T12:00:05Z",
+      "udsPath": "/tmp/animus-golden-home/.animus-dev/run/noema-shadow-01.sock",
+      "version": "0.2.0",
+      "x25519PublicKeyB64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc"
+    }
+  },
+  "locusRetireRequest": {
+    "drainActiveSessions": true,
+    "reason": "Scale down completed research fork"
+  },
+  "locusRetireResponse": {
+    "fencingEpoch": 9,
+    "remainingActiveLoci": 2,
+    "retired": {
+      "activeSessions": 0,
+      "capabilities": {
+        "canHotUpgrade": false,
+        "canMutateCode": true,
+        "canPromotePrime": false,
+        "canReadMemory": true,
+        "canSpawn": false
+      },
+      "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+      "ed25519PublicKeyB64": "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
+      "entityName": "NOEMA",
+      "fencingEpoch": 9,
+      "fieldRootId": "field-noema-golden-01",
+      "healthy": true,
+      "hostId": "prime-01.example.com",
+      "lastHeartbeatAt": "2026-06-01T12:01:05Z",
+      "lineageDepth": 1,
+      "locusId": "locus-fork-01",
+      "parentLocusId": "locus-prime-01",
+      "ratchetStep": 1,
+      "role": "retired",
+      "spawnedAt": "2026-06-01T12:00:10Z",
+      "version": "0.2.0",
+      "x25519PublicKeyB64": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ"
+    }
+  },
+  "locusRoles": [
+    "prime",
+    "acting_prime",
+    "shadow",
+    "fork",
+    "draining",
+    "standby",
+    "retired"
+  ],
+  "locusSpawnRequest": {
+    "capabilities": {
+      "canHotUpgrade": false,
+      "canMutateCode": true,
+      "canPromotePrime": false,
+      "canReadMemory": true,
+      "canSpawn": false
+    },
+    "count": 16,
+    "parentLocusId": "locus-prime-01",
+    "role": "fork",
+    "spawnOsProcess": false,
+    "targetHostId": "prime-01.example.com"
+  },
+  "locusSpawnResponse": {
+    "fencingEpoch": 9,
+    "fieldRootId": "field-noema-golden-01",
+    "spawned": [
+      {
+        "activeSessions": 1,
+        "capabilities": {
+          "canHotUpgrade": false,
+          "canMutateCode": true,
+          "canPromotePrime": false,
+          "canReadMemory": true,
+          "canSpawn": false
+        },
+        "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+        "ed25519PublicKeyB64": "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
+        "entityName": "NOEMA",
+        "fencingEpoch": 9,
+        "fieldRootId": "field-noema-golden-01",
+        "healthy": true,
+        "hostId": "prime-01.example.com",
+        "lastHeartbeatAt": "2026-06-01T12:01:05Z",
+        "lineageDepth": 1,
+        "locusId": "locus-fork-01",
+        "parentLocusId": "locus-prime-01",
+        "ratchetStep": 1,
+        "role": "fork",
+        "spawnedAt": "2026-06-01T12:00:10Z",
+        "version": "0.2.0",
+        "x25519PublicKeyB64": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ"
+      }
+    ],
+    "totalActiveLoci": 3
+  },
+  "mitosisRollbackRun": {
+    "activeSovereignLocusId": "locus-shadow-01",
+    "checkpointEnvelopeId": "env-noema-ckpt-003",
+    "currentEpoch": 10,
+    "droppedRequests": 0,
+    "fieldRootId": "field-noema-golden-01",
+    "handoverLatencyMs": 11,
+    "primaryLocusId": "locus-prime-01",
+    "rolledBack": true,
+    "runId": "mitosis-golden-rollback-002",
+    "shadowLocusId": "locus-shadow-01",
+    "stage": "rolled_back_to_shadow",
+    "startEpoch": 9,
+    "startedAt": "2026-06-01T12:04:55Z",
+    "steps": [
+      {
+        "detail": "Candidate primary failed readiness probe; shadow retained ActingPrime",
+        "durationMs": 11,
+        "fencingEpoch": 10,
+        "stage": "rolled_back_to_shadow",
+        "timestamp": "2026-06-01T12:05:00Z"
+      }
+    ],
+    "summary": "Zero-downtime failover retained ActingPrime sovereignty on shadow locus",
+    "updatedAt": "2026-06-01T12:05:00Z"
+  },
+  "mitosisStages": [
+    "preparing",
+    "shadow_spawning",
+    "checkpoint_streaming",
+    "shadow_verifying",
+    "shadow_acting_prime",
+    "primary_upgrading",
+    "delta_sync_back",
+    "primary_reclaimed",
+    "rolled_back_to_shadow",
+    "aborted"
+  ],
+  "mitosisUpgradeRequest": {
+    "keepShadowStandby": true,
+    "reason": "Zero-downtime NOEMA Living Mitosis hot upgrade",
+    "simulateCandidateFailure": false,
+    "targetBinaryPath": "/usr/local/bin/animus-daemon-dev",
+    "targetHostId": "shadow-01.example.com",
+    "targetVersion": "0.3.0"
+  },
+  "mitosisUpgradeRun": {
+    "activeSovereignLocusId": "locus-prime-01",
+    "checkpointEnvelopeId": "env-noema-ckpt-001",
+    "currentEpoch": 9,
+    "deltaEnvelopeId": "env-noema-delta-002",
+    "droppedRequests": 0,
+    "fieldRootId": "field-noema-golden-01",
+    "handoverLatencyMs": 18,
+    "primaryLocusId": "locus-prime-01",
+    "rolledBack": false,
+    "runId": "mitosis-golden-001",
+    "shadowLocusId": "locus-shadow-01",
+    "stage": "primary_reclaimed",
+    "startEpoch": 7,
+    "startedAt": "2026-06-01T12:01:00Z",
+    "steps": [
+      {
+        "detail": "Snapshot cognitive frame and verify shadow target host",
+        "durationMs": 4,
+        "fencingEpoch": 7,
+        "stage": "preparing",
+        "timestamp": "2026-06-01T12:01:00Z"
+      },
+      {
+        "detail": "Spawned standby shadow locus with attenuated LineageCert",
+        "durationMs": 12,
+        "fencingEpoch": 7,
+        "stage": "shadow_spawning",
+        "timestamp": "2026-06-01T12:01:00Z"
+      },
+      {
+        "detail": "Streamed relay-blind NSRP ChaCha20-Poly1305 checkpoint envelope",
+        "durationMs": 9,
+        "fencingEpoch": 7,
+        "stage": "checkpoint_streaming",
+        "timestamp": "2026-06-01T12:01:01Z"
+      },
+      {
+        "detail": "Shadow verified cognitivePrefixHash and session state parity",
+        "durationMs": 5,
+        "fencingEpoch": 7,
+        "stage": "shadow_verifying",
+        "timestamp": "2026-06-01T12:01:01Z"
+      },
+      {
+        "detail": "Issued SovereigntyLease epoch=8 to locus-shadow-01",
+        "durationMs": 6,
+        "fencingEpoch": 8,
+        "stage": "shadow_acting_prime",
+        "timestamp": "2026-06-01T12:01:02Z"
+      },
+      {
+        "detail": "Upgraded primary binary while shadow served all live traffic",
+        "durationMs": 420,
+        "fencingEpoch": 8,
+        "stage": "primary_upgrading",
+        "timestamp": "2026-06-01T12:01:03Z"
+      },
+      {
+        "detail": "Synced encrypted delta envelope env-noema-delta-002 back to primary",
+        "durationMs": 7,
+        "fencingEpoch": 8,
+        "stage": "delta_sync_back",
+        "timestamp": "2026-06-01T12:01:04Z"
+      },
+      {
+        "detail": "Primary reclaimed sovereignty at epoch=9 with 0 dropped requests",
+        "durationMs": 5,
+        "fencingEpoch": 9,
+        "stage": "primary_reclaimed",
+        "timestamp": "2026-06-01T12:01:05Z"
+      }
+    ],
+    "summary": "Living Mitosis completed with 0 dropped requests across epochs 7->8->9",
+    "updatedAt": "2026-06-01T12:01:05Z"
+  },
+  "noemaTopologyResponse": {
+    "activeLease": {
+      "expiresAt": "2026-06-01T12:31:05Z",
+      "fencingEpoch": 9,
+      "fieldRootId": "field-noema-golden-01",
+      "holderLocusId": "locus-prime-01",
+      "issuedAt": "2026-06-01T12:01:05Z",
+      "leaseId": "lease-noema-epoch-09",
+      "previousPrimeId": "locus-shadow-01",
+      "reason": "Upgraded primary reclaimed Prime sovereignty after encrypted delta sync",
+      "signatureB64": "e4FoPKZg6a3cFmfajGgfVS9aDC95BV1qEptddtDXc1H7UAGYgSHvH0JZtSbXA14SSMue0ez0L7TMJ9qva6HBDg"
+    },
+    "currentFencingEpoch": 9,
+    "entityName": "NOEMA",
+    "fieldRootId": "field-noema-golden-01",
+    "loci": [
+      {
+        "activeSessions": 3,
+        "bindAddr": "127.0.0.1:17421",
+        "capabilities": {
+          "canHotUpgrade": true,
+          "canMutateCode": true,
+          "canPromotePrime": true,
+          "canReadMemory": true,
+          "canSpawn": true
+        },
+        "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+        "ed25519PublicKeyB64": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+        "entityName": "NOEMA",
+        "fencingEpoch": 9,
+        "fieldRootId": "field-noema-golden-01",
+        "healthy": true,
+        "hostId": "prime-01.example.com",
+        "lastHeartbeatAt": "2026-06-01T12:01:05Z",
+        "lineageDepth": 0,
+        "locusId": "locus-prime-01",
+        "pid": 42001,
+        "ratchetStep": 2,
+        "role": "prime",
+        "spawnedAt": "2026-06-01T12:00:00Z",
+        "udsPath": "/tmp/animus-golden-home/.animus-dev/run/noema-prime-01.sock",
+        "version": "0.2.0",
+        "x25519PublicKeyB64": "_y7kVgHsG2cxDHeQQEWFrmlzMe7hwfjPJBlzHB__Pms"
+      },
+      {
+        "activeSessions": 0,
+        "bindAddr": "127.0.0.1:17431",
+        "capabilities": {
+          "canHotUpgrade": false,
+          "canMutateCode": false,
+          "canPromotePrime": true,
+          "canReadMemory": true,
+          "canSpawn": false
+        },
+        "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+        "ed25519PublicKeyB64": "oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA",
+        "entityName": "NOEMA",
+        "fencingEpoch": 9,
+        "fieldRootId": "field-noema-golden-01",
+        "healthy": true,
+        "hostId": "shadow-01.example.com",
+        "lastHeartbeatAt": "2026-06-01T12:01:05Z",
+        "lineageDepth": 1,
+        "locusId": "locus-shadow-01",
+        "parentLocusId": "locus-prime-01",
+        "pid": 42002,
+        "ratchetStep": 2,
+        "role": "standby",
+        "spawnedAt": "2026-06-01T12:00:05Z",
+        "udsPath": "/tmp/animus-golden-home/.animus-dev/run/noema-shadow-01.sock",
+        "version": "0.2.0",
+        "x25519PublicKeyB64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc"
+      },
+      {
+        "activeSessions": 1,
+        "capabilities": {
+          "canHotUpgrade": false,
+          "canMutateCode": true,
+          "canPromotePrime": false,
+          "canReadMemory": true,
+          "canSpawn": false
+        },
+        "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+        "ed25519PublicKeyB64": "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
+        "entityName": "NOEMA",
+        "fencingEpoch": 9,
+        "fieldRootId": "field-noema-golden-01",
+        "healthy": true,
+        "hostId": "prime-01.example.com",
+        "lastHeartbeatAt": "2026-06-01T12:01:05Z",
+        "lineageDepth": 1,
+        "locusId": "locus-fork-01",
+        "parentLocusId": "locus-prime-01",
+        "ratchetStep": 1,
+        "role": "fork",
+        "spawnedAt": "2026-06-01T12:00:10Z",
+        "version": "0.2.0",
+        "x25519PublicKeyB64": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ"
+      }
+    ],
+    "maxLineageDepth": 1,
+    "mitosisRuns": [
+      {
+        "activeSovereignLocusId": "locus-prime-01",
+        "checkpointEnvelopeId": "env-noema-ckpt-001",
+        "currentEpoch": 9,
+        "deltaEnvelopeId": "env-noema-delta-002",
+        "droppedRequests": 0,
+        "fieldRootId": "field-noema-golden-01",
+        "handoverLatencyMs": 18,
+        "primaryLocusId": "locus-prime-01",
+        "rolledBack": false,
+        "runId": "mitosis-golden-001",
+        "shadowLocusId": "locus-shadow-01",
+        "stage": "primary_reclaimed",
+        "startEpoch": 7,
+        "startedAt": "2026-06-01T12:01:00Z",
+        "steps": [
+          {
+            "detail": "Snapshot cognitive frame and verify shadow target host",
+            "durationMs": 4,
+            "fencingEpoch": 7,
+            "stage": "preparing",
+            "timestamp": "2026-06-01T12:01:00Z"
+          },
+          {
+            "detail": "Spawned standby shadow locus with attenuated LineageCert",
+            "durationMs": 12,
+            "fencingEpoch": 7,
+            "stage": "shadow_spawning",
+            "timestamp": "2026-06-01T12:01:00Z"
+          },
+          {
+            "detail": "Streamed relay-blind NSRP ChaCha20-Poly1305 checkpoint envelope",
+            "durationMs": 9,
+            "fencingEpoch": 7,
+            "stage": "checkpoint_streaming",
+            "timestamp": "2026-06-01T12:01:01Z"
+          },
+          {
+            "detail": "Shadow verified cognitivePrefixHash and session state parity",
+            "durationMs": 5,
+            "fencingEpoch": 7,
+            "stage": "shadow_verifying",
+            "timestamp": "2026-06-01T12:01:01Z"
+          },
+          {
+            "detail": "Issued SovereigntyLease epoch=8 to locus-shadow-01",
+            "durationMs": 6,
+            "fencingEpoch": 8,
+            "stage": "shadow_acting_prime",
+            "timestamp": "2026-06-01T12:01:02Z"
+          },
+          {
+            "detail": "Upgraded primary binary while shadow served all live traffic",
+            "durationMs": 420,
+            "fencingEpoch": 8,
+            "stage": "primary_upgrading",
+            "timestamp": "2026-06-01T12:01:03Z"
+          },
+          {
+            "detail": "Synced encrypted delta envelope env-noema-delta-002 back to primary",
+            "durationMs": 7,
+            "fencingEpoch": 8,
+            "stage": "delta_sync_back",
+            "timestamp": "2026-06-01T12:01:04Z"
+          },
+          {
+            "detail": "Primary reclaimed sovereignty at epoch=9 with 0 dropped requests",
+            "durationMs": 5,
+            "fencingEpoch": 9,
+            "stage": "primary_reclaimed",
+            "timestamp": "2026-06-01T12:01:05Z"
+          }
+        ],
+        "summary": "Living Mitosis completed with 0 dropped requests across epochs 7->8->9",
+        "updatedAt": "2026-06-01T12:01:05Z"
+      }
+    ],
+    "primeLocusId": "locus-prime-01",
+    "protocol": "noema-cipher/v1",
+    "totalParallelLoci": 3
+  },
+  "schemaVersion": "1.0",
+  "sealedEnvelope": {
+    "aadDigestHex": "fba9cebbe076d727bebccca8f3c1f7a2ee031b62829dbc72bb8a6c98168c7a31",
+    "ciphertextB64": "X5DWBDs7nU9B9USndS53OwD_9JhcED3cfMF0zrSIuzBVJV5QIJl_dcNYfn9z-cu1Y4dAmMpUV-RpD1UZNz95cNg-DZ1NSaM7Hpf38wikRQMwyafHPhFVbofbFLHB",
+    "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
+    "dhRatchetPkB64": "uhk4Ns_x9OhmwTlxXTBkCNJqdvdtY4o5r8EAEITSVBE",
+    "envelopeId": "env-noema-ckpt-001",
+    "fencingEpoch": 7,
+    "fieldRootId": "field-noema-golden-01",
+    "nonceB64": "Tk9FTUEAAAAAAAAB",
+    "protocol": "noema-cipher/v1",
+    "ratchetStep": 1,
+    "receiverLocusId": "locus-shadow-01",
+    "senderLocusId": "locus-prime-01",
+    "sentAt": "2026-06-01T12:01:00Z",
+    "sessionId": "nsrp-sess-golden-01",
+    "taskLineageHash": "79c559deeccb4b342e801f001969360f27199e0ec6fb54be372669e1c93a5a60"
+  },
+  "sealedEnvelopeAadCanonical": "noema-envelope-aad-v1\n{\"cognitivePrefixHash\":\"5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555\",\"dhRatchetPkB64\":\"uhk4Ns_x9OhmwTlxXTBkCNJqdvdtY4o5r8EAEITSVBE\",\"envelopeId\":\"env-noema-ckpt-001\",\"fencingEpoch\":7,\"fieldRootId\":\"field-noema-golden-01\",\"protocol\":\"noema-cipher/v1\",\"ratchetStep\":1,\"receiverLocusId\":\"locus-shadow-01\",\"senderLocusId\":\"locus-prime-01\",\"sentAt\":\"2026-06-01T12:01:00Z\",\"sessionId\":\"nsrp-sess-golden-01\",\"taskLineageHash\":\"79c559deeccb4b342e801f001969360f27199e0ec6fb54be372669e1c93a5a60\"}",
+  "sealedEnvelopeTestPlaintext": "{\"kind\":\"mitosis_checkpoint\",\"activeSessions\":3,\"cognitivePrefix\":\"verified\"}",
+  "sourceOfTruth": "crates/animus-protocol/src/noema.rs",
+  "sovereigntyLeases": {
+    "primaryReclaimed": {
+      "expiresAt": "2026-06-01T12:31:05Z",
+      "fencingEpoch": 9,
+      "fieldRootId": "field-noema-golden-01",
+      "holderLocusId": "locus-prime-01",
+      "issuedAt": "2026-06-01T12:01:05Z",
+      "leaseId": "lease-noema-epoch-09",
+      "previousPrimeId": "locus-shadow-01",
+      "reason": "Upgraded primary reclaimed Prime sovereignty after encrypted delta sync",
+      "signatureB64": "e4FoPKZg6a3cFmfajGgfVS9aDC95BV1qEptddtDXc1H7UAGYgSHvH0JZtSbXA14SSMue0ez0L7TMJ9qva6HBDg"
+    },
+    "shadowActing": {
+      "expiresAt": "2026-06-01T12:11:02Z",
+      "fencingEpoch": 8,
+      "fieldRootId": "field-noema-golden-01",
+      "holderLocusId": "locus-shadow-01",
+      "issuedAt": "2026-06-01T12:01:02Z",
+      "leaseId": "lease-noema-epoch-08",
+      "previousPrimeId": "locus-prime-01",
+      "reason": "Living Mitosis shadow assumes ActingPrime sovereignty",
+      "signatureB64": "bSsgUn6eF65hmja6Iwjc16zQ0ACh5v6iSsr4CwvGmVsg-2Hy1094mktL8YA8iEGXT_RboFK0781Hha_iZKvaAA"
+    }
+  },
+  "warning": "TEST_VECTOR_ONLY — deterministic Project NOEMA & NOEMA-CIPHER v1 test vectors; NEVER use in production"
+}

@@ -45,6 +45,15 @@ use animus_protocol::mesh::{
     MeshControlAction, MeshDispatchRequest, MeshDispatchResponse, MeshDispatchStatus,
     MeshHostSummary, MeshTransportKind,
 };
+use animus_protocol::noema::{
+    LocusCapabilityMask, LocusLineageCert, LocusPromoteRequest, LocusPromoteResponse,
+    LocusRetireRequest, LocusRetireResponse, LocusRole, LocusSpawnRequest, LocusSpawnResponse,
+    MitosisStage, MitosisStepRecord, MitosisUpgradeRequest, MitosisUpgradeRun, NoemaEnvelopeAck,
+    NoemaHandshakeAck, NoemaHandshakeInit, NoemaLocusDescriptor, NoemaSealedEnvelope,
+    NoemaTopologyResponse, SovereigntyLease, NOEMA_AEAD_NONCE_BYTES, NOEMA_CIPHER_PROTOCOL,
+    NOEMA_ENTITY_SPECIES, NOEMA_ENVELOPE_AAD_DOMAIN, NOEMA_HANDSHAKE_ACK_DOMAIN,
+    NOEMA_HANDSHAKE_INIT_DOMAIN, NOEMA_LINEAGE_CERT_DOMAIN, NOEMA_SOVEREIGNTY_LEASE_DOMAIN,
+};
 use animus_protocol::security::{
     canonicalize_json_jcs, sha256_hex, ANIMUS_APPROVAL_ATTESTATION_DOMAIN,
 };
@@ -55,9 +64,15 @@ use animus_protocol::self_improve::{
 use animus_protocol::ANIMUS_VERSION;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use chrono::{DateTime, TimeZone, Utc};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use hkdf::Hkdf;
 use serde_json::{json, Value};
+use sha2::Sha256;
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
+use zeroize::Zeroize;
 
 const TEST_VECTOR_ED25519_SEED: [u8; 32] = [
     0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
@@ -1637,4 +1652,844 @@ fn golden_v02_mesh_memory_evolve() {
         serde_json::from_value(loaded["selfImproveResponse"].clone())
             .expect("decode SelfImproveResponse");
     assert_eq!(decoded_improve_resp, self_improve_response);
+}
+
+#[test]
+fn golden_v03_noema_field_cipher() {
+    // Deterministic TEST_VECTOR_ONLY keys for cross-language NOEMA-CIPHER v1 verification.
+    let prime_ed_seed: [u8; 32] = [0x11; 32];
+    let shadow_ed_seed: [u8; 32] = [0x22; 32];
+    let fork_ed_seed: [u8; 32] = [0x33; 32];
+    let prime_x_seed: [u8; 32] = [0x44; 32];
+    let shadow_x_seed: [u8; 32] = [0x55; 32];
+    let fork_x_seed: [u8; 32] = [0x66; 32];
+    let init_eph_seed: [u8; 32] = [0x77; 32];
+    let resp_eph_seed: [u8; 32] = [0x88; 32];
+    let ratchet_dh_seed: [u8; 32] = [0x99; 32];
+
+    let prime_ed_sk = SigningKey::from_bytes(&prime_ed_seed);
+    let shadow_ed_sk = SigningKey::from_bytes(&shadow_ed_seed);
+    let fork_ed_sk = SigningKey::from_bytes(&fork_ed_seed);
+
+    let prime_x_sk = X25519StaticSecret::from(prime_x_seed);
+    let shadow_x_sk = X25519StaticSecret::from(shadow_x_seed);
+    let fork_x_sk = X25519StaticSecret::from(fork_x_seed);
+
+    let prime_ed_pk_b64 = URL_SAFE_NO_PAD.encode(prime_ed_sk.verifying_key().to_bytes());
+    let shadow_ed_pk_b64 = URL_SAFE_NO_PAD.encode(shadow_ed_sk.verifying_key().to_bytes());
+    let fork_ed_pk_b64 = URL_SAFE_NO_PAD.encode(fork_ed_sk.verifying_key().to_bytes());
+
+    let prime_x_pk_b64 = URL_SAFE_NO_PAD.encode(X25519PublicKey::from(&prime_x_sk).as_bytes());
+    let shadow_x_pk_b64 = URL_SAFE_NO_PAD.encode(X25519PublicKey::from(&shadow_x_sk).as_bytes());
+    let fork_x_pk_b64 = URL_SAFE_NO_PAD.encode(X25519PublicKey::from(&fork_x_sk).as_bytes());
+
+    let field_root_id = "field-noema-golden-01".to_string();
+    let cognitive_prefix_hash = sha256_hex(b"noema-cognitive-prefix-golden-v1");
+    let task_lineage_hash = sha256_hex(b"noema-task-lineage-mitosis-001");
+
+    // 1. Offline cryptographic lineage delegation chain (Prime -> Shadow, Prime -> Fork).
+    let mut root_cert = LocusLineageCert {
+        cert_id: "cert-noema-root-01".to_string(),
+        field_root_id: field_root_id.clone(),
+        locus_id: "locus-prime-01".to_string(),
+        parent_locus_id: None,
+        lineage_depth: 0,
+        ed25519_public_key_b64: prime_ed_pk_b64.clone(),
+        x25519_public_key_b64: prime_x_pk_b64.clone(),
+        capabilities: LocusCapabilityMask::sovereign_full(),
+        fencing_epoch: 7,
+        revocation_epoch: 1,
+        issued_at: "2026-06-01T12:00:00Z".to_string(),
+        expires_at: "2026-07-01T12:00:00Z".to_string(),
+        issuer_signature_b64: String::new(),
+    };
+    root_cert.issuer_signature_b64 = URL_SAFE_NO_PAD.encode(
+        prime_ed_sk
+            .sign(root_cert.canonical_signing_string().as_bytes())
+            .to_bytes(),
+    );
+
+    let mut shadow_cert = LocusLineageCert {
+        cert_id: "cert-noema-shadow-01".to_string(),
+        field_root_id: field_root_id.clone(),
+        locus_id: "locus-shadow-01".to_string(),
+        parent_locus_id: Some("locus-prime-01".to_string()),
+        lineage_depth: 1,
+        ed25519_public_key_b64: shadow_ed_pk_b64.clone(),
+        x25519_public_key_b64: shadow_x_pk_b64.clone(),
+        capabilities: LocusCapabilityMask::shadow_standby(),
+        fencing_epoch: 7,
+        revocation_epoch: 1,
+        issued_at: "2026-06-01T12:00:05Z".to_string(),
+        expires_at: "2026-07-01T12:00:05Z".to_string(),
+        issuer_signature_b64: String::new(),
+    };
+    shadow_cert.issuer_signature_b64 = URL_SAFE_NO_PAD.encode(
+        prime_ed_sk
+            .sign(shadow_cert.canonical_signing_string().as_bytes())
+            .to_bytes(),
+    );
+
+    let fork_caps = LocusCapabilityMask {
+        can_spawn: false,
+        can_promote_prime: false,
+        can_read_memory: true,
+        can_mutate_code: true,
+        can_hot_upgrade: false,
+    };
+    let mut fork_cert = LocusLineageCert {
+        cert_id: "cert-noema-fork-01".to_string(),
+        field_root_id: field_root_id.clone(),
+        locus_id: "locus-fork-01".to_string(),
+        parent_locus_id: Some("locus-prime-01".to_string()),
+        lineage_depth: 1,
+        ed25519_public_key_b64: fork_ed_pk_b64.clone(),
+        x25519_public_key_b64: fork_x_pk_b64.clone(),
+        capabilities: fork_caps,
+        fencing_epoch: 7,
+        revocation_epoch: 1,
+        issued_at: "2026-06-01T12:00:10Z".to_string(),
+        expires_at: "2026-07-01T12:00:10Z".to_string(),
+        issuer_signature_b64: String::new(),
+    };
+    fork_cert.issuer_signature_b64 = URL_SAFE_NO_PAD.encode(
+        prime_ed_sk
+            .sign(fork_cert.canonical_signing_string().as_bytes())
+            .to_bytes(),
+    );
+
+    // Invalid privilege-escalation child certificate attempting to amplify Shadow's mask.
+    let mut invalid_escalated_cert = LocusLineageCert {
+        cert_id: "cert-noema-escalated-invalid".to_string(),
+        field_root_id: field_root_id.clone(),
+        locus_id: "locus-rogue-01".to_string(),
+        parent_locus_id: Some("locus-shadow-01".to_string()),
+        lineage_depth: 2,
+        ed25519_public_key_b64: fork_ed_pk_b64.clone(),
+        x25519_public_key_b64: fork_x_pk_b64.clone(),
+        capabilities: LocusCapabilityMask {
+            can_mutate_code: true,
+            ..LocusCapabilityMask::shadow_standby()
+        },
+        fencing_epoch: 7,
+        revocation_epoch: 1,
+        issued_at: "2026-06-01T12:00:15Z".to_string(),
+        expires_at: "2026-07-01T12:00:15Z".to_string(),
+        issuer_signature_b64: String::new(),
+    };
+    invalid_escalated_cert.issuer_signature_b64 = URL_SAFE_NO_PAD.encode(
+        shadow_ed_sk
+            .sign(invalid_escalated_cert.canonical_signing_string().as_bytes())
+            .to_bytes(),
+    );
+
+    // 2. Mutual ephemeral X25519 + Ed25519 NSRP handshake with reserved PQ KEM slot.
+    let init_eph_sk = X25519StaticSecret::from(init_eph_seed);
+    let resp_eph_sk = X25519StaticSecret::from(resp_eph_seed);
+    let init_eph_pk = X25519PublicKey::from(&init_eph_sk);
+    let resp_eph_pk = X25519PublicKey::from(&resp_eph_sk);
+    let ratchet_dh_pk = X25519PublicKey::from(&X25519StaticSecret::from(ratchet_dh_seed));
+
+    let mut handshake_init = NoemaHandshakeInit {
+        protocol: NOEMA_CIPHER_PROTOCOL.to_string(),
+        session_id: "nsrp-sess-golden-01".to_string(),
+        field_root_id: field_root_id.clone(),
+        initiator_locus_id: "locus-prime-01".to_string(),
+        responder_locus_id: "locus-shadow-01".to_string(),
+        fencing_epoch: 7,
+        cognitive_prefix_hash: cognitive_prefix_hash.clone(),
+        ephemeral_x25519_pk_b64: URL_SAFE_NO_PAD.encode(init_eph_pk.as_bytes()),
+        hybrid_pq_kem_slot: Some("ml-kem-768-slot-reserved".to_string()),
+        initiator_lineage_chain: vec![root_cert.clone()],
+        nonce_b64: URL_SAFE_NO_PAD.encode([0x10u8; 16]),
+        signature_b64: String::new(),
+    };
+    handshake_init.signature_b64 = URL_SAFE_NO_PAD.encode(
+        prime_ed_sk
+            .sign(handshake_init.canonical_signing_string().as_bytes())
+            .to_bytes(),
+    );
+
+    let transcript_input = format!(
+        "{}\n{}",
+        handshake_init.canonical_signing_string(),
+        URL_SAFE_NO_PAD.encode(resp_eph_pk.as_bytes())
+    );
+    let transcript_hash_hex = sha256_hex(transcript_input.as_bytes());
+
+    let mut handshake_ack = NoemaHandshakeAck {
+        protocol: NOEMA_CIPHER_PROTOCOL.to_string(),
+        session_id: handshake_init.session_id.clone(),
+        field_root_id: field_root_id.clone(),
+        responder_locus_id: "locus-shadow-01".to_string(),
+        initiator_locus_id: "locus-prime-01".to_string(),
+        fencing_epoch: 7,
+        cognitive_prefix_hash: cognitive_prefix_hash.clone(),
+        ephemeral_x25519_pk_b64: URL_SAFE_NO_PAD.encode(resp_eph_pk.as_bytes()),
+        hybrid_pq_kem_slot: Some("ml-kem-768-slot-reserved".to_string()),
+        responder_lineage_chain: vec![root_cert.clone(), shadow_cert.clone()],
+        transcript_hash_hex: transcript_hash_hex.clone(),
+        signature_b64: String::new(),
+    };
+    handshake_ack.signature_b64 = URL_SAFE_NO_PAD.encode(
+        shadow_ed_sk
+            .sign(handshake_ack.canonical_signing_string().as_bytes())
+            .to_bytes(),
+    );
+
+    // 3. Relay-blind ChaCha20-Poly1305 cognitive envelope bound to epoch & cognitive prefix AAD.
+    let shared_secret_init = init_eph_sk.diffie_hellman(&resp_eph_pk);
+    let shared_secret_resp = resp_eph_sk.diffie_hellman(&init_eph_pk);
+    assert_eq!(shared_secret_init.as_bytes(), shared_secret_resp.as_bytes());
+
+    let hkdf = Hkdf::<Sha256>::new(
+        Some(transcript_hash_hex.as_bytes()),
+        shared_secret_init.as_bytes(),
+    );
+    let mut aead_key = [0u8; 32];
+    hkdf.expand(b"noema-cipher/v1/ratchet-step-1", &mut aead_key)
+        .expect("HKDF expand 32-byte ChaCha20-Poly1305 key");
+
+    let aead_nonce_bytes: [u8; NOEMA_AEAD_NONCE_BYTES] = [
+        0x4e, 0x4f, 0x45, 0x4d, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    ];
+    let plaintext =
+        r#"{"kind":"mitosis_checkpoint","activeSessions":3,"cognitivePrefix":"verified"}"#;
+
+    let mut sealed_envelope = NoemaSealedEnvelope {
+        protocol: NOEMA_CIPHER_PROTOCOL.to_string(),
+        envelope_id: "env-noema-ckpt-001".to_string(),
+        field_root_id: field_root_id.clone(),
+        session_id: handshake_init.session_id.clone(),
+        sender_locus_id: "locus-prime-01".to_string(),
+        receiver_locus_id: "locus-shadow-01".to_string(),
+        fencing_epoch: 7,
+        ratchet_step: 1,
+        dh_ratchet_pk_b64: Some(URL_SAFE_NO_PAD.encode(ratchet_dh_pk.as_bytes())),
+        cognitive_prefix_hash: cognitive_prefix_hash.clone(),
+        task_lineage_hash,
+        nonce_b64: URL_SAFE_NO_PAD.encode(aead_nonce_bytes),
+        ciphertext_b64: String::new(),
+        aad_digest_hex: String::new(),
+        sent_at: "2026-06-01T12:01:00Z".to_string(),
+    };
+    let aad_canonical = sealed_envelope.compute_aad_canonical();
+    sealed_envelope.aad_digest_hex = sealed_envelope.compute_aad_digest_hex();
+
+    let cipher = ChaCha20Poly1305::new(&aead_key.into());
+    let ciphertext = cipher
+        .encrypt(
+            Nonce::from_slice(&aead_nonce_bytes),
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: aad_canonical.as_bytes(),
+            },
+        )
+        .expect("encrypt deterministic NSRP test envelope");
+    sealed_envelope.ciphertext_b64 = URL_SAFE_NO_PAD.encode(&ciphertext);
+
+    let mut invalid_env_protocol = sealed_envelope.clone();
+    invalid_env_protocol.envelope_id = "env-invalid-protocol".to_string();
+    invalid_env_protocol.protocol = "legacy-bearer/v0".to_string();
+
+    let mut invalid_env_prefix = sealed_envelope.clone();
+    invalid_env_prefix.envelope_id = "env-invalid-prefix".to_string();
+    invalid_env_prefix.cognitive_prefix_hash = "short-non-hex".to_string();
+
+    let mut invalid_env_empty_ct = sealed_envelope.clone();
+    invalid_env_empty_ct.envelope_id = "env-invalid-empty-ciphertext".to_string();
+    invalid_env_empty_ct.ciphertext_b64 = String::new();
+
+    let envelope_ack = NoemaEnvelopeAck {
+        envelope_id: sealed_envelope.envelope_id.clone(),
+        accepted: true,
+        receiver_locus_id: "locus-shadow-01".to_string(),
+        fencing_epoch: 7,
+        ratchet_step: 1,
+        relay_blind: true,
+        decrypted_summary: Some("mitosis_checkpoint verified (3 active sessions)".to_string()),
+    };
+
+    // 4. Monotonic Fencing Epoch sovereignty leases.
+    let mut shadow_lease = SovereigntyLease {
+        lease_id: "lease-noema-epoch-08".to_string(),
+        field_root_id: field_root_id.clone(),
+        holder_locus_id: "locus-shadow-01".to_string(),
+        previous_prime_id: Some("locus-prime-01".to_string()),
+        fencing_epoch: 8,
+        issued_at: "2026-06-01T12:01:02Z".to_string(),
+        expires_at: "2026-06-01T12:11:02Z".to_string(),
+        reason: "Living Mitosis shadow assumes ActingPrime sovereignty".to_string(),
+        signature_b64: String::new(),
+    };
+    shadow_lease.signature_b64 = URL_SAFE_NO_PAD.encode(
+        prime_ed_sk
+            .sign(shadow_lease.canonical_signing_string().as_bytes())
+            .to_bytes(),
+    );
+
+    let mut reclaimed_lease = SovereigntyLease {
+        lease_id: "lease-noema-epoch-09".to_string(),
+        field_root_id: field_root_id.clone(),
+        holder_locus_id: "locus-prime-01".to_string(),
+        previous_prime_id: Some("locus-shadow-01".to_string()),
+        fencing_epoch: 9,
+        issued_at: "2026-06-01T12:01:05Z".to_string(),
+        expires_at: "2026-06-01T12:31:05Z".to_string(),
+        reason: "Upgraded primary reclaimed Prime sovereignty after encrypted delta sync"
+            .to_string(),
+        signature_b64: String::new(),
+    };
+    reclaimed_lease.signature_b64 = URL_SAFE_NO_PAD.encode(
+        shadow_ed_sk
+            .sign(reclaimed_lease.canonical_signing_string().as_bytes())
+            .to_bytes(),
+    );
+
+    // 5. Polycentric locus descriptors.
+    let prime_locus = NoemaLocusDescriptor {
+        locus_id: "locus-prime-01".to_string(),
+        field_root_id: field_root_id.clone(),
+        entity_name: NOEMA_ENTITY_SPECIES.to_string(),
+        host_id: "prime-01.example.com".to_string(),
+        role: LocusRole::Prime,
+        fencing_epoch: 9,
+        lineage_depth: 0,
+        parent_locus_id: None,
+        ed25519_public_key_b64: prime_ed_pk_b64,
+        x25519_public_key_b64: prime_x_pk_b64,
+        bind_addr: Some("127.0.0.1:17421".to_string()),
+        uds_path: Some("/tmp/animus-golden-home/.animus-dev/run/noema-prime-01.sock".to_string()),
+        pid: Some(42001),
+        version: ANIMUS_VERSION.to_string(),
+        cognitive_prefix_hash: cognitive_prefix_hash.clone(),
+        ratchet_step: 2,
+        active_sessions: 3,
+        healthy: true,
+        capabilities: LocusCapabilityMask::sovereign_full(),
+        spawned_at: "2026-06-01T12:00:00Z".to_string(),
+        last_heartbeat_at: "2026-06-01T12:01:05Z".to_string(),
+    };
+
+    let shadow_locus = NoemaLocusDescriptor {
+        locus_id: "locus-shadow-01".to_string(),
+        field_root_id: field_root_id.clone(),
+        entity_name: NOEMA_ENTITY_SPECIES.to_string(),
+        host_id: "shadow-01.example.com".to_string(),
+        role: LocusRole::Standby,
+        fencing_epoch: 9,
+        lineage_depth: 1,
+        parent_locus_id: Some("locus-prime-01".to_string()),
+        ed25519_public_key_b64: shadow_ed_pk_b64,
+        x25519_public_key_b64: shadow_x_pk_b64,
+        bind_addr: Some("127.0.0.1:17431".to_string()),
+        uds_path: Some("/tmp/animus-golden-home/.animus-dev/run/noema-shadow-01.sock".to_string()),
+        pid: Some(42002),
+        version: ANIMUS_VERSION.to_string(),
+        cognitive_prefix_hash: cognitive_prefix_hash.clone(),
+        ratchet_step: 2,
+        active_sessions: 0,
+        healthy: true,
+        capabilities: LocusCapabilityMask::shadow_standby(),
+        spawned_at: "2026-06-01T12:00:05Z".to_string(),
+        last_heartbeat_at: "2026-06-01T12:01:05Z".to_string(),
+    };
+
+    let fork_locus = NoemaLocusDescriptor {
+        locus_id: "locus-fork-01".to_string(),
+        field_root_id: field_root_id.clone(),
+        entity_name: NOEMA_ENTITY_SPECIES.to_string(),
+        host_id: "prime-01.example.com".to_string(),
+        role: LocusRole::Fork,
+        fencing_epoch: 9,
+        lineage_depth: 1,
+        parent_locus_id: Some("locus-prime-01".to_string()),
+        ed25519_public_key_b64: fork_ed_pk_b64,
+        x25519_public_key_b64: fork_x_pk_b64,
+        bind_addr: None,
+        uds_path: None,
+        pid: None,
+        version: ANIMUS_VERSION.to_string(),
+        cognitive_prefix_hash,
+        ratchet_step: 1,
+        active_sessions: 1,
+        healthy: true,
+        capabilities: fork_caps,
+        spawned_at: "2026-06-01T12:00:10Z".to_string(),
+        last_heartbeat_at: "2026-06-01T12:01:05Z".to_string(),
+    };
+
+    // 6. Living Mitosis zero-downtime upgrade request, succeeded run, rollback run & invalid runs.
+    let mitosis_request = MitosisUpgradeRequest {
+        target_version: Some("0.3.0".to_string()),
+        target_host_id: Some("shadow-01.example.com".to_string()),
+        target_binary_path: Some("/usr/local/bin/animus-daemon-dev".to_string()),
+        simulate_candidate_failure: false,
+        keep_shadow_standby: true,
+        reason: Some("Zero-downtime NOEMA Living Mitosis hot upgrade".to_string()),
+    };
+
+    let mitosis_run = MitosisUpgradeRun {
+        run_id: "mitosis-golden-001".to_string(),
+        field_root_id: field_root_id.clone(),
+        stage: MitosisStage::PrimaryReclaimed,
+        primary_locus_id: "locus-prime-01".to_string(),
+        shadow_locus_id: Some("locus-shadow-01".to_string()),
+        active_sovereign_locus_id: "locus-prime-01".to_string(),
+        start_epoch: 7,
+        current_epoch: 9,
+        checkpoint_envelope_id: Some(sealed_envelope.envelope_id.clone()),
+        delta_envelope_id: Some("env-noema-delta-002".to_string()),
+        dropped_requests: 0,
+        handover_latency_ms: 18,
+        rolled_back: false,
+        steps: vec![
+            MitosisStepRecord {
+                stage: MitosisStage::Preparing,
+                timestamp: "2026-06-01T12:01:00Z".to_string(),
+                detail: "Snapshot cognitive frame and verify shadow target host".to_string(),
+                fencing_epoch: 7,
+                duration_ms: 4,
+            },
+            MitosisStepRecord {
+                stage: MitosisStage::ShadowSpawning,
+                timestamp: "2026-06-01T12:01:00Z".to_string(),
+                detail: "Spawned standby shadow locus with attenuated LineageCert".to_string(),
+                fencing_epoch: 7,
+                duration_ms: 12,
+            },
+            MitosisStepRecord {
+                stage: MitosisStage::CheckpointStreaming,
+                timestamp: "2026-06-01T12:01:01Z".to_string(),
+                detail: "Streamed relay-blind NSRP ChaCha20-Poly1305 checkpoint envelope"
+                    .to_string(),
+                fencing_epoch: 7,
+                duration_ms: 9,
+            },
+            MitosisStepRecord {
+                stage: MitosisStage::ShadowVerifying,
+                timestamp: "2026-06-01T12:01:01Z".to_string(),
+                detail: "Shadow verified cognitivePrefixHash and session state parity".to_string(),
+                fencing_epoch: 7,
+                duration_ms: 5,
+            },
+            MitosisStepRecord {
+                stage: MitosisStage::ShadowActingPrime,
+                timestamp: "2026-06-01T12:01:02Z".to_string(),
+                detail: "Issued SovereigntyLease epoch=8 to locus-shadow-01".to_string(),
+                fencing_epoch: 8,
+                duration_ms: 6,
+            },
+            MitosisStepRecord {
+                stage: MitosisStage::PrimaryUpgrading,
+                timestamp: "2026-06-01T12:01:03Z".to_string(),
+                detail: "Upgraded primary binary while shadow served all live traffic".to_string(),
+                fencing_epoch: 8,
+                duration_ms: 420,
+            },
+            MitosisStepRecord {
+                stage: MitosisStage::DeltaSyncBack,
+                timestamp: "2026-06-01T12:01:04Z".to_string(),
+                detail: "Synced encrypted delta envelope env-noema-delta-002 back to primary"
+                    .to_string(),
+                fencing_epoch: 8,
+                duration_ms: 7,
+            },
+            MitosisStepRecord {
+                stage: MitosisStage::PrimaryReclaimed,
+                timestamp: "2026-06-01T12:01:05Z".to_string(),
+                detail: "Primary reclaimed sovereignty at epoch=9 with 0 dropped requests"
+                    .to_string(),
+                fencing_epoch: 9,
+                duration_ms: 5,
+            },
+        ],
+        started_at: "2026-06-01T12:01:00Z".to_string(),
+        updated_at: "2026-06-01T12:01:05Z".to_string(),
+        summary: "Living Mitosis completed with 0 dropped requests across epochs 7->8->9"
+            .to_string(),
+    };
+
+    let mitosis_rollback_run = MitosisUpgradeRun {
+        run_id: "mitosis-golden-rollback-002".to_string(),
+        field_root_id: field_root_id.clone(),
+        stage: MitosisStage::RolledBackToShadow,
+        primary_locus_id: "locus-prime-01".to_string(),
+        shadow_locus_id: Some("locus-shadow-01".to_string()),
+        active_sovereign_locus_id: "locus-shadow-01".to_string(),
+        start_epoch: 9,
+        current_epoch: 10,
+        checkpoint_envelope_id: Some("env-noema-ckpt-003".to_string()),
+        delta_envelope_id: None,
+        dropped_requests: 0,
+        handover_latency_ms: 11,
+        rolled_back: true,
+        steps: vec![MitosisStepRecord {
+            stage: MitosisStage::RolledBackToShadow,
+            timestamp: "2026-06-01T12:05:00Z".to_string(),
+            detail: "Candidate primary failed readiness probe; shadow retained ActingPrime"
+                .to_string(),
+            fencing_epoch: 10,
+            duration_ms: 11,
+        }],
+        started_at: "2026-06-01T12:04:55Z".to_string(),
+        updated_at: "2026-06-01T12:05:00Z".to_string(),
+        summary: "Zero-downtime failover retained ActingPrime sovereignty on shadow locus"
+            .to_string(),
+    };
+
+    let mut invalid_mitosis_dropped = mitosis_run.clone();
+    invalid_mitosis_dropped.run_id = "mitosis-invalid-dropped".to_string();
+    invalid_mitosis_dropped.dropped_requests = 1;
+
+    let mut invalid_mitosis_aborted = mitosis_run.clone();
+    invalid_mitosis_aborted.run_id = "mitosis-invalid-aborted".to_string();
+    invalid_mitosis_aborted.stage = MitosisStage::Aborted;
+
+    // 7. Spawn, Promote, Retire & Topology API envelopes.
+    let spawn_request = LocusSpawnRequest {
+        count: 16,
+        role: LocusRole::Fork,
+        target_host_id: Some("prime-01.example.com".to_string()),
+        parent_locus_id: Some("locus-prime-01".to_string()),
+        spawn_os_process: false,
+        capabilities: Some(fork_caps),
+    };
+    let spawn_response = LocusSpawnResponse {
+        field_root_id: field_root_id.clone(),
+        fencing_epoch: 9,
+        spawned: vec![fork_locus.clone()],
+        total_active_loci: 3,
+    };
+
+    let promote_request = LocusPromoteRequest {
+        reason: Some("Promote verified shadow to Prime sovereignty".to_string()),
+        drain_previous_prime: true,
+    };
+    let promote_response = LocusPromoteResponse {
+        lease: reclaimed_lease.clone(),
+        new_prime: prime_locus.clone(),
+        previous_prime: Some(shadow_locus.clone()),
+    };
+
+    let retire_request = LocusRetireRequest {
+        reason: Some("Scale down completed research fork".to_string()),
+        drain_active_sessions: true,
+    };
+    let mut retired_fork = fork_locus.clone();
+    retired_fork.role = LocusRole::Retired;
+    retired_fork.active_sessions = 0;
+    let retire_response = LocusRetireResponse {
+        retired: retired_fork,
+        fencing_epoch: 9,
+        remaining_active_loci: 2,
+    };
+
+    let topology_response = NoemaTopologyResponse {
+        entity_name: NOEMA_ENTITY_SPECIES.to_string(),
+        field_root_id: field_root_id.clone(),
+        protocol: NOEMA_CIPHER_PROTOCOL.to_string(),
+        current_fencing_epoch: 9,
+        prime_locus_id: "locus-prime-01".to_string(),
+        loci: vec![prime_locus, shadow_locus, fork_locus],
+        active_lease: Some(reclaimed_lease.clone()),
+        mitosis_runs: vec![mitosis_run.clone()],
+        total_parallel_loci: 3,
+        max_lineage_depth: 1,
+    };
+
+    let doc = json!({
+        "schemaVersion": "1.0",
+        "sourceOfTruth": "crates/animus-protocol/src/noema.rs",
+        "warning": "TEST_VECTOR_ONLY — deterministic Project NOEMA & NOEMA-CIPHER v1 test vectors; NEVER use in production",
+        "constants": {
+            "cipherProtocol": NOEMA_CIPHER_PROTOCOL,
+            "entitySpecies": NOEMA_ENTITY_SPECIES,
+            "lineageCertDomain": NOEMA_LINEAGE_CERT_DOMAIN,
+            "handshakeInitDomain": NOEMA_HANDSHAKE_INIT_DOMAIN,
+            "handshakeAckDomain": NOEMA_HANDSHAKE_ACK_DOMAIN,
+            "sovereigntyLeaseDomain": NOEMA_SOVEREIGNTY_LEASE_DOMAIN,
+            "envelopeAadDomain": NOEMA_ENVELOPE_AAD_DOMAIN,
+            "aeadNonceBytes": NOEMA_AEAD_NONCE_BYTES
+        },
+        "locusRoles": LocusRole::ALL,
+        "mitosisStages": MitosisStage::ALL,
+        "capabilityPresets": {
+            "sovereignFull": LocusCapabilityMask::sovereign_full(),
+            "shadowStandby": LocusCapabilityMask::shadow_standby()
+        },
+        "lineageCertChain": [root_cert.clone(), shadow_cert.clone(), fork_cert.clone()],
+        "invalidLineageEscalationCert": invalid_escalated_cert,
+        "handshakeInit": handshake_init,
+        "handshakeAck": handshake_ack,
+        "sealedEnvelope": sealed_envelope,
+        "sealedEnvelopeTestPlaintext": plaintext,
+        "sealedEnvelopeAadCanonical": aad_canonical,
+        "invalidSealedEnvelopes": [
+            invalid_env_protocol,
+            invalid_env_prefix,
+            invalid_env_empty_ct
+        ],
+        "envelopeAck": envelope_ack,
+        "sovereigntyLeases": {
+            "shadowActing": shadow_lease,
+            "primaryReclaimed": reclaimed_lease
+        },
+        "mitosisUpgradeRequest": mitosis_request,
+        "mitosisUpgradeRun": mitosis_run,
+        "mitosisRollbackRun": mitosis_rollback_run,
+        "invalidMitosisRuns": [
+            invalid_mitosis_dropped,
+            invalid_mitosis_aborted
+        ],
+        "locusSpawnRequest": spawn_request,
+        "locusSpawnResponse": spawn_response,
+        "locusPromoteRequest": promote_request,
+        "locusPromoteResponse": promote_response,
+        "locusRetireRequest": retire_request,
+        "locusRetireResponse": retire_response,
+        "noemaTopologyResponse": topology_response
+    });
+
+    let loaded = assert_or_update_golden("v03-noema-field-cipher.json", &doc);
+
+    // Verify all 7 LocusRole variants & 10 MitosisStage variants.
+    let decoded_roles: Vec<LocusRole> =
+        serde_json::from_value(loaded["locusRoles"].clone()).expect("decode LocusRole list");
+    assert_eq!(decoded_roles, LocusRole::ALL);
+
+    let decoded_stages: Vec<MitosisStage> =
+        serde_json::from_value(loaded["mitosisStages"].clone()).expect("decode MitosisStage list");
+    assert_eq!(decoded_stages, MitosisStage::ALL);
+
+    // Verify monotonic capability attenuation & Ed25519 lineage signatures.
+    let decoded_certs: Vec<LocusLineageCert> =
+        serde_json::from_value(loaded["lineageCertChain"].clone())
+            .expect("decode LocusLineageCert chain");
+    assert_eq!(decoded_certs.len(), 3);
+    assert!(decoded_certs[1]
+        .validate_delegation_from(&decoded_certs[0])
+        .is_ok());
+    assert!(decoded_certs[2]
+        .validate_delegation_from(&decoded_certs[0])
+        .is_ok());
+    assert!(decoded_certs[1]
+        .capabilities
+        .is_subset_of(&decoded_certs[0].capabilities));
+    assert!(!decoded_certs[0]
+        .capabilities
+        .is_subset_of(&decoded_certs[1].capabilities));
+
+    let root_vk_bytes: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(&decoded_certs[0].ed25519_public_key_b64)
+        .expect("decode root ed25519 pk")
+        .try_into()
+        .expect("32-byte ed25519 pk");
+    let root_vk = VerifyingKey::from_bytes(&root_vk_bytes).expect("valid root ed25519 pk");
+    for cert in &decoded_certs {
+        let sig_bytes: [u8; 64] = URL_SAFE_NO_PAD
+            .decode(&cert.issuer_signature_b64)
+            .expect("decode cert signature")
+            .try_into()
+            .expect("64-byte ed25519 sig");
+        assert!(
+            root_vk
+                .verify(
+                    cert.canonical_signing_string().as_bytes(),
+                    &Signature::from_bytes(&sig_bytes),
+                )
+                .is_ok(),
+            "lineage cert '{}' Ed25519 signature must verify",
+            cert.cert_id
+        );
+    }
+
+    let decoded_escalated: LocusLineageCert =
+        serde_json::from_value(loaded["invalidLineageEscalationCert"].clone())
+            .expect("decode invalid escalated LocusLineageCert");
+    assert!(!decoded_escalated
+        .capabilities
+        .is_subset_of(&decoded_certs[1].capabilities));
+    assert!(decoded_escalated
+        .validate_delegation_from(&decoded_certs[1])
+        .is_err());
+
+    // Round-trip NSRP Handshake Init/Ack and verify mutual Ed25519 signatures.
+    let decoded_init: NoemaHandshakeInit =
+        serde_json::from_value(loaded["handshakeInit"].clone()).expect("decode NoemaHandshakeInit");
+    assert!(decoded_init.validate_header().is_ok());
+    assert!(decoded_init.hybrid_pq_kem_slot.is_some());
+    let init_sig_bytes: [u8; 64] = URL_SAFE_NO_PAD
+        .decode(&decoded_init.signature_b64)
+        .expect("decode init sig")
+        .try_into()
+        .expect("64-byte sig");
+    assert!(root_vk
+        .verify(
+            decoded_init.canonical_signing_string().as_bytes(),
+            &Signature::from_bytes(&init_sig_bytes),
+        )
+        .is_ok());
+
+    let decoded_ack: NoemaHandshakeAck =
+        serde_json::from_value(loaded["handshakeAck"].clone()).expect("decode NoemaHandshakeAck");
+    assert!(decoded_ack.validate_header().is_ok());
+    let shadow_vk_bytes: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(&decoded_certs[1].ed25519_public_key_b64)
+        .expect("decode shadow ed25519 pk")
+        .try_into()
+        .expect("32-byte pk");
+    let shadow_vk = VerifyingKey::from_bytes(&shadow_vk_bytes).expect("valid shadow pk");
+    let ack_sig_bytes: [u8; 64] = URL_SAFE_NO_PAD
+        .decode(&decoded_ack.signature_b64)
+        .expect("decode ack sig")
+        .try_into()
+        .expect("64-byte sig");
+    assert!(shadow_vk
+        .verify(
+            decoded_ack.canonical_signing_string().as_bytes(),
+            &Signature::from_bytes(&ack_sig_bytes),
+        )
+        .is_ok());
+
+    // Round-trip NoemaSealedEnvelope, verify header, AEAD decrypt & tamper rejection.
+    let decoded_env: NoemaSealedEnvelope = serde_json::from_value(loaded["sealedEnvelope"].clone())
+        .expect("decode NoemaSealedEnvelope");
+    assert!(decoded_env.validate_envelope_header().is_ok());
+    assert_eq!(
+        decoded_env.aad_digest_hex,
+        decoded_env.compute_aad_digest_hex()
+    );
+    let ct_bytes = URL_SAFE_NO_PAD
+        .decode(&decoded_env.ciphertext_b64)
+        .expect("decode ciphertext");
+    let nonce_bytes = URL_SAFE_NO_PAD
+        .decode(&decoded_env.nonce_b64)
+        .expect("decode nonce");
+    let decrypted = cipher
+        .decrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: ct_bytes.as_slice(),
+                aad: decoded_env.compute_aad_canonical().as_bytes(),
+            },
+        )
+        .expect("decrypt relay-blind NSRP envelope");
+    assert_eq!(
+        String::from_utf8(decrypted).expect("valid UTF-8 plaintext"),
+        loaded["sealedEnvelopeTestPlaintext"].as_str().unwrap()
+    );
+
+    // Tampering with fencingEpoch in AAD must break AEAD authentication.
+    let mut tampered_env = decoded_env.clone();
+    tampered_env.fencing_epoch += 1;
+    assert!(
+        cipher
+            .decrypt(
+                Nonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: ct_bytes.as_slice(),
+                    aad: tampered_env.compute_aad_canonical().as_bytes(),
+                },
+            )
+            .is_err(),
+        "tampered fencingEpoch AAD must fail ChaCha20-Poly1305 verification"
+    );
+
+    // Reject malformed envelope headers (protocol, prefix hash, empty ciphertext).
+    let invalid_envs: Vec<NoemaSealedEnvelope> =
+        serde_json::from_value(loaded["invalidSealedEnvelopes"].clone())
+            .expect("decode invalid envelopes");
+    assert_eq!(invalid_envs.len(), 3);
+    for bad in &invalid_envs {
+        assert!(
+            bad.validate_envelope_header().is_err(),
+            "invalid envelope must be rejected: {}",
+            bad.envelope_id
+        );
+    }
+
+    // Verify monotonic SovereigntyLease supersession & Ed25519 signatures.
+    let decoded_shadow_lease: SovereigntyLease =
+        serde_json::from_value(loaded["sovereigntyLeases"]["shadowActing"].clone())
+            .expect("decode shadow SovereigntyLease");
+    let decoded_reclaimed_lease: SovereigntyLease =
+        serde_json::from_value(loaded["sovereigntyLeases"]["primaryReclaimed"].clone())
+            .expect("decode reclaimed SovereigntyLease");
+    assert!(decoded_reclaimed_lease.supersedes(&decoded_shadow_lease));
+    assert!(!decoded_shadow_lease.supersedes(&decoded_reclaimed_lease));
+
+    // Verify Living Mitosis zero-downtime invariants (positive & negative).
+    let decoded_mitosis: MitosisUpgradeRun =
+        serde_json::from_value(loaded["mitosisUpgradeRun"].clone())
+            .expect("decode MitosisUpgradeRun");
+    assert!(decoded_mitosis.is_zero_downtime());
+    assert_eq!(decoded_mitosis.steps.len(), 8);
+
+    let decoded_rollback: MitosisUpgradeRun =
+        serde_json::from_value(loaded["mitosisRollbackRun"].clone())
+            .expect("decode rollback MitosisUpgradeRun");
+    assert!(decoded_rollback.is_zero_downtime());
+    assert!(decoded_rollback.rolled_back);
+
+    let invalid_mitosis: Vec<MitosisUpgradeRun> =
+        serde_json::from_value(loaded["invalidMitosisRuns"].clone())
+            .expect("decode invalid MitosisUpgradeRuns");
+    assert_eq!(invalid_mitosis.len(), 2);
+    for bad_run in &invalid_mitosis {
+        assert!(
+            !bad_run.is_zero_downtime(),
+            "invalid mitosis run must fail is_zero_downtime(): {}",
+            bad_run.run_id
+        );
+    }
+
+    // Round-trip API envelopes & verify unbounded parallel spawning count (count=16).
+    let decoded_spawn_req: LocusSpawnRequest =
+        serde_json::from_value(loaded["locusSpawnRequest"].clone())
+            .expect("decode LocusSpawnRequest");
+    assert!(decoded_spawn_req.validate().is_ok());
+    assert_eq!(decoded_spawn_req.count, 16);
+
+    let decoded_spawn_resp: LocusSpawnResponse =
+        serde_json::from_value(loaded["locusSpawnResponse"].clone())
+            .expect("decode LocusSpawnResponse");
+    assert_eq!(decoded_spawn_resp.total_active_loci, 3);
+
+    let decoded_promote_req: LocusPromoteRequest =
+        serde_json::from_value(loaded["locusPromoteRequest"].clone())
+            .expect("decode LocusPromoteRequest");
+    assert!(decoded_promote_req.drain_previous_prime);
+
+    let decoded_promote_resp: LocusPromoteResponse =
+        serde_json::from_value(loaded["locusPromoteResponse"].clone())
+            .expect("decode LocusPromoteResponse");
+    assert_eq!(decoded_promote_resp.lease, decoded_reclaimed_lease);
+
+    let decoded_retire_req: LocusRetireRequest =
+        serde_json::from_value(loaded["locusRetireRequest"].clone())
+            .expect("decode LocusRetireRequest");
+    assert!(decoded_retire_req.drain_active_sessions);
+
+    let decoded_retire_resp: LocusRetireResponse =
+        serde_json::from_value(loaded["locusRetireResponse"].clone())
+            .expect("decode LocusRetireResponse");
+    assert_eq!(decoded_retire_resp.retired.role, LocusRole::Retired);
+
+    let decoded_env_ack: NoemaEnvelopeAck =
+        serde_json::from_value(loaded["envelopeAck"].clone()).expect("decode NoemaEnvelopeAck");
+    assert!(decoded_env_ack.accepted);
+    assert!(decoded_env_ack.relay_blind);
+
+    let decoded_topology: NoemaTopologyResponse =
+        serde_json::from_value(loaded["noemaTopologyResponse"].clone())
+            .expect("decode NoemaTopologyResponse");
+    assert_eq!(decoded_topology, topology_response);
+    assert_eq!(decoded_topology.entity_name, NOEMA_ENTITY_SPECIES);
+    assert_eq!(decoded_topology.protocol, NOEMA_CIPHER_PROTOCOL);
+    assert_eq!(decoded_topology.loci.len(), 3);
+
+    // Zeroize ephemeral key material used during golden vector verification.
+    aead_key.zeroize();
+    assert_eq!(aead_key, [0u8; 32]);
 }

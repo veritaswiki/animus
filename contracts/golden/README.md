@@ -12,6 +12,7 @@ Authoritative, deterministic wire-contract fixtures shared across **Rust** (`cra
 | `daemon-api.json` | `HealthResponse`, `OpsStatusResponse`, `RolloverRequest`/`Response`, `ApprovalDecideRequest`, `WidgetActionRequest`/`Response`, all 12 `DaemonStreamEvent` variants |
 | `approval-attestation-vector.json` | `TEST_VECTOR_ONLY` Ed25519 keypair, `.000Z` RFC 3339 `HubApprovalAttestation`, RFC 8785 JCS canonical string, `animus-approval-attestation-v1\n` transcript, deterministic Ed25519 signature & JCS edge cases |
 | `v02-mesh-memory-evolve.json` | v0.2.0 multi-ACP providers (`AcpProviderKind`), `MeshHostSummary`/`MeshHostsResponse`/`MeshAgentsResponse`, `MeshDispatchRequest`/`Response`, `HotReloadRequest`/`Report`, `AiMemoryFrame` (budget & KV-cache prefix invariants), `CausalMemoryEdge`, `SkillIndexEntry`, `MemoryGraphResponse`, `MemoryDecayRequest`/`Report`, and `SelfImproveRequest`/`SelfPrRun`/`SelfImproveResponse` (4-layer gate & causal attribution invariants) |
+| `v03-noema-field-cipher.json` | v0.3.0 Project NOEMA polycentric autonomous intelligence field (`LocusRole`, `LocusCapabilityMask`, `LocusLineageCert`, `NoemaLocusDescriptor`, `NoemaTopologyResponse`), fluid sovereignty (`SovereigntyLease`, spawn/promote/retire DTOs), Living Mitosis zero-downtime hot-upgrade (`MitosisStage`, `MitosisUpgradeRequest`/`Run`), and NOEMA-CIPHER v1 / NSRP relay-blind E2E cognitive encryption (`NoemaHandshakeInit`/`Ack`, `NoemaSealedEnvelope`, `NoemaEnvelopeAck`, deterministic X25519+HKDF+ChaCha20-Poly1305+Ed25519 vectors) |
 
 ## Updating Fixtures
 

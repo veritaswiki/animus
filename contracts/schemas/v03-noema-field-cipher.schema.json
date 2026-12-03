@@ -1,0 +1,428 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/schemas/v03-noema-field-cipher.v1.json",
+  "title": "Animus v0.3.0 Project NOEMA Polycentric Field, Living Mitosis & NOEMA-CIPHER v1 (NSRP) Contracts",
+  "description": "Authoritative JSON Schema (Draft 2020-12) mirroring crates/animus-protocol/src/noema.rs.",
+  "type": "object",
+  "$defs": {
+    "LocusRole": {
+      "type": "string",
+      "enum": [
+        "prime",
+        "acting_prime",
+        "shadow",
+        "fork",
+        "draining",
+        "standby",
+        "retired"
+      ],
+      "default": "fork"
+    },
+    "LocusCapabilityMask": {
+      "type": "object",
+      "required": [
+        "canSpawn",
+        "canPromotePrime",
+        "canReadMemory",
+        "canMutateCode",
+        "canHotUpgrade"
+      ],
+      "properties": {
+        "canSpawn": { "type": "boolean" },
+        "canPromotePrime": { "type": "boolean" },
+        "canReadMemory": { "type": "boolean" },
+        "canMutateCode": { "type": "boolean" },
+        "canHotUpgrade": { "type": "boolean" }
+      }
+    },
+    "LocusLineageCert": {
+      "type": "object",
+      "required": [
+        "certId",
+        "fieldRootId",
+        "locusId",
+        "lineageDepth",
+        "ed25519PublicKeyB64",
+        "x25519PublicKeyB64",
+        "capabilities",
+        "fencingEpoch",
+        "revocationEpoch",
+        "issuedAt",
+        "expiresAt",
+        "issuerSignatureB64"
+      ],
+      "properties": {
+        "certId": { "type": "string", "minLength": 1 },
+        "fieldRootId": { "type": "string", "minLength": 1 },
+        "locusId": { "type": "string", "minLength": 1 },
+        "parentLocusId": { "type": "string" },
+        "lineageDepth": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "ed25519PublicKeyB64": { "type": "string", "minLength": 1 },
+        "x25519PublicKeyB64": { "type": "string", "minLength": 1 },
+        "capabilities": { "$ref": "#/$defs/LocusCapabilityMask" },
+        "fencingEpoch": { "type": "integer", "minimum": 0 },
+        "revocationEpoch": { "type": "integer", "minimum": 0 },
+        "issuedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "issuerSignatureB64": { "type": "string", "minLength": 1 }
+      }
+    },
+    "NoemaLocusDescriptor": {
+      "type": "object",
+      "required": [
+        "locusId",
+        "fieldRootId",
+        "entityName",
+        "hostId",
+        "role",
+        "fencingEpoch",
+        "lineageDepth",
+        "ed25519PublicKeyB64",
+        "x25519PublicKeyB64",
+        "version",
+        "cognitivePrefixHash",
+        "ratchetStep",
+        "activeSessions",
+        "healthy",
+        "capabilities",
+        "spawnedAt",
+        "lastHeartbeatAt"
+      ],
+      "properties": {
+        "locusId": { "type": "string", "minLength": 1 },
+        "fieldRootId": { "type": "string", "minLength": 1 },
+        "entityName": { "type": "string", "default": "NOEMA" },
+        "hostId": { "type": "string", "minLength": 1 },
+        "role": { "$ref": "#/$defs/LocusRole" },
+        "fencingEpoch": { "type": "integer", "minimum": 0 },
+        "lineageDepth": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "parentLocusId": { "type": "string" },
+        "ed25519PublicKeyB64": { "type": "string", "minLength": 1 },
+        "x25519PublicKeyB64": { "type": "string", "minLength": 1 },
+        "bindAddr": { "type": "string" },
+        "udsPath": { "type": "string" },
+        "pid": { "type": "integer", "minimum": 1 },
+        "version": { "type": "string" },
+        "cognitivePrefixHash": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "ratchetStep": { "type": "integer", "minimum": 0 },
+        "activeSessions": { "type": "integer", "minimum": 0 },
+        "healthy": { "type": "boolean" },
+        "capabilities": { "$ref": "#/$defs/LocusCapabilityMask" },
+        "spawnedAt": { "type": "string", "format": "date-time" },
+        "lastHeartbeatAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "NoemaHandshakeInit": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "sessionId",
+        "fieldRootId",
+        "initiatorLocusId",
+        "responderLocusId",
+        "fencingEpoch",
+        "cognitivePrefixHash",
+        "ephemeralX25519PkB64",
+        "initiatorLineageChain",
+        "nonceB64",
+        "signatureB64"
+      ],
+      "properties": {
+        "protocol": { "type": "string", "const": "noema-cipher/v1" },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "fieldRootId": { "type": "string", "minLength": 1 },
+        "initiatorLocusId": { "type": "string", "minLength": 1 },
+        "responderLocusId": { "type": "string", "minLength": 1 },
+        "fencingEpoch": { "type": "integer", "minimum": 0 },
+        "cognitivePrefixHash": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "ephemeralX25519PkB64": { "type": "string", "minLength": 1 },
+        "hybridPqKemSlot": { "type": "string" },
+        "initiatorLineageChain": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LocusLineageCert" }
+        },
+        "nonceB64": { "type": "string", "minLength": 1 },
+        "signatureB64": { "type": "string", "minLength": 1 }
+      }
+    },
+    "NoemaHandshakeAck": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "sessionId",
+        "fieldRootId",
+        "responderLocusId",
+        "initiatorLocusId",
+        "fencingEpoch",
+        "cognitivePrefixHash",
+        "ephemeralX25519PkB64",
+        "responderLineageChain",
+        "transcriptHashHex",
+        "signatureB64"
+      ],
+      "properties": {
+        "protocol": { "type": "string", "const": "noema-cipher/v1" },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "fieldRootId": { "type": "string", "minLength": 1 },
+        "responderLocusId": { "type": "string", "minLength": 1 },
+        "initiatorLocusId": { "type": "string", "minLength": 1 },
+        "fencingEpoch": { "type": "integer", "minimum": 0 },
+        "cognitivePrefixHash": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "ephemeralX25519PkB64": { "type": "string", "minLength": 1 },
+        "hybridPqKemSlot": { "type": "string" },
+        "responderLineageChain": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LocusLineageCert" }
+        },
+        "transcriptHashHex": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "signatureB64": { "type": "string", "minLength": 1 }
+      }
+    },
+    "NoemaSealedEnvelope": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "envelopeId",
+        "fieldRootId",
+        "sessionId",
+        "senderLocusId",
+        "receiverLocusId",
+        "fencingEpoch",
+        "ratchetStep",
+        "cognitivePrefixHash",
+        "taskLineageHash",
+        "nonceB64",
+        "ciphertextB64",
+        "aadDigestHex",
+        "sentAt"
+      ],
+      "properties": {
+        "protocol": { "type": "string", "const": "noema-cipher/v1" },
+        "envelopeId": { "type": "string", "minLength": 1 },
+        "fieldRootId": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "senderLocusId": { "type": "string", "minLength": 1 },
+        "receiverLocusId": { "type": "string", "minLength": 1 },
+        "fencingEpoch": { "type": "integer", "minimum": 0 },
+        "ratchetStep": { "type": "integer", "minimum": 0 },
+        "dhRatchetPkB64": { "type": "string" },
+        "cognitivePrefixHash": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "taskLineageHash": { "type": "string", "minLength": 1 },
+        "nonceB64": { "type": "string", "minLength": 1 },
+        "ciphertextB64": { "type": "string", "minLength": 1 },
+        "aadDigestHex": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "sentAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "SovereigntyLease": {
+      "type": "object",
+      "required": [
+        "leaseId",
+        "fieldRootId",
+        "holderLocusId",
+        "fencingEpoch",
+        "issuedAt",
+        "expiresAt",
+        "reason",
+        "signatureB64"
+      ],
+      "properties": {
+        "leaseId": { "type": "string", "minLength": 1 },
+        "fieldRootId": { "type": "string", "minLength": 1 },
+        "holderLocusId": { "type": "string", "minLength": 1 },
+        "previousPrimeId": { "type": "string" },
+        "fencingEpoch": { "type": "integer", "minimum": 0 },
+        "issuedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "reason": { "type": "string" },
+        "signatureB64": { "type": "string", "minLength": 1 }
+      }
+    },
+    "MitosisStage": {
+      "type": "string",
+      "enum": [
+        "preparing",
+        "shadow_spawning",
+        "checkpoint_streaming",
+        "shadow_verifying",
+        "shadow_acting_prime",
+        "primary_upgrading",
+        "delta_sync_back",
+        "primary_reclaimed",
+        "rolled_back_to_shadow",
+        "aborted"
+      ]
+    },
+    "MitosisStepRecord": {
+      "type": "object",
+      "required": ["stage", "timestamp", "detail", "fencingEpoch", "durationMs"],
+      "properties": {
+        "stage": { "$ref": "#/$defs/MitosisStage" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "detail": { "type": "string" },
+        "fencingEpoch": { "type": "integer", "minimum": 0 },
+        "durationMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "MitosisUpgradeRequest": {
+      "type": "object",
+      "properties": {
+        "targetVersion": { "type": "string" },
+        "targetHostId": { "type": "string" },
+        "targetBinaryPath": { "type": "string" },
+        "simulateCandidateFailure": { "type": "boolean", "default": false },
+        "keepShadowStandby": { "type": "boolean", "default": true },
+        "reason": { "type": "string" }
+      }
+    },
+    "MitosisUpgradeRun": {
+      "type": "object",
+      "required": [
+        "runId",
+        "fieldRootId",
+        "stage",
+        "primaryLocusId",
+        "activeSovereignLocusId",
+        "startEpoch",
+        "currentEpoch",
+        "droppedRequests",
+        "handoverLatencyMs",
+        "rolledBack",
+        "steps",
+        "startedAt",
+        "updatedAt",
+        "summary"
+      ],
+      "properties": {
+        "runId": { "type": "string", "minLength": 1 },
+        "fieldRootId": { "type": "string", "minLength": 1 },
+        "stage": { "$ref": "#/$defs/MitosisStage" },
+        "primaryLocusId": { "type": "string", "minLength": 1 },
+        "shadowLocusId": { "type": "string" },
+        "activeSovereignLocusId": { "type": "string", "minLength": 1 },
+        "startEpoch": { "type": "integer", "minimum": 0 },
+        "currentEpoch": { "type": "integer", "minimum": 0 },
+        "checkpointEnvelopeId": { "type": "string" },
+        "deltaEnvelopeId": { "type": "string" },
+        "droppedRequests": { "type": "integer", "minimum": 0 },
+        "handoverLatencyMs": { "type": "integer", "minimum": 0 },
+        "rolledBack": { "type": "boolean" },
+        "steps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/MitosisStepRecord" }
+        },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "summary": { "type": "string" }
+      }
+    },
+    "LocusSpawnRequest": {
+      "type": "object",
+      "properties": {
+        "count": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 1 },
+        "role": { "$ref": "#/$defs/LocusRole" },
+        "targetHostId": { "type": "string" },
+        "parentLocusId": { "type": "string" },
+        "spawnOsProcess": { "type": "boolean", "default": false },
+        "capabilities": { "$ref": "#/$defs/LocusCapabilityMask" }
+      }
+    },
+    "LocusSpawnResponse": {
+      "type": "object",
+      "required": ["fieldRootId", "fencingEpoch", "spawned", "totalActiveLoci"],
+      "properties": {
+        "fieldRootId": { "type": "string", "minLength": 1 },
+        "fencingEpoch": { "type": "integer", "minimum": 0 },
+        "spawned": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NoemaLocusDescriptor" }
+        },
+        "totalActiveLoci": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "LocusPromoteRequest": {
+      "type": "object",
+      "properties": {
+        "reason": { "type": "string" },
+        "drainPreviousPrime": { "type": "boolean", "default": true }
+      }
+    },
+    "LocusPromoteResponse": {
+      "type": "object",
+      "required": ["lease", "newPrime"],
+      "properties": {
+        "lease": { "$ref": "#/$defs/SovereigntyLease" },
+        "newPrime": { "$ref": "#/$defs/NoemaLocusDescriptor" },
+        "previousPrime": { "$ref": "#/$defs/NoemaLocusDescriptor" }
+      }
+    },
+    "LocusRetireRequest": {
+      "type": "object",
+      "properties": {
+        "reason": { "type": "string" },
+        "drainActiveSessions": { "type": "boolean", "default": true }
+      }
+    },
+    "LocusRetireResponse": {
+      "type": "object",
+      "required": ["retired", "fencingEpoch", "remainingActiveLoci"],
+      "properties": {
+        "retired": { "$ref": "#/$defs/NoemaLocusDescriptor" },
+        "fencingEpoch": { "type": "integer", "minimum": 0 },
+        "remainingActiveLoci": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "NoemaTopologyResponse": {
+      "type": "object",
+      "required": [
+        "entityName",
+        "fieldRootId",
+        "protocol",
+        "currentFencingEpoch",
+        "primeLocusId",
+        "loci",
+        "mitosisRuns",
+        "totalParallelLoci",
+        "maxLineageDepth"
+      ],
+      "properties": {
+        "entityName": { "type": "string", "default": "NOEMA" },
+        "fieldRootId": { "type": "string", "minLength": 1 },
+        "protocol": { "type": "string", "const": "noema-cipher/v1" },
+        "currentFencingEpoch": { "type": "integer", "minimum": 0 },
+        "primeLocusId": { "type": "string", "minLength": 1 },
+        "loci": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NoemaLocusDescriptor" }
+        },
+        "activeLease": { "$ref": "#/$defs/SovereigntyLease" },
+        "mitosisRuns": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/MitosisUpgradeRun" }
+        },
+        "totalParallelLoci": { "type": "integer", "minimum": 0 },
+        "maxLineageDepth": { "type": "integer", "minimum": 0, "maximum": 65535 }
+      }
+    },
+    "NoemaEnvelopeAck": {
+      "type": "object",
+      "required": [
+        "envelopeId",
+        "accepted",
+        "receiverLocusId",
+        "fencingEpoch",
+        "ratchetStep",
+        "relayBlind"
+      ],
+      "properties": {
+        "envelopeId": { "type": "string", "minLength": 1 },
+        "accepted": { "type": "boolean" },
+        "receiverLocusId": { "type": "string", "minLength": 1 },
+        "fencingEpoch": { "type": "integer", "minimum": 0 },
+        "ratchetStep": { "type": "integer", "minimum": 0 },
+        "relayBlind": { "type": "boolean" },
+        "decryptedSummary": { "type": "string" }
+      }
+    }
+  }
+}
