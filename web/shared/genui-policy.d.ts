@@ -6,15 +6,19 @@ export declare const FORBIDDEN_TIER2_HTML_TOKENS: ReadonlyArray<readonly [string
 
 export type Tier2ValidationResult = { ok: true } | { ok: false; reason: string };
 
+export interface Tier2WidgetInput {
+  kind: "ui_template" | "html_widget";
+  title?: string;
+  template_uri?: string;
+  structured_content?: unknown;
+  html?: string;
+  summary?: string;
+  max_height_px?: number;
+}
+
 export declare function validateTier2Html(html: string): Tier2ValidationResult;
 export declare function validateTier2Widget(
-  widget: {
-    kind: "ui_template" | "html_widget";
-    template_uri?: string;
-    html?: string;
-    summary?: string;
-    max_height_px?: number;
-  },
+  widget: Tier2WidgetInput,
   maxInlineHeightPx?: number,
 ): Tier2ValidationResult;
 export declare function buildSandboxedTier2Srcdoc(html: string, widgetId?: string): string;

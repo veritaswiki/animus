@@ -166,6 +166,7 @@ export class MockDurableObjectState {
   readonly storage: {
     sql: MockSqlStorage;
     alarmAt: number | null;
+    getAlarm: () => Promise<number | null>;
     setAlarm: (ts: number) => Promise<void>;
   };
   private readonly sockets = new Map<MockWebSocket, string[]>();
@@ -181,6 +182,7 @@ export class MockDurableObjectState {
     this.storage = {
       sql,
       alarmAt: null,
+      getAlarm: async () => this.storage.alarmAt,
       setAlarm: async (ts: number) => {
         this.storage.alarmAt = ts;
       },
@@ -298,8 +300,12 @@ export async function generatePkcs8Ed25519Base64(): Promise<{
     "sign",
     "verify",
   ])) as CryptoKeyPair;
-  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
-  const rawPub = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
+  const pkcs8 = new Uint8Array(
+    (await crypto.subtle.exportKey("pkcs8", kp.privateKey)) as ArrayBuffer,
+  );
+  const rawPub = new Uint8Array(
+    (await crypto.subtle.exportKey("raw", kp.publicKey)) as ArrayBuffer,
+  );
   return { pkcs8Base64: base64Encode(pkcs8), publicKeyRaw: rawPub };
 }
 
@@ -325,7 +331,9 @@ export async function createMockDaemonIdentity(
     "sign",
     "verify",
   ])) as CryptoKeyPair;
-  const publicKeyRaw = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
+  const publicKeyRaw = new Uint8Array(
+    (await crypto.subtle.exportKey("raw", kp.publicKey)) as ArrayBuffer,
+  );
   const publicKeyB64 = base64UrlEncode(publicKeyRaw);
   const keyId = `${harnessId}-key-1`;
 

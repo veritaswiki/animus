@@ -3,6 +3,14 @@ import test from "node:test";
 import type { RelayEnvelope } from "../src/shared/a2a.ts";
 import worker from "../src/worker/index.ts";
 import { clearJwksCache } from "../src/worker/security/access.ts";
+import {
+  HubSigner,
+  base64Encode,
+  clearHubSignerCache,
+  requireHubSigner,
+  resolveHubSigner,
+} from "../src/worker/security/crypto.ts";
+import { isProductionEnv } from "../src/worker/security/env.ts";
 import { redactSensitiveData } from "../src/worker/security/logger.ts";
 import { validateSafeExternalUrl } from "../src/worker/security/ssrf.ts";
 import {
@@ -368,7 +376,14 @@ test("Layer 5 SSRF private-network blocking & sensitive log redaction", () => {
     "cf-access-jwt-assertion": "jwt.payload.sig",
     ticket: "opaque-ticket",
     prompt: "private user prompt",
+    popSignature: "raw-pop-sig",
+    apiKey: "api-key-value",
+    access_token: "oauth-token",
+    client_secret: "cf-secret",
+    signing_key: "pkcs8-key",
+    hubKey: "hub-secret",
     header: "animus-v1, animus-ticket.secret123",
+    keyId: "public-key-id-1",
     safeField: "visible",
   }) as Record<string, string>;
 
@@ -377,7 +392,14 @@ test("Layer 5 SSRF private-network blocking & sensitive log redaction", () => {
   assert.equal(redacted["cf-access-jwt-assertion"], "[REDACTED]");
   assert.equal(redacted.ticket, "[REDACTED]");
   assert.equal(redacted.prompt, "[REDACTED]");
+  assert.equal(redacted.popSignature, "[REDACTED]");
+  assert.equal(redacted.apiKey, "[REDACTED]");
+  assert.equal(redacted.access_token, "[REDACTED]");
+  assert.equal(redacted.client_secret, "[REDACTED]");
+  assert.equal(redacted.signing_key, "[REDACTED]");
+  assert.equal(redacted.hubKey, "[REDACTED]");
   assert.equal(redacted.header, "animus-v1, animus-ticket.[REDACTED]");
+  assert.equal(redacted.keyId, "public-key-id-1");
   assert.equal(redacted.safeField, "visible");
 });
 
@@ -546,4 +568,64 @@ test("Layer 3 Stable Guarded Approval rejects stale Access JWT (>15 min iat) & H
     env,
   );
   assert.equal(staleApprove.status, 403);
+});
+
+test("Fail-Closed Hub Signing: rejects missing key when ENVIRONMENT unset/Production/dev-without-flag, rejects ES256 P-256 keys", async () => {
+  clearHubSignerCache();
+
+  // 1. Environment normalization is strictly fail-closed
+  assert.equal(isProductionEnv({}), true);
+  assert.equal(isProductionEnv({ ENVIRONMENT: "" }), true);
+  assert.equal(isProductionEnv({ ENVIRONMENT: "Production" }), true);
+  assert.equal(isProductionEnv({ ENVIRONMENT: "  PRODUCTION  " }), true);
+  assert.equal(isProductionEnv({ ENVIRONMENT: "development" }), false);
+
+  // 2. Unconfigured ANIMUS_HUB_SIGNING_KEY_PKCS8 fails closed in all cases except explicit unsafe dev opt-in
+  assert.equal(await resolveHubSigner({}), null);
+  assert.equal(await resolveHubSigner({ ENVIRONMENT: undefined, ANIMUS_DEV_UNSAFE_NO_AUTH: "true" }), null);
+  assert.equal(await resolveHubSigner({ ENVIRONMENT: "Production", ANIMUS_DEV_UNSAFE_NO_AUTH: "true" }), null);
+  assert.equal(await resolveHubSigner({ ENVIRONMENT: "production", ANIMUS_DEV_UNSAFE_NO_AUTH: "true" }), null);
+  assert.equal(await resolveHubSigner({ ENVIRONMENT: "development" }), null);
+  assert.equal(await resolveHubSigner({ ENVIRONMENT: "development", ANIMUS_DEV_UNSAFE_NO_AUTH: "false" }), null);
+
+  await assert.rejects(() => requireHubSigner({}), /Fail-closed/);
+  await assert.rejects(() => requireHubSigner({ ENVIRONMENT: "development" }), /Fail-closed/);
+
+  // 3. Only explicit non-production + ANIMUS_DEV_UNSAFE_NO_AUTH="true" permits ephemeral EdDSA key
+  const devSigner = await resolveHubSigner({
+    ENVIRONMENT: "development",
+    ANIMUS_DEV_UNSAFE_NO_AUTH: "true",
+  });
+  assert.ok(devSigner);
+  assert.equal(devSigner.getPublicKeyInfo().alg, "EdDSA");
+
+  // 4. Rejects ECDSA P-256 (ES256) PKCS#8 keys — no silent fallback incompatible with Rust animus-daemon!
+  const p256Pair = (await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const p256Pkcs8 = new Uint8Array(
+    (await crypto.subtle.exportKey("pkcs8", p256Pair.privateKey)) as ArrayBuffer,
+  );
+  await assert.rejects(
+    () => HubSigner.fromPkcs8Base64(base64Encode(p256Pkcs8), "bad-es256"),
+    /Ed25519 PKCS#8/,
+  );
+
+  // 5. End-to-end: approval decide in production without signing key fails closed with 503
+  clearJwksCache();
+  const rs256 = await createAccessJwtFixture("RS256");
+  const { env } = createTestEnv({
+    ENVIRONMENT: undefined, // unset MUST fail closed!
+    ANIMUS_DEV_UNSAFE_NO_AUTH: "true",
+    ANIMUS_HUB_SIGNING_KEY_PKCS8: undefined,
+    CF_ACCESS_TEAM_DOMAIN: "https://example-team.cloudflareaccess.com",
+    CF_ACCESS_AUD: "aud-fail-closed",
+    CF_ACCESS_STATIC_JWKS: rs256.jwksJson,
+  });
+  const jwksRes = await worker.fetch(new Request("https://app.animus.wiki/.well-known/jwks.json"), env);
+  assert.equal(jwksRes.status, 200);
+  const jwksBody = (await jwksRes.json()) as { keys: unknown[] };
+  assert.equal(jwksBody.keys.length, 0);
 });

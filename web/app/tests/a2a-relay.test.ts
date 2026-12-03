@@ -611,7 +611,7 @@ test("Guarded Approval closure: TASK_STATE_INPUT_REQUIRED -> Hub PKCS#8 attestat
   const stableDaemon = await createMockDaemonIdentity("macbook-stable", "stable");
 
   let receivedApprovalResume: Extract<RelayEnvelope, { type: "a2a.request" }> | null = null;
-  let receivedOpsRequest: Extract<RelayEnvelope, { type: "a2a.request" }> | null = null;
+  let receivedOpsRequest: Extract<RelayEnvelope, { type: "a2a.request" }> | undefined;
   const { ws: firstWs } = await enrollAndConnectDaemon({
     workerFetch: worker.fetch,
     env,
@@ -722,10 +722,10 @@ test("Guarded Approval closure: TASK_STATE_INPUT_REQUIRED -> Hub PKCS#8 attestat
   assert.equal(deployStream.status, 200);
   await readAllSseEvents(deployStream);
   assert.ok(receivedOpsRequest);
+  const opsReq = receivedOpsRequest as Extract<RelayEnvelope, { type: "a2a.request" }>;
   const opsData = (
-    (receivedOpsRequest!.params.message as { parts: Array<{ data?: Record<string, unknown> }> })
-      .parts[0]!.data!
-  );
+    opsReq.params.message as { parts: Array<{ data?: Record<string, unknown> }> }
+  ).parts[0]!.data!;
   assert.equal(opsData.targetChannel, "stable");
   assert.equal(opsData.channel, "stable");
   assert.equal(opsData.sha256Sums, "deadbeef  animus-v0.2.0.tar.gz");
@@ -849,4 +849,243 @@ test("Guarded Approval closure: TASK_STATE_INPUT_REQUIRED -> Hub PKCS#8 attestat
   const updatedRec = listJson2.harnesses.find((h) => h.harnessId === "macbook-stable");
   assert.equal(updatedRec?.health?.daemonVersion, "0.2.0");
   assert.equal(updatedRec?.health?.revertRate, 0.02);
+});
+
+test("DO alarm() periodic GC sweeps expired stream_buffer & zombie inflight_calls during long-lived WS and clears on disconnect", async () => {
+  const { env, sessionStates } = createTestEnv();
+  const id = await createMockDaemonIdentity("gc-dev", "dev");
+  const { ws } = await enrollAndConnectDaemon({ workerFetch: worker.fetch, env, identity: id });
+
+  const doEntry = sessionStates.get("gc-dev")!;
+  // Connecting & authenticating MUST schedule a periodic GC alarm
+  const initialAlarm = doEntry.state.storage.alarmAt;
+  assert.ok(initialAlarm !== null && initialAlarm > Date.now());
+
+  const now = Date.now();
+  // Seed expired + fresh rows in stream_buffer, inflight_calls, and pending_approvals
+  doEntry.state.storage.sql.exec(
+    `INSERT INTO stream_buffer (task_id, seq, event_json, created_at) VALUES (?, ?, ?, ?)`,
+    "task-old",
+    1,
+    JSON.stringify({ statusUpdate: { taskId: "task-old", contextId: "c1", status: { state: "TASK_STATE_WORKING" } } }),
+    now - 20 * 60 * 1000, // 20 min old (> 15 min TTL)
+  );
+  doEntry.state.storage.sql.exec(
+    `INSERT INTO stream_buffer (task_id, seq, event_json, created_at) VALUES (?, ?, ?, ?)`,
+    "task-fresh",
+    1,
+    JSON.stringify({ statusUpdate: { taskId: "task-fresh", contextId: "c1", status: { state: "TASK_STATE_WORKING" } } }),
+    now,
+  );
+  doEntry.state.storage.sql.exec(
+    `INSERT INTO inflight_calls (stream_id, caller_kind, caller_id, a2a_method, task_id, last_seq, created_at, expires_at)
+     VALUES (?, 'http_sse', 'op', 'SendStreamingMessage', 'task-old', 1, ?, ?)`,
+    "stream-zombie",
+    now - 600_000,
+    now - 10_000, // expired
+  );
+  doEntry.state.storage.sql.exec(
+    `INSERT INTO inflight_calls (stream_id, caller_kind, caller_id, a2a_method, task_id, last_seq, created_at, expires_at)
+     VALUES (?, 'http_sse', 'op', 'SendStreamingMessage', 'task-fresh', 1, ?, ?)`,
+    "stream-live",
+    now,
+    now + 300_000, // still active
+  );
+
+  // Trigger periodic alarm while WS remains connected
+  doEntry.state.storage.alarmAt = null;
+  await doEntry.instance.alarm();
+
+  const remainingBuf = doEntry.state.storage.sql
+    .exec(`SELECT task_id FROM stream_buffer`)
+    .toArray() as Array<{ task_id: string }>;
+  assert.deepEqual(
+    remainingBuf.map((r) => r.task_id),
+    ["task-fresh"],
+  );
+
+  const remainingCalls = doEntry.state.storage.sql
+    .exec(`SELECT stream_id FROM inflight_calls`)
+    .toArray() as Array<{ stream_id: string }>;
+  assert.deepEqual(
+    remainingCalls.map((r) => r.stream_id),
+    ["stream-live"],
+  );
+
+  // Alarm MUST reschedule itself while the WebSocket stays connected
+  assert.ok(doEntry.state.storage.alarmAt !== null && doEntry.state.storage.alarmAt > now);
+
+  // Disconnecting the active harness MUST immediately clear SQLite inflight_calls
+  ws.close(1000, "normal");
+  await waitForCondition(
+    () => doEntry.state.storage.sql.exec(`SELECT stream_id FROM inflight_calls`).toArray().length === 0,
+  );
+
+  // Once stream_buffer also expires and 0 sockets remain, alarm() stays idle (no pointless rescheduling)
+  doEntry.state.storage.sql.exec(`DELETE FROM stream_buffer`);
+  doEntry.state.storage.alarmAt = null;
+  await doEntry.instance.alarm();
+  assert.equal(doEntry.state.storage.alarmAt, null);
+});
+
+test("Unified A2A parameter validation across JSON-RPC, HTTP+JSON & Console WS + DELETE /api/v1/acl audit actorId", async () => {
+  const { env } = createTestEnv();
+  const harnessA = await createMockDaemonIdentity("peer-a", "dev");
+  const harnessB = await createMockDaemonIdentity("peer-b", "dev");
+
+  const seenByDaemon: Array<Extract<RelayEnvelope, { type: "a2a.request" }>> = [];
+  await enrollAndConnectDaemon({ workerFetch: worker.fetch, env, identity: harnessA });
+  await enrollAndConnectDaemon({
+    workerFetch: worker.fetch,
+    env,
+    identity: harnessB,
+    onA2aRequest(req, socket) {
+      seenByDaemon.push(req);
+      if (req.streaming) {
+        socket.send(JSON.stringify({ v: 1, type: "a2a.stream_end", streamId: req.streamId, finalSeq: 0 }));
+      } else {
+        socket.send(
+          JSON.stringify({
+            v: 1,
+            type: "a2a.response",
+            streamId: req.streamId,
+            result: { id: req.params.id ?? "t1", echoedParams: req.params, status: { state: "TASK_STATE_WORKING" } },
+          } satisfies RelayEnvelope),
+        );
+      }
+    },
+  });
+
+  // 1. HTTP+JSON GET /tasks/:id rejects invalid historyLength (`abc`, `-1`) with 400 INVALID_PARAMS (zero NaN leak!)
+  for (const badVal of ["abc", "-1", "1.5"]) {
+    const badRes = await worker.fetch(
+      new Request(`https://app.animus.wiki/a2a/peer-b/tasks/t1?historyLength=${badVal}`, {
+        method: "GET",
+        headers: { [A2A_HEADER_VERSION]: "1.0" },
+      }),
+      env,
+    );
+    assert.equal(badRes.status, 400, `historyLength=${badVal} must be rejected`);
+  }
+  const okGetTask = await worker.fetch(
+    new Request("https://app.animus.wiki/a2a/peer-b/tasks/t1?historyLength=3", {
+      method: "GET",
+      headers: { [A2A_HEADER_VERSION]: "1.0" },
+    }),
+    env,
+  );
+  assert.equal(okGetTask.status, 200);
+  const okTaskBody = (await okGetTask.json()) as { echoedParams: { historyLength: number } };
+  assert.strictEqual(okTaskBody.echoedParams.historyLength, 3);
+
+  // 2. Peer ACL skill check enforced identically on BOTH JSON-RPC AND HTTP+JSON (fixing Drift 1!)
+  await worker.fetch(
+    new Request("https://app.animus.wiki/api/v1/acl", {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-animus-dev-user": "alice-operator" },
+      body: JSON.stringify({
+        callerHarnessId: "peer-a",
+        targetHarnessId: "peer-b",
+        allowedSkills: ["coding-session"],
+      }),
+    }),
+    env,
+  );
+
+  const audience = "https://app.animus.wiki/a2a/peer-b";
+  const forbiddenRestBody = JSON.stringify({
+    tenant: "peer-b",
+    skill: "secret-admin-skill",
+    message: { messageId: "m-skill-1", role: "ROLE_USER", parts: [{ text: "hello" }] },
+  });
+  const jwtForbiddenRest = await harnessA.createPeerJwt(
+    audience,
+    new TextEncoder().encode(forbiddenRestBody),
+  );
+  const restSkillDenied = await worker.fetch(
+    new Request("https://app.animus.wiki/a2a/peer-b/message:send", {
+      method: "POST",
+      headers: {
+        "content-type": A2A_MEDIA_TYPE,
+        [A2A_HEADER_VERSION]: "1.0",
+        authorization: `Bearer ${jwtForbiddenRest}`,
+      },
+      body: forbiddenRestBody,
+    }),
+    env,
+  );
+  assert.equal(restSkillDenied.status, 403, "HTTP+JSON must enforce params.skill ACL identically to JSON-RPC");
+
+  const allowedRestBody = JSON.stringify({
+    tenant: "peer-b",
+    skill: "coding-session",
+    message: { messageId: "m-skill-2", role: "ROLE_USER", parts: [{ text: "hello" }] },
+  });
+  const jwtAllowedRest = await harnessA.createPeerJwt(
+    audience,
+    new TextEncoder().encode(allowedRestBody),
+  );
+  const restSkillOk = await worker.fetch(
+    new Request("https://app.animus.wiki/a2a/peer-b/message:send", {
+      method: "POST",
+      headers: {
+        "content-type": A2A_MEDIA_TYPE,
+        [A2A_HEADER_VERSION]: "1.0",
+        authorization: `Bearer ${jwtAllowedRest}`,
+      },
+      body: allowedRestBody,
+    }),
+    env,
+  );
+  assert.equal(restSkillOk.status, 200);
+
+  // 3. Console WS `a2a.send` goes through unified validation & STREAMING_A2A_METHODS (including SubscribeToTask!)
+  const ticketRes = await worker.fetch(
+    new Request("https://app.animus.wiki/api/v1/ws-ticket", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-animus-dev-user": "alice-operator" },
+      body: JSON.stringify({ targetScope: "harness:peer-b" }),
+    }),
+    env,
+  );
+  const { ticket } = (await ticketRes.json()) as { ticket: string };
+  const consoleRes = await worker.fetch(
+    new Request("https://app.animus.wiki/api/v1/harnesses/peer-b/ws", {
+      headers: { "sec-websocket-protocol": `animus-v1, animus-ticket.${ticket}` },
+    }),
+    env,
+  );
+  const consoleWs = (consoleRes as unknown as { webSocket: { send: (s: string) => void; received: string[] } }).webSocket;
+  await waitForCondition(() => consoleWs.received.length >= 1);
+
+  const daemonCountBefore = seenByDaemon.length;
+  // Invalid method rejected locally on Console WS
+  consoleWs.send(JSON.stringify({ type: "a2a.send", method: "message/send", params: {} }));
+  await waitForCondition(() => consoleWs.received.some((m) => m.includes("METHOD_NOT_FOUND")));
+  assert.equal(seenByDaemon.length, daemonCountBefore);
+
+  // Valid SubscribeToTask sets streaming: true and caller.kind === "human"
+  consoleWs.send(
+    JSON.stringify({ type: "a2a.send", method: A2A_METHODS.SUBSCRIBE_TO_TASK, params: { id: "t-sub-1" } }),
+  );
+  await waitForCondition(() => seenByDaemon.length === daemonCountBefore + 1);
+  const forwardedSub = seenByDaemon[seenByDaemon.length - 1]!;
+  assert.equal(forwardedSub.method, A2A_METHODS.SUBSCRIBE_TO_TASK);
+  assert.equal(forwardedSub.streaming, true);
+  assert.equal(forwardedSub.caller.kind, "human");
+  assert.equal(forwardedSub.caller.id, "alice-operator");
+
+  // 4. DELETE /api/v1/acl records authentic `human.id` in audit log
+  const delRes = await worker.fetch(
+    new Request("https://app.animus.wiki/api/v1/acl?callerHarnessId=peer-a&targetHarnessId=peer-b", {
+      method: "DELETE",
+      headers: { "x-animus-dev-user": "alice-operator" },
+    }),
+    env,
+  );
+  assert.equal(delRes.status, 200);
+  const auditRes = await worker.fetch(new Request("https://app.animus.wiki/api/v1/audit"), env);
+  const auditBody = (await auditRes.json()) as { entries: Array<{ action: string; actorId: string }> };
+  const delAudit = auditBody.entries.find((e) => e.action === "acl.delete");
+  assert.equal(delAudit?.actorId, "alice-operator");
 });

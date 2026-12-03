@@ -201,3 +201,250 @@ test("scripts/deploy-cf.mjs config generation, JSONC parsing, zero-pollution & -
     assert.equal(existsSync(resolve(REPO_ROOT, "web/app/.wrangler.deploy.jsonc")), false);
   }
 });
+
+test("SPA Tier 2 delegated window.message listener zero-leak & incremental append-only chat rendering", async () => {
+  // Ensure dist/ is built so browser modules (dist/genui.js, dist/views/chat.js) can be imported directly
+  const distGenuiPath = resolve(REPO_ROOT, "web/app/dist/genui.js");
+  if (!existsSync(distGenuiPath)) {
+    execFileSync(process.execPath, [resolve(REPO_ROOT, "web/app/scripts/build.mjs")], {
+      cwd: resolve(REPO_ROOT, "web/app"),
+      stdio: "pipe",
+    });
+  }
+
+  // Minimal DOM + Window harness to test real SPA modules deterministically under Node 22
+  class FakeElement {
+    tagName: string;
+    className = "";
+    dataset: Record<string, string> = {};
+    style: Record<string, string> = {};
+    attributes = new Map<string, string>();
+    children: FakeElement[] = [];
+    parentNode: FakeElement | null = null;
+    isConnected = false;
+    srcdoc = "";
+    contentWindow: Record<string, unknown> | null = null;
+    scrollTop = 0;
+    scrollHeight = 100;
+    private _textContent = "";
+
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+      if (this.tagName === "IFRAME") {
+        this.contentWindow = { __iframeRef: this };
+      }
+    }
+
+    get textContent(): string {
+      return this._textContent;
+    }
+
+    set textContent(v: string) {
+      this._textContent = v;
+      if (v === "") {
+        for (const c of this.children) {
+          c.setConnectedRecursive(false);
+          c.parentNode = null;
+        }
+        this.children = [];
+      }
+    }
+
+    setConnectedRecursive(connected: boolean): void {
+      this.isConnected = connected;
+      for (const c of this.children) c.setConnectedRecursive(connected);
+    }
+
+    setAttribute(k: string, v: string): void {
+      this.attributes.set(k, v);
+    }
+
+    addEventListener(): void {
+      // No-op for unit mock
+    }
+
+    appendChild(child: FakeElement): FakeElement {
+      child.parentNode = this;
+      this.children.push(child);
+      child.setConnectedRecursive(this.isConnected);
+      return child;
+    }
+
+    append(...nodes: FakeElement[]): void {
+      for (const n of nodes) this.appendChild(n);
+    }
+
+    remove(): void {
+      if (this.parentNode) {
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      }
+      this.parentNode = null;
+      this.setConnectedRecursive(false);
+    }
+
+    querySelector(selector: string): FakeElement | null {
+      const cls = selector.startsWith(".") ? selector.slice(1) : "";
+      for (const c of this.children) {
+        if (cls && c.className.split(/\s+/).includes(cls)) return c;
+        const found = c.querySelector(selector);
+        if (found) return found;
+      }
+      return null;
+    }
+
+    querySelectorAll(selector: string): FakeElement[] {
+      const out: FakeElement[] = [];
+      const [tagPart, clsPart] = selector.split(".");
+      for (const c of this.children) {
+        const tagOk = !tagPart || c.tagName === tagPart.toUpperCase();
+        const clsOk = !clsPart || c.className.split(/\s+/).includes(clsPart);
+        if (tagOk && clsOk) out.push(c);
+        out.push(...c.querySelectorAll(selector));
+      }
+      return out;
+    }
+  }
+
+  let iframeCreatedCount = 0;
+  const windowMessageListeners: Array<(ev: unknown) => void> = [];
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevDoc = g.document;
+  const prevWin = g.window;
+
+  const chatContainer = new FakeElement("div");
+  chatContainer.isConnected = true;
+
+  g.document = {
+    createElement(tag: string) {
+      if (tag.toLowerCase() === "iframe") iframeCreatedCount += 1;
+      return new FakeElement(tag);
+    },
+    getElementById(id: string) {
+      return id === "chat-stream" ? chatContainer : null;
+    },
+  };
+  g.window = {
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      if (type === "message") windowMessageListeners.push(fn);
+    },
+    confirm: () => true,
+  };
+
+  try {
+    const genuiMod = (await import(resolve(REPO_ROOT, "web/app/dist/genui.js"))) as {
+      renderTier2Widget: (w: unknown, cb: (e: unknown) => void) => FakeElement;
+      getRegisteredTier2WidgetCount: () => number;
+    };
+    const chatMod = (await import(resolve(REPO_ROOT, "web/app/dist/views/chat.js"))) as {
+      appendChatMessage: (entry: unknown, cb: (e: unknown) => void, container?: unknown) => void;
+      clearChatStream: (cb: (e: unknown) => void, container?: unknown) => void;
+    };
+
+    const actions: Array<{ actionId: string; widgetId?: string; payload?: unknown }> = [];
+    const onAction = (evt: unknown) => actions.push(evt as { actionId: string; widgetId?: string; payload?: unknown });
+
+    // 1. Append a Tier 2 widget message into chat stream
+    chatMod.appendChatMessage(
+      {
+        artifactId: "art-tier2-1",
+        role: "ROLE_AGENT",
+        harnessId: "dev-1",
+        tier2: {
+          kind: "html_widget",
+          widgetId: "w-1",
+          title: "Sparkline",
+          summary: "Offline SVG",
+          html: "<svg viewBox=\"0 0 10 10\"></svg>",
+        },
+        ts: Date.now(),
+      },
+      onAction,
+      chatContainer,
+    );
+
+    const firstIframe = chatContainer.querySelectorAll("iframe.tier2-iframe")[0]!;
+    assert.ok(firstIframe);
+    assert.equal(firstIframe.attributes.get("sandbox"), "allow-scripts");
+    assert.equal(iframeCreatedCount, 1);
+    assert.equal(windowMessageListeners.length, 1, "MUST install exactly ONE delegated window.message listener");
+
+    // 2. Append 5 subsequent messages & update an existing message -> Tier 2 iframe MUST NEVER be recreated!
+    for (let i = 0; i < 5; i++) {
+      chatMod.appendChatMessage(
+        {
+          messageId: `msg-${i}`,
+          role: "ROLE_AGENT",
+          harnessId: "dev-1",
+          text: `Stream chunk ${i}`,
+          ts: Date.now(),
+        },
+        onAction,
+        chatContainer,
+      );
+    }
+    chatMod.appendChatMessage(
+      {
+        messageId: "msg-0",
+        role: "ROLE_AGENT",
+        harnessId: "dev-1",
+        state: "TASK_STATE_COMPLETED",
+        text: "Stream chunk 0 (updated)",
+        ts: Date.now(),
+      },
+      onAction,
+      chatContainer,
+    );
+
+    const iframesAfter = chatContainer.querySelectorAll("iframe.tier2-iframe");
+    assert.equal(iframesAfter.length, 1);
+    assert.strictEqual(iframesAfter[0], firstIframe, "Existing Tier 2 iframe DOM node MUST be preserved across new messages");
+    assert.equal(iframeCreatedCount, 1, "Zero iframe rebuilds permitted on incremental chat append");
+
+    // 3. Render 8 additional Tier 2 widgets -> STILL only 1 global window.message listener!
+    const extraIframes: FakeElement[] = [];
+    for (let i = 0; i < 8; i++) {
+      const card = genuiMod.renderTier2Widget(
+        {
+          kind: "html_widget",
+          widgetId: `extra-${i}`,
+          title: `Extra ${i}`,
+          summary: "Offline",
+          html: "<p>ok</p>",
+        },
+        onAction,
+      );
+      chatContainer.appendChild(card);
+      extraIframes.push(card.querySelectorAll("iframe.tier2-iframe")[0]!);
+    }
+    assert.equal(
+      windowMessageListeners.length,
+      1,
+      "Global window.message listener count MUST remain O(1) = 1 across 9 Tier 2 widgets",
+    );
+    assert.equal(genuiMod.getRegisteredTier2WidgetCount(), 9);
+
+    // 4. Delegated listener routes strictly by contentWindow & rejects spoofed source
+    const listener = windowMessageListeners[0]!;
+    listener({
+      source: extraIframes[3]!.contentWindow,
+      data: { type: "animus.action", widgetId: "extra-3", actionId: "ping.widget", payload: { n: 3 } },
+    });
+    listener({
+      source: { unknownWindow: true },
+      data: { type: "animus.action", widgetId: "extra-3", actionId: "spoofed", payload: null },
+    });
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0]?.actionId, "ping.widget");
+    assert.equal(actions[0]?.widgetId, "extra-3");
+
+    // 5. Clearing chat disposes all registered Tier 2 widget handlers -> 0 retained references!
+    chatMod.clearChatStream(onAction, chatContainer);
+    assert.equal(genuiMod.getRegisteredTier2WidgetCount(), 0);
+  } finally {
+    if (prevDoc === undefined) delete g.document;
+    else g.document = prevDoc;
+    if (prevWin === undefined) delete g.window;
+    else g.window = prevWin;
+  }
+});
