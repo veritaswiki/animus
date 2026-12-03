@@ -9,10 +9,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/terminal"
 	mygoupdater "github.com/egoist/mygo/plugins/updater"
 
-	"github.com/veritaswiki/animus/desktop/internal/channel"
 	"github.com/veritaswiki/animus/desktop/internal/daemon"
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 	"github.com/veritaswiki/animus/desktop/internal/updater"
@@ -82,7 +80,16 @@ func (s *Studio) sendUserMessage(text string) {
 	sess.Meter.InputTokens += uint64(len(text)*4 + 320)
 
 	if s.client.Mode() == daemon.ModeOffline {
+		if s.meshTargetLocked {
+			s.dispatchMeshPrompt(s.selectedMeshAction, text)
+			return
+		}
 		sess.Items = append(sess.Items, buildOfflineEchoItem(s.spec, sess.GenUiMode, text, nowLabel))
+		return
+	}
+
+	if s.meshConnected || s.meshTargetLocked {
+		s.dispatchMeshPrompt(s.selectedMeshAction, text)
 		return
 	}
 
@@ -224,7 +231,7 @@ func (s *Studio) handleCardAction(btn protocol.ActionButton) {
 		s.triggerContextRollover()
 	case "inspect-fleet":
 		s.showInspector = true
-		s.inspectorTab = 2
+		s.inspectorTab = InspectorTabFleet
 	default:
 		s.setNotice(ToneInfo, "Triggered action: "+btn.Label)
 	}
@@ -284,7 +291,7 @@ func (s *Studio) selectFleetTarget(tgt daemon.Target) {
 	case daemon.ModeRelay:
 		s.relayURL = tgt.Address
 		s.showInspector = true
-		s.inspectorTab = 2
+		s.inspectorTab = InspectorTabFleet
 		s.connectRelay()
 	}
 }
@@ -377,26 +384,5 @@ func (s *Studio) refreshRollbackStatus() {
 }
 
 func (s *Studio) toggleTerminal() {
-	if s.term != nil {
-		_ = s.term.Close()
-		s.term = nil
-		s.termStatus = "Terminal closed."
-		return
-	}
-	if err := terminal.Load(); err != nil {
-		s.termStatus = "Ghostty VT unavailable in this environment: " + err.Error()
-		return
-	}
-	term, err := terminal.New(terminal.Options{
-		Env: []string{
-			channel.EnvChannel + "=" + string(s.spec.Channel),
-			channel.EnvProfileDir + "=" + s.spec.ProfileDir,
-		},
-	})
-	if err != nil {
-		s.termStatus = "Terminal spawn failed: " + err.Error()
-		return
-	}
-	s.term = term
-	s.termStatus = fmt.Sprintf("Ghostty VT active (%s channel env injected)", s.spec.Channel)
+	s.termStatus = s.term.toggle(s.spec)
 }

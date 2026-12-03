@@ -2,7 +2,9 @@ package uiapp
 
 import (
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/veritaswiki/animus/desktop/internal/daemon"
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
@@ -44,14 +46,19 @@ type SessionRecord struct {
 
 // StateSnapshot provides a concurrency-safe read-only summary of Studio state.
 type StateSnapshot struct {
-	ConnMode        daemon.TransportMode
-	Reconnecting    bool
-	SelectedTarget  string
-	ActiveSessionID string
-	StatusMessage   string
-	NoticeLevel     Tone
-	Streaming       bool
-	Closed          bool
+	ConnMode             daemon.TransportMode
+	Reconnecting         bool
+	SelectedTarget       string
+	SelectedMeshHostID   string
+	SelectedMeshAgentID  string
+	SelectedMeshProvider protocol.AcpProviderKind
+	MeshAction           protocol.MeshControlAction
+	MeshConnected        bool
+	ActiveSessionID      string
+	StatusMessage        string
+	NoticeLevel          Tone
+	Streaming            bool
+	Closed               bool
 }
 
 // ConnectionMode returns the single canonical transport mode owned by daemon.Client.
@@ -68,11 +75,16 @@ func (s *Studio) Snapshot() StateSnapshot {
 		defer s.headlessMu.Unlock()
 	}
 	snap := StateSnapshot{
-		ConnMode:       mode,
-		Reconnecting:   s.reconnecting,
-		SelectedTarget: s.selectedTarget,
-		Streaming:      s.streaming,
-		Closed:         closed,
+		ConnMode:             mode,
+		Reconnecting:         s.reconnecting,
+		SelectedTarget:       s.selectedTarget,
+		SelectedMeshHostID:   s.selectedMeshHostID,
+		SelectedMeshAgentID:  s.selectedMeshAgentID,
+		SelectedMeshProvider: s.selectedMeshProvider,
+		MeshAction:           s.selectedMeshAction,
+		MeshConnected:        s.meshConnected,
+		Streaming:            s.streaming,
+		Closed:               closed,
 	}
 	if len(s.sessions) > 0 && s.activeSessIdx >= 0 && s.activeSessIdx < len(s.sessions) {
 		snap.ActiveSessionID = s.sessions[s.activeSessIdx].ID
@@ -268,4 +280,223 @@ func shortDigest(sha string) string {
 
 func nextSessionSeqID(prefix string, count int) string {
 	return fmt.Sprintf("%s-%d", prefix, count+1)
+}
+
+// --- v0.2.0 Mesh, AI Memory & Self-PR State Helpers ---
+
+func (s *Studio) meshTotals() (onlineHosts, totalAgents int) {
+	for _, h := range s.meshHosts {
+		if h.Online {
+			onlineHosts++
+		}
+		totalAgents += len(h.Agents)
+	}
+	return onlineHosts, totalAgents
+}
+
+func (s *Studio) activeMeshHost() *protocol.MeshHostSummary {
+	for i := range s.meshHosts {
+		if s.meshHosts[i].HostID == s.selectedMeshHostID {
+			return &s.meshHosts[i]
+		}
+	}
+	if len(s.meshHosts) > 0 {
+		return &s.meshHosts[0]
+	}
+	return nil
+}
+
+func (s *Studio) activeMeshAgent() *protocol.MeshAgentDescriptor {
+	host := s.activeMeshHost()
+	if host == nil {
+		return nil
+	}
+	for i := range host.Agents {
+		if host.Agents[i].AgentID == s.selectedMeshAgentID {
+			return &host.Agents[i]
+		}
+	}
+	for i := range host.Agents {
+		if host.Agents[i].Provider == s.selectedMeshProvider {
+			return &host.Agents[i]
+		}
+	}
+	if len(host.Agents) > 0 {
+		return &host.Agents[0]
+	}
+	return nil
+}
+
+func (s *Studio) selectMeshHost(hostID string) {
+	for i := range s.meshHosts {
+		h := &s.meshHosts[i]
+		if h.HostID != hostID {
+			continue
+		}
+		s.expandedMeshHostID = h.HostID
+		s.selectedMeshHostID = h.HostID
+		s.meshTargetLocked = true
+		// Keep currently selected agent if it belongs to this host; otherwise pick best ready agent.
+		found := false
+		for _, a := range h.Agents {
+			if a.AgentID == s.selectedMeshAgentID {
+				s.selectedMeshProvider = a.Provider
+				found = true
+				break
+			}
+		}
+		if !found && len(h.Agents) > 0 {
+			pick := h.Agents[0]
+			for _, a := range h.Agents {
+				if a.Available && a.Status == protocol.MeshAgentReady {
+					pick = a
+					break
+				}
+			}
+			s.selectedMeshAgentID = pick.AgentID
+			s.selectedMeshProvider = pick.Provider
+		}
+		return
+	}
+}
+
+func (s *Studio) selectMeshAgent(hostID string, agent protocol.MeshAgentDescriptor) {
+	s.expandedMeshHostID = hostID
+	s.selectedMeshHostID = hostID
+	s.selectedMeshAgentID = agent.AgentID
+	s.selectedMeshProvider = agent.Provider
+	s.meshTargetLocked = true
+	s.setNotice(ToneInfo, fmt.Sprintf("Locked Mesh target: %s · %s", hostID, agent.Provider.DisplayLabel()))
+}
+
+func (s *Studio) applyMeshHostsResponse(resp *protocol.MeshHostsResponse) {
+	if resp == nil {
+		return
+	}
+	s.meshLocalHostID = resp.LocalHostID
+	s.meshHosts = append([]protocol.MeshHostSummary(nil), resp.Hosts...)
+	if len(s.meshHosts) == 0 {
+		return
+	}
+	// Preserve existing selection when still present in live topology.
+	for _, h := range s.meshHosts {
+		if h.HostID == s.selectedMeshHostID {
+			if s.expandedMeshHostID == "" {
+				s.expandedMeshHostID = h.HostID
+			}
+			return
+		}
+	}
+	// Default to localHostId or first online host.
+	pickHost := s.meshHosts[0]
+	for _, h := range s.meshHosts {
+		if h.HostID == resp.LocalHostID {
+			pickHost = h
+			break
+		}
+	}
+	s.selectedMeshHostID = pickHost.HostID
+	s.expandedMeshHostID = pickHost.HostID
+	if len(pickHost.Agents) > 0 {
+		s.selectedMeshAgentID = pickHost.Agents[0].AgentID
+		s.selectedMeshProvider = pickHost.Agents[0].Provider
+	}
+}
+
+func (s *Studio) applyHostAgentsResponse(resp *protocol.MeshAgentsResponse) {
+	if resp == nil {
+		return
+	}
+	for i := range s.meshHosts {
+		if s.meshHosts[i].HostID == resp.HostID {
+			s.meshHosts[i].Agents = append([]protocol.MeshAgentDescriptor(nil), resp.Agents...)
+			if s.selectedMeshHostID == resp.HostID && len(resp.Agents) > 0 {
+				matched := false
+				for _, a := range resp.Agents {
+					if a.AgentID == s.selectedMeshAgentID {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					s.selectedMeshAgentID = resp.Agents[0].AgentID
+					s.selectedMeshProvider = resp.Agents[0].Provider
+				}
+			}
+			return
+		}
+	}
+}
+
+func (s *Studio) applyMeshDispatchResponse(action protocol.MeshControlAction, resp *protocol.MeshDispatchResponse) {
+	if resp == nil {
+		return
+	}
+	s.streaming = false
+	s.lastDispatchLatencyMs = resp.LatencyMs
+	nowLabel := time.Now().Format("15:04")
+
+	sess := s.activeSession()
+	if action == protocol.MeshActionFork && resp.SessionID != "" && resp.SessionID != sess.ID {
+		sess = s.findOrCreateSession(resp.SessionID, sess.GenUiMode)
+		sess.Title = fmt.Sprintf("Fork · %s (%s)", resp.HostID, resp.Provider.DisplayLabel())
+	} else if resp.SessionID != "" && strings.HasPrefix(sess.ID, "sess-") && !strings.HasPrefix(resp.SessionID, "sess-welcome") {
+		sess.ID = resp.SessionID
+		sess.Meter.SessionID = resp.SessionID
+	}
+
+	author := fmt.Sprintf("%s · %s", resp.HostID, resp.Provider.DisplayLabel())
+	if resp.Reply != nil && strings.TrimSpace(*resp.Reply) != "" {
+		sess.Items = append(sess.Items, &TimelineItem{
+			ID:        fmt.Sprintf("mesh-reply-%s-%d", resp.DispatchID, len(sess.Items)),
+			Kind:      TimelineMarkdown,
+			Author:    author,
+			Timestamp: nowLabel,
+			Markdown:  *resp.Reply,
+			Done:      true,
+		})
+	}
+	for i := range resp.GenUiCards {
+		cardCopy := resp.GenUiCards[i]
+		sess.Items = append(sess.Items, &TimelineItem{
+			ID:        fmt.Sprintf("mesh-card-%s-%d-%d", resp.DispatchID, i, len(sess.Items)),
+			Kind:      TimelineCard,
+			Author:    author,
+			Timestamp: nowLabel,
+			Card:      &cardCopy,
+			Done:      true,
+		})
+	}
+	if resp.Error != nil && strings.TrimSpace(*resp.Error) != "" {
+		s.setNotice(ToneDanger, fmt.Sprintf("Mesh %s error (%s): %s", action, resp.HostID, *resp.Error))
+		return
+	}
+	s.setNotice(ToneSuccess, fmt.Sprintf("Mesh %s %s on %s/%s (%dms)", action, resp.Status, resp.HostID, resp.Provider, resp.LatencyMs))
+}
+
+func (s *Studio) sortedCausalEdges(limit int) []protocol.CausalMemoryEdge {
+	if s.memoryGraph == nil || len(s.memoryGraph.Edges) == 0 {
+		return nil
+	}
+	edges := append([]protocol.CausalMemoryEdge(nil), s.memoryGraph.Edges...)
+	sort.SliceStable(edges, func(i, j int) bool {
+		if edges[i].UtilityScore != edges[j].UtilityScore {
+			return edges[i].UtilityScore > edges[j].UtilityScore
+		}
+		return edges[i].PreventedFailures > edges[j].PreventedFailures
+	})
+	if limit > 0 && len(edges) > limit {
+		edges = edges[:limit]
+	}
+	return edges
+}
+
+func (s *Studio) selectedSelfPrRun() *protocol.SelfPrRun {
+	if len(s.selfImproveRuns) == 0 {
+		return nil
+	}
+	if s.selectedSelfPrIdx < 0 || s.selectedSelfPrIdx >= len(s.selfImproveRuns) {
+		s.selectedSelfPrIdx = 0
+	}
+	return &s.selfImproveRuns[s.selectedSelfPrIdx]
 }

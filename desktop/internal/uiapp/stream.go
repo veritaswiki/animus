@@ -140,6 +140,27 @@ func (s *Studio) syncConnectedDaemonMetadata(ctx context.Context) {
 			s.opsStatus = ops
 		})
 	}
+	if hosts, err := s.client.ListMeshHosts(ctx); err == nil && hosts != nil {
+		s.RunOnUI(func() {
+			s.meshConnected = true
+			s.applyMeshHostsResponse(hosts)
+		})
+	}
+	if frame, err := s.client.GetMemoryFrame(ctx, 0, ""); err == nil && frame != nil {
+		s.RunOnUI(func() {
+			s.memoryFrame = frame
+		})
+	}
+	if graph, err := s.client.GetMemoryGraph(ctx); err == nil && graph != nil {
+		s.RunOnUI(func() {
+			s.memoryGraph = graph
+		})
+	}
+	if runs, err := s.client.ListSelfImproveRuns(ctx); err == nil && runs != nil {
+		s.RunOnUI(func() {
+			s.selfImproveRuns = runs.Runs
+		})
+	}
 	s.syncPendingApprovals(ctx)
 }
 

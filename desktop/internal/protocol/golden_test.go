@@ -627,3 +627,172 @@ func TestGoldenApprovalAttestationEd25519AndJCS(t *testing.T) {
 		}
 	}
 }
+
+func TestGoldenV02MeshMemoryEvolve(t *testing.T) {
+	raw := readGoldenFile(t, "v02-mesh-memory-evolve.json")
+	var fixture struct {
+		SchemaVersion string `json:"schemaVersion"`
+		AcpProviders  []struct {
+			Provider              AcpProviderKind         `json:"provider"`
+			WireName              string                  `json:"wireName"`
+			ForbidCustomAgentFlag bool                    `json:"forbidCustomAgentFlag"`
+			DefaultCapabilities   AcpProviderCapabilities `json:"defaultCapabilities"`
+		} `json:"acpProviders"`
+		MeshControlActions        []MeshControlAction `json:"meshControlActions"`
+		MeshHostSummary           json.RawMessage     `json:"meshHostSummary"`
+		MeshHostsResponse         json.RawMessage     `json:"meshHostsResponse"`
+		MeshAgentsResponse        json.RawMessage     `json:"meshAgentsResponse"`
+		MeshDispatchRequest       json.RawMessage     `json:"meshDispatchRequest"`
+		MeshSessionControlRequest json.RawMessage     `json:"meshSessionControlRequest"`
+		MeshDispatchResponse      json.RawMessage     `json:"meshDispatchResponse"`
+		HotReloadRequest          json.RawMessage     `json:"hotReloadRequest"`
+		HotReloadReport           json.RawMessage     `json:"hotReloadReport"`
+		AiMemoryFrame             json.RawMessage     `json:"aiMemoryFrame"`
+		AiMemoryFrameInvalidCases []json.RawMessage   `json:"aiMemoryFrameInvalidCases"`
+		CausalMemoryEdge          json.RawMessage     `json:"causalMemoryEdge"`
+		SkillIndexEntry           json.RawMessage     `json:"skillIndexEntry"`
+		MemoryGraphResponse       json.RawMessage     `json:"memoryGraphResponse"`
+		MemoryDecayRequest        json.RawMessage     `json:"memoryDecayRequest"`
+		MemoryDecayReport         json.RawMessage     `json:"memoryDecayReport"`
+		SelfImproveRequest        json.RawMessage     `json:"selfImproveRequest"`
+		SelfPrRun                 json.RawMessage     `json:"selfPrRun"`
+		SelfPrRunInvalidCases     []json.RawMessage   `json:"selfPrRunInvalidCases"`
+		SelfImproveResponse       json.RawMessage     `json:"selfImproveResponse"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("unmarshal v02-mesh-memory-evolve.json: %v", err)
+	}
+
+	// 1. All 6 AcpProviderKind descriptors & Antigravity guardrail.
+	allProviders := AllAcpProviders()
+	if len(fixture.AcpProviders) != len(allProviders) {
+		t.Fatalf("acpProviders count = %d, want %d", len(fixture.AcpProviders), len(allProviders))
+	}
+	for i, entry := range fixture.AcpProviders {
+		if entry.Provider != allProviders[i] || string(entry.Provider) != entry.WireName {
+			t.Errorf("acpProviders[%d] mismatch: got (%q, %q), want %q", i, entry.Provider, entry.WireName, allProviders[i])
+		}
+		if entry.Provider.ForbidCustomAgentFlag() != entry.ForbidCustomAgentFlag {
+			t.Errorf("provider %q ForbidCustomAgentFlag = %v, want %v", entry.Provider, entry.Provider.ForbidCustomAgentFlag(), entry.ForbidCustomAgentFlag)
+		}
+		if entry.Provider.DefaultCapabilities() != entry.DefaultCapabilities {
+			t.Errorf("provider %q DefaultCapabilities = %+v, want %+v", entry.Provider, entry.Provider.DefaultCapabilities(), entry.DefaultCapabilities)
+		}
+	}
+	if !AcpProviderAntigravity.ForbidCustomAgentFlag() {
+		t.Fatal("antigravity must unconditionally forbid custom agent flags")
+	}
+
+	// 2. All 6 MeshControlAction verbs.
+	if !reflect.DeepEqual(fixture.MeshControlActions, AllMeshControlActions()) {
+		t.Fatalf("meshControlActions = %v, want %v", fixture.MeshControlActions, AllMeshControlActions())
+	}
+
+	roundtrip := func(name string, in json.RawMessage, target any) {
+		t.Helper()
+		if err := json.Unmarshal(in, target); err != nil {
+			t.Fatalf("unmarshal %s: %v", name, err)
+		}
+		out, err := json.Marshal(target)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", name, err)
+		}
+		assertJSONSemanticallyEqual(t, name, in, out)
+	}
+
+	// 3. Mesh & HotReload DTO round-trips.
+	var hostSummary MeshHostSummary
+	roundtrip("meshHostSummary", fixture.MeshHostSummary, &hostSummary)
+
+	var hostsResp MeshHostsResponse
+	roundtrip("meshHostsResponse", fixture.MeshHostsResponse, &hostsResp)
+
+	var agentsResp MeshAgentsResponse
+	roundtrip("meshAgentsResponse", fixture.MeshAgentsResponse, &agentsResp)
+
+	var dispatchReq MeshDispatchRequest
+	roundtrip("meshDispatchRequest", fixture.MeshDispatchRequest, &dispatchReq)
+
+	var sessionCtrlReq MeshSessionControlRequest
+	roundtrip("meshSessionControlRequest", fixture.MeshSessionControlRequest, &sessionCtrlReq)
+
+	var dispatchResp MeshDispatchResponse
+	roundtrip("meshDispatchResponse", fixture.MeshDispatchResponse, &dispatchResp)
+	if len(dispatchResp.GenUiCards) != 1 || len(dispatchResp.GenUiCards[0].Blocks) != 1 {
+		t.Fatalf("expected 1 Tier 1 GenUiCard in meshDispatchResponse, got %+v", dispatchResp.GenUiCards)
+	}
+
+	var hotReloadReq HotReloadRequest
+	roundtrip("hotReloadRequest", fixture.HotReloadRequest, &hotReloadReq)
+
+	var hotReloadReport HotReloadReport
+	roundtrip("hotReloadReport", fixture.HotReloadReport, &hotReloadReport)
+
+	// 4. AI Memory DTO round-trips + budget/prefix-hash invariant verification.
+	var frame AiMemoryFrame
+	roundtrip("aiMemoryFrame", fixture.AiMemoryFrame, &frame)
+	if !frame.ValidateBudget() {
+		t.Fatalf("valid golden AiMemoryFrame failed ValidateBudget(): %+v", frame)
+	}
+	if gotHash := frame.ComputeStablePrefixHash(); gotHash != frame.PrefixHash {
+		t.Fatalf("ComputeStablePrefixHash() = %q, want %q", gotHash, frame.PrefixHash)
+	}
+	if len(fixture.AiMemoryFrameInvalidCases) != 2 {
+		t.Fatalf("expected 2 invalid AiMemoryFrame cases, got %d", len(fixture.AiMemoryFrameInvalidCases))
+	}
+	for i, rawBad := range fixture.AiMemoryFrameInvalidCases {
+		var bad AiMemoryFrame
+		if err := json.Unmarshal(rawBad, &bad); err != nil {
+			t.Fatalf("unmarshal aiMemoryFrameInvalidCases[%d]: %v", i, err)
+		}
+		if bad.ValidateBudget() {
+			t.Errorf("invalid AiMemoryFrame %q unexpectedly passed ValidateBudget()", bad.FrameID)
+		}
+	}
+
+	var edge CausalMemoryEdge
+	roundtrip("causalMemoryEdge", fixture.CausalMemoryEdge, &edge)
+	if !edge.IsEligibleForFederatedPromotion() {
+		t.Fatal("attributed golden CausalMemoryEdge must be eligible for federated promotion")
+	}
+
+	var skill SkillIndexEntry
+	roundtrip("skillIndexEntry", fixture.SkillIndexEntry, &skill)
+
+	var graph MemoryGraphResponse
+	roundtrip("memoryGraphResponse", fixture.MemoryGraphResponse, &graph)
+
+	var decayReq MemoryDecayRequest
+	roundtrip("memoryDecayRequest", fixture.MemoryDecayRequest, &decayReq)
+
+	var decayReport MemoryDecayReport
+	roundtrip("memoryDecayReport", fixture.MemoryDecayReport, &decayReport)
+
+	// 5. Self-Improve & Self-PR DTO round-trips + 4-layer gate verification.
+	var improveReq SelfImproveRequest
+	roundtrip("selfImproveRequest", fixture.SelfImproveRequest, &improveReq)
+	if !improveReq.DryRun || improveReq.AutoOpenPR {
+		t.Fatalf("golden selfImproveRequest must default to fail-safe dryRun=true autoOpenPr=false: %+v", improveReq)
+	}
+
+	var run SelfPrRun
+	roundtrip("selfPrRun", fixture.SelfPrRun, &run)
+	if !run.AllGatesPassed() {
+		t.Fatalf("valid golden SelfPrRun failed AllGatesPassed(): %+v", run)
+	}
+	if len(fixture.SelfPrRunInvalidCases) != 3 {
+		t.Fatalf("expected 3 invalid SelfPrRun cases, got %d", len(fixture.SelfPrRunInvalidCases))
+	}
+	for i, rawBad := range fixture.SelfPrRunInvalidCases {
+		var bad SelfPrRun
+		if err := json.Unmarshal(rawBad, &bad); err != nil {
+			t.Fatalf("unmarshal selfPrRunInvalidCases[%d]: %v", i, err)
+		}
+		if bad.AllGatesPassed() {
+			t.Errorf("invalid SelfPrRun %q unexpectedly passed AllGatesPassed()", bad.RunID)
+		}
+	}
+
+	var improveResp SelfImproveResponse
+	roundtrip("selfImproveResponse", fixture.SelfImproveResponse, &improveResp)
+}

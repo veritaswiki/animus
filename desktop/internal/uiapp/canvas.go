@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/veritaswiki/animus/desktop/internal/daemon"
+	"github.com/veritaswiki/animus/desktop/internal/protocol"
 )
 
 // renderTitleBar renders the native window top chrome bar with channel identity,
@@ -82,6 +83,9 @@ func (s *Studio) renderCenterCanvas(c *ui.Context) {
 	sess := s.activeSession()
 
 	ui.Column(c.Key("center-canvas")).Fill().Background(t.Background).Children(func() {
+		// Locked Mesh Target Pill & Interactive Session Control Bar (Prompt / Steer / Interrupt / Fork)
+		s.renderMeshTargetControlBar(c, sess)
+
 		// Graded error / warning notice banner (never silently truncated into grey status text).
 		if s.notice != nil && (s.notice.Level == ToneDanger || s.notice.Level == ToneWarning) {
 			renderStatusBanner(c, "status-banner", s.notice, s.clearNotice)
@@ -102,6 +106,87 @@ func (s *Studio) renderCenterCanvas(c *ui.Context) {
 
 		s.renderComposer(c)
 	})
+}
+
+func (s *Studio) renderMeshTargetControlBar(c *ui.Context, sess *SessionRecord) {
+	t := c.Theme()
+	host := s.activeMeshHost()
+	agent := s.activeMeshAgent()
+
+	hostLabel := s.selectedMeshHostID
+	if hostLabel == "" {
+		hostLabel = "local"
+	}
+	transport := protocol.MeshTransportLocal
+	if host != nil {
+		hostLabel = host.HostID
+		transport = host.Transport
+	}
+	provider := s.selectedMeshProvider
+	if provider == "" {
+		provider = protocol.AcpProviderAntigravity
+	}
+	agentStatus := protocol.MeshAgentReady
+	canSteer := true
+	canFork := true
+	if agent != nil {
+		provider = agent.Provider
+		agentStatus = agent.Status
+		canSteer = agent.Capabilities.InteractiveSteer
+		canFork = agent.Capabilities.ForkSession
+	}
+	targetPill := fmt.Sprintf("[%s · %s · %s]", hostLabel, provider, sess.ID)
+
+	ui.Row(c.Key("mesh-control-bar")).
+		FillWidth().
+		Padding(SpaceSM, SpaceXL).
+		Gap(SpaceMD).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Background(t.Surface).
+		BorderWidth(0, 0, 1, 0).
+		BorderColor(t.Border).
+		Wrap().
+		Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(SpaceSM).Wrap().Children(func() {
+				renderMonoBadge(c, "mesh-target-pill", targetPill, ToneAccent)
+				renderMonoBadge(c, "mesh-target-transport", string(transport), meshTransportTone(transport))
+				renderBadge(c, "mesh-target-status", string(agentStatus), meshAgentStatusTone(agentStatus))
+				if s.lastDispatchLatencyMs > 0 {
+					ui.Textf(c, "%dms", s.lastDispatchLatencyMs).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
+				}
+			})
+
+			ui.Row(c.Key("mesh-ctrl-actions")).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+				if s.selectedMeshAction == protocol.MeshActionPrompt || s.selectedMeshAction == "" {
+					ui.PrimaryButton(c.Key("mesh-ctrl-prompt"), "Prompt").OnClick(func() {
+						s.controlActiveMeshSession(protocol.MeshActionPrompt)
+					})
+				} else {
+					ui.Button(c.Key("mesh-ctrl-prompt"), "Prompt").OnClick(func() {
+						s.controlActiveMeshSession(protocol.MeshActionPrompt)
+					})
+				}
+
+				if s.selectedMeshAction == protocol.MeshActionSteer {
+					ui.PrimaryButton(c.Key("mesh-ctrl-steer"), "Steer").Disabled(!canSteer).OnClick(func() {
+						s.controlActiveMeshSession(protocol.MeshActionSteer)
+					})
+				} else {
+					ui.Button(c.Key("mesh-ctrl-steer"), "Steer").Disabled(!canSteer).OnClick(func() {
+						s.controlActiveMeshSession(protocol.MeshActionSteer)
+					})
+				}
+
+				renderDangerButton(c, "mesh-ctrl-interrupt", "Interrupt", false, func() {
+					s.controlActiveMeshSession(protocol.MeshActionInterrupt)
+				})
+
+				ui.Button(c.Key("mesh-ctrl-fork"), "Fork").Disabled(!canFork).OnClick(func() {
+					s.controlActiveMeshSession(protocol.MeshActionFork)
+				})
+			})
+		})
 }
 
 func (s *Studio) renderOfflineBanner(c *ui.Context) {
@@ -130,7 +215,7 @@ func (s *Studio) renderOfflineBanner(c *ui.Context) {
 				})
 				ui.PrimaryButton(c.Key("wiz-open-relay"), "A2A Relay").OnClick(func() {
 					s.showInspector = true
-					s.inspectorTab = 2
+					s.inspectorTab = InspectorTabFleet
 				})
 			})
 		})
@@ -286,7 +371,12 @@ func (s *Studio) renderComposer(c *ui.Context) {
 					})
 			})
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				ui.Textf(c, "Mode: %s · %s", sess.GenUiMode.DisplayLabel(), sess.Meter.FormatMeterLine()).
+				verb := s.selectedMeshAction
+				if verb == "" {
+					verb = protocol.MeshActionPrompt
+				}
+				ui.Textf(c, "Target: %s/%s (%s) · Mode: %s · %s",
+					s.selectedMeshHostID, s.selectedMeshProvider, verb, sess.GenUiMode.DisplayLabel(), sess.Meter.FormatMeterLine()).
 					Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
 			})
 		})
