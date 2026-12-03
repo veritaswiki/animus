@@ -2,8 +2,12 @@
 
 pub mod channel;
 pub mod context;
+pub mod daemon_client;
 pub mod doctor;
 pub mod evolve;
+pub mod hot_reload;
 pub mod mcp;
+pub mod memory;
+pub mod mesh;
 pub mod profile;
 pub mod rollback;

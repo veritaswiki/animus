@@ -1,12 +1,21 @@
-//! `animus evolve` subcommand (local Harness² dual-speed self-evolution governance).
+//! `animus evolve` subcommand (local Harness² dual-speed self-evolution governance and
+//! autonomous self-critique / self-PR loop).
+
+use std::fs;
+use std::path::PathBuf;
 
 use animus_core::evolution::{EvolutionEngine, ProposalStatus};
 use animus_core::gene_store::GeneStore;
 use animus_core::profile::{evolution_dir_for, load_profile_or_default};
-use animus_protocol::ChannelSpec;
+use animus_core::self_improve::SelfCritiqueInput;
+use animus_core::CoreRuntime;
+use animus_protocol::{
+    AcpProviderKind, ChannelSpec, SelfImproveRequest, SelfImproveResponse,
+    DEFAULT_SELF_IMPROVE_MAX_DEFECTS,
+};
 use anyhow::Result;
 use chrono::{Duration as ChronoDuration, Utc};
-use clap::{Subcommand, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum ProposalStatusArg {
@@ -29,6 +38,37 @@ impl From<ProposalStatusArg> for ProposalStatus {
             ProposalStatusArg::RolledBack => Self::RolledBack,
         }
     }
+}
+
+#[derive(Debug, Args)]
+pub struct SelfImproveArgs {
+    /// Preview diagnosis and planned branch without mutating git or opening PRs (fail-safe default).
+    #[arg(long, default_value_t = false)]
+    pub dry_run: bool,
+    /// Automatically push and open a pull request after all 4 verification gates pass.
+    #[arg(long, default_value_t = false)]
+    pub auto_pr: bool,
+    /// Execute live isolated worktree patching and 4-layer gate verification without opening a PR.
+    #[arg(long, default_value_t = false)]
+    pub apply: bool,
+    /// ACP provider used for headless patching (`antigravity`, `claude-code`, `codex`, `pi`, `opencode`, `custom`).
+    #[arg(long, default_value = "antigravity")]
+    pub provider: String,
+    /// Maximum number of top-ranked defects to process in this cycle.
+    #[arg(long, default_value_t = DEFAULT_SELF_IMPROVE_MAX_DEFECTS)]
+    pub max_defects: usize,
+    /// Optional explicit defect ID to target.
+    #[arg(long)]
+    pub target_defect: Option<String>,
+    /// Optional workspace repository root (defaults to current working directory).
+    #[arg(long)]
+    pub workspace: Option<PathBuf>,
+    /// Optional transcript.jsonl log file(s) to scan for failures and timeouts.
+    #[arg(long = "transcript")]
+    pub transcripts: Vec<PathBuf>,
+    /// Optional path to captured `scripts/arch-check.sh` diagnostic output.
+    #[arg(long)]
+    pub arch_check_output: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -67,11 +107,16 @@ pub enum EvolveCommand {
         #[arg(long)]
         target: Option<String>,
     },
+    /// Run autonomous self-critique -> isolated worktree patching -> 4-layer gate verification -> self-PR.
+    SelfImprove(SelfImproveArgs),
+    /// List persisted autonomous self-PR execution runs and verification gate summaries.
+    Runs,
 }
 
-pub fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Result<()> {
+pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Result<()> {
     let loaded = load_profile_or_default(spec)?;
-    let engine = EvolutionEngine::open(evolution_dir_for(spec), loaded.config.evolution)?;
+    let engine = EvolutionEngine::open(evolution_dir_for(spec), loaded.config.evolution.clone())?;
+    let runtime = CoreRuntime::from_parts(loaded.spec, loaded.config)?;
 
     match action {
         EvolveCommand::List { status } => {
@@ -167,6 +212,87 @@ pub fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Result<()> 
                     &res.restored_hash[..12],
                     res.verified_blobs
                 );
+            }
+        }
+        EvolveCommand::SelfImprove(args) => {
+            let provider = AcpProviderKind::parse(&args.provider)?;
+            let effective_dry_run = if args.dry_run {
+                true
+            } else {
+                !(args.auto_pr || args.apply)
+            };
+            let req = SelfImproveRequest {
+                dry_run: effective_dry_run,
+                auto_open_pr: args.auto_pr && !effective_dry_run,
+                provider,
+                max_defects: args.max_defects.max(1),
+                target_defect_id: args.target_defect,
+            };
+            let arch_output = match args.arch_check_output {
+                Some(ref p) => Some(fs::read_to_string(p)?),
+                None => None,
+            };
+            let workspace_root = match args.workspace {
+                Some(ws) => Some(ws),
+                None => std::env::current_dir().ok(),
+            };
+            let scan_input = SelfCritiqueInput {
+                workspace_root,
+                transcript_paths: args.transcripts,
+                arch_check_output: arch_output,
+                manual_defects: Vec::new(),
+                ui_visual_audit: None,
+            };
+            let resp = runtime.run_self_improve(&req, &scan_input).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                println!(
+                    "Self-Improve ({}) | diagnosed_defects={} | runs={}",
+                    if resp.dry_run { "dry-run" } else { "live" },
+                    resp.diagnosed_defects,
+                    resp.runs.len()
+                );
+                for run in &resp.runs {
+                    println!(
+                        "  {} [{:?}] {:?} {} ({}) — {}",
+                        run.run_id,
+                        run.stage,
+                        run.defect.severity,
+                        run.defect.defect_id,
+                        run.provider,
+                        run.summary
+                    );
+                }
+            }
+        }
+        EvolveCommand::Runs => {
+            let runs = runtime.list_self_improve_runs()?;
+            let resp = SelfImproveResponse {
+                diagnosed_defects: runs.len(),
+                dry_run: runs.first().map(|r| r.dry_run).unwrap_or(true),
+                runs,
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else if resp.runs.is_empty() {
+                println!("No autonomous self-improve runs recorded.");
+            } else {
+                println!("Self-Improve Runs ({}):", resp.runs.len());
+                for run in &resp.runs {
+                    let gates_ok = run.all_gates_passed();
+                    let pr = run.pr_url.as_deref().unwrap_or("-");
+                    println!(
+                        "  {} [{:?}] gates_ok={} dry_run={} provider={} pr={} — {}",
+                        run.run_id,
+                        run.stage,
+                        gates_ok,
+                        run.dry_run,
+                        run.provider,
+                        pr,
+                        run.defect.title
+                    );
+                }
             }
         }
     }

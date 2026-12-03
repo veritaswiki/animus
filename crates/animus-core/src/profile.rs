@@ -144,6 +144,7 @@ pub fn init_profile(spec: &ChannelSpec, overwrite: bool) -> Result<ProfileInitRe
 
     let secrets_dir = secrets_dir_for(spec);
     let evolution_dir = evolution_dir_for(spec);
+    let memory_dir = memory_dir_for(spec);
     let artifacts_dir = artifacts_dir_for(spec);
     let cas_objects = spec.cas_dir.join("objects");
     let cas_manifests = spec.cas_dir.join("manifests");
@@ -162,6 +163,7 @@ pub fn init_profile(spec: &ChannelSpec, overwrite: bool) -> Result<ProfileInitRe
         spec.plugins_dir.clone(),
         secrets_dir.clone(),
         evolution_dir,
+        memory_dir,
         artifacts_dir,
     ];
 
@@ -425,6 +427,11 @@ pub fn vault_file_for(spec: &ChannelSpec) -> PathBuf {
 /// Returns `<profile_dir>/evolution`.
 pub fn evolution_dir_for(spec: &ChannelSpec) -> PathBuf {
     spec.profile_dir.join("evolution")
+}
+
+/// Returns `<profile_dir>/memory`.
+pub fn memory_dir_for(spec: &ChannelSpec) -> PathBuf {
+    spec.profile_dir.join("memory")
 }
 
 /// Returns `<profile_dir>/artifacts`.

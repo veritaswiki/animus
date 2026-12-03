@@ -11,7 +11,10 @@ use clap::{Parser, Subcommand};
 
 use cmd::context::ContextCommand;
 use cmd::evolve::EvolveCommand;
+use cmd::hot_reload::HotReloadArgs;
 use cmd::mcp::McpCommand;
+use cmd::memory::MemoryCommand;
+use cmd::mesh::MeshCommand;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -62,11 +65,26 @@ enum Commands {
         action: McpCommand,
     },
 
-    /// Local Harness² dual-speed self-evolution governance (`list|approve|reject|prune|rollback`).
+    /// Local Harness² dual-speed self-evolution governance (`list|approve|reject|prune|rollback|self-improve|runs`).
     Evolve {
         #[command(subcommand)]
         action: EvolveCommand,
     },
+
+    /// AI-native 4-layer cognitive memory fabric (`frame|graph|recall|decay|skills`).
+    Memory {
+        #[command(subcommand)]
+        action: MemoryCommand,
+    },
+
+    /// Cross-host multi-ACP Agent Mesh discovery and dispatch (`hosts|agents|dispatch`).
+    Mesh {
+        #[command(subcommand)]
+        action: MeshCommand,
+    },
+
+    /// Trigger zero-downtime daemon hot reload for config, Harness² genes, and memory indexes.
+    HotReload(HotReloadArgs),
 
     /// FreeHand four-track context commands (`rollover|meter|inspect`).
     Context {
@@ -112,12 +130,125 @@ async fn main() -> Result<()> {
         Commands::InitProfile { force } => cmd::profile::run_init_profile(&spec, force, cli.json),
         Commands::Doctor { strict } => cmd::doctor::run(&spec, strict, cli.json).await,
         Commands::Mcp { action } => cmd::mcp::run(&spec, action, cli.json).await,
-        Commands::Evolve { action } => cmd::evolve::run(&spec, action, cli.json),
+        Commands::Evolve { action } => cmd::evolve::run(&spec, action, cli.json).await,
+        Commands::Memory { action } => cmd::memory::run(&spec, action, cli.json),
+        Commands::Mesh { action } => cmd::mesh::run(&spec, action, cli.json).await,
+        Commands::HotReload(args) => cmd::hot_reload::run(&spec, args, cli.json).await,
         Commands::Context { action } => cmd::context::run(&spec, action, cli.json),
         Commands::Rollback {
             target,
             config_only,
             genes_only,
         } => cmd::rollback::run(&spec, target.as_deref(), config_only, genes_only, cli.json),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_v02_memory_evolve_mesh_and_hot_reload_cli_args() {
+        let mem_frame = Cli::try_parse_from([
+            "animus",
+            "--channel",
+            "dev",
+            "--json",
+            "memory",
+            "frame",
+            "--max-bytes",
+            "2048",
+            "--goal",
+            "Ship v0.2",
+        ])
+        .unwrap();
+        assert!(mem_frame.json);
+        assert!(matches!(
+            mem_frame.command,
+            Commands::Memory {
+                action: MemoryCommand::Frame {
+                    max_bytes: 2048,
+                    ..
+                }
+            }
+        ));
+
+        let mem_decay = Cli::try_parse_from([
+            "animus",
+            "memory",
+            "decay",
+            "--half-life",
+            "14",
+            "--dry-run",
+        ])
+        .unwrap();
+        assert!(matches!(
+            mem_decay.command,
+            Commands::Memory {
+                action: MemoryCommand::Decay { dry_run: true, .. }
+            }
+        ));
+
+        let mem_skills =
+            Cli::try_parse_from(["animus", "memory", "skills", "--query", "openapi"]).unwrap();
+        assert!(matches!(
+            mem_skills.command,
+            Commands::Memory {
+                action: MemoryCommand::Skills { query: Some(_), .. }
+            }
+        ));
+
+        let evo_si = Cli::try_parse_from([
+            "animus",
+            "evolve",
+            "self-improve",
+            "--dry-run",
+            "--provider",
+            "antigravity",
+            "--max-defects",
+            "2",
+        ])
+        .unwrap();
+        assert!(matches!(
+            evo_si.command,
+            Commands::Evolve {
+                action: EvolveCommand::SelfImprove(_)
+            }
+        ));
+
+        let evo_runs = Cli::try_parse_from(["animus", "evolve", "runs"]).unwrap();
+        assert!(matches!(
+            evo_runs.command,
+            Commands::Evolve {
+                action: EvolveCommand::Runs
+            }
+        ));
+
+        let mesh_dispatch = Cli::try_parse_from([
+            "animus",
+            "mesh",
+            "dispatch",
+            "--host",
+            "host-01",
+            "--provider",
+            "claude-code",
+            "--action",
+            "steer",
+            "--prompt",
+            "Keep budget under 3KB",
+            "--session",
+            "sess-42",
+        ])
+        .unwrap();
+        assert!(matches!(
+            mesh_dispatch.command,
+            Commands::Mesh {
+                action: MeshCommand::Dispatch(_)
+            }
+        ));
+
+        let hr =
+            Cli::try_parse_from(["animus", "hot-reload", "--reason", "apply c8 hook"]).unwrap();
+        assert!(matches!(hr.command, Commands::HotReload(_)));
     }
 }

@@ -484,3 +484,331 @@ fn cli_evolve_context_and_one_click_rollback_workflow() {
     assert!(rb_json["config_restored_from"].is_string());
     assert_eq!(store.head().unwrap().unwrap().tree_hash, m1.tree_hash);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_v02_memory_self_improve_mesh_and_hot_reload_workflow() {
+    use animus_core::profile::load_profile;
+    use animus_core::CoreRuntime;
+    use animus_protocol::{AttributionVerdict, CausalMemoryEdge, SkillIndexEntry};
+    use chrono::{Duration, Utc};
+
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    assert!(run_cli(&home, &["init-profile", "--channel", "dev"], &[])
+        .status
+        .success());
+    let spec = Channel::Dev.spec(&home);
+    let loaded = load_profile(&spec).unwrap();
+    let runtime = CoreRuntime::from_parts(loaded.spec, loaded.config).unwrap();
+
+    // Seed Layer 2 causal edges & Layer 3 skill index.
+    let stale_ts = (Utc::now() - Duration::days(60)).to_rfc3339();
+    let now_ts = Utc::now().to_rfc3339();
+    runtime
+        .record_causal_edge(CausalMemoryEdge {
+            edge_id: "edge-cli-001".to_string(),
+            symptom: "kv cache miss on restart".to_string(),
+            root_cause: "unstable slot ordering".to_string(),
+            invariant: "Keep IdentityInvariant before dynamic slots".to_string(),
+            verification: "frame.validate_budget()".to_string(),
+            blast_radius: "crates/animus-core/src/ai_memory.rs".to_string(),
+            utility_score: 0.90,
+            surprise_weight: 0.80,
+            prevented_failures: 3,
+            hit_count: 4,
+            created_at: now_ts.clone(),
+            last_used_at: now_ts,
+            attribution_verdict: AttributionVerdict::Attributed,
+            promoted_to_federated: false,
+        })
+        .unwrap();
+    runtime
+        .record_causal_edge(CausalMemoryEdge {
+            edge_id: "edge-cli-stale".to_string(),
+            symptom: "old flake".to_string(),
+            root_cause: "transient".to_string(),
+            invariant: "ignore".to_string(),
+            verification: "none".to_string(),
+            blast_radius: "misc".to_string(),
+            utility_score: 0.20,
+            surprise_weight: 0.10,
+            prevented_failures: 0,
+            hit_count: 1,
+            created_at: stale_ts.clone(),
+            last_used_at: stale_ts,
+            attribution_verdict: AttributionVerdict::Attributed,
+            promoted_to_federated: false,
+        })
+        .unwrap();
+    runtime
+        .upsert_skill_index(SkillIndexEntry {
+            skill_id: "skill-cli-openapi".to_string(),
+            name: "openapi-sync".to_string(),
+            l0_summary: "Verify OpenAPI and golden contract parity".to_string(),
+            triggers: vec!["openapi".to_string(), "golden".to_string()],
+            l1_outline: Some("1. Check schema 2. Run arch-check".to_string()),
+            l2_uri: Some("https://example.com/skills/openapi.md".to_string()),
+            tier_loaded: 0,
+            usage_count: 0,
+        })
+        .unwrap();
+
+    // 1. `animus memory frame --max-bytes 3072 --json`
+    let frame_out = run_cli(
+        &home,
+        &[
+            "--channel",
+            "dev",
+            "--json",
+            "memory",
+            "frame",
+            "--max-bytes",
+            "3072",
+            "--task-hint",
+            "kv cache",
+        ],
+        &[],
+    );
+    assert!(
+        frame_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&frame_out.stderr)
+    );
+    let frame_json: serde_json::Value = serde_json::from_slice(&frame_out.stdout).unwrap();
+    assert!(frame_json["usedBytes"].as_u64().unwrap() <= 3072);
+    assert_eq!(frame_json["prefixHash"].as_str().unwrap().len(), 64);
+
+    // 2. `animus memory graph --json` & `recall` & `skills --query openapi` & `decay --dry-run`
+    let graph_out = run_cli(
+        &home,
+        &["--channel", "dev", "--json", "memory", "graph"],
+        &[],
+    );
+    assert!(graph_out.status.success());
+    let graph_json: serde_json::Value = serde_json::from_slice(&graph_out.stdout).unwrap();
+    assert_eq!(graph_json["totalEdges"], 2);
+
+    let recall_out = run_cli(
+        &home,
+        &["--channel", "dev", "--json", "memory", "recall", "kv cache"],
+        &[],
+    );
+    assert!(recall_out.status.success());
+    let recall_json: serde_json::Value = serde_json::from_slice(&recall_out.stdout).unwrap();
+    assert_eq!(recall_json[0]["edgeId"], "edge-cli-001");
+
+    let skills_out = run_cli(
+        &home,
+        &[
+            "--channel",
+            "dev",
+            "--json",
+            "memory",
+            "skills",
+            "--query",
+            "openapi",
+        ],
+        &[],
+    );
+    assert!(skills_out.status.success());
+    let skills_json: serde_json::Value = serde_json::from_slice(&skills_out.stdout).unwrap();
+    assert_eq!(skills_json[0]["tierLoaded"], 1);
+
+    let decay_out = run_cli(
+        &home,
+        &[
+            "--channel",
+            "dev",
+            "--json",
+            "memory",
+            "decay",
+            "--half-life",
+            "14",
+            "--dry-run",
+        ],
+        &[],
+    );
+    assert!(decay_out.status.success());
+    let decay_json: serde_json::Value = serde_json::from_slice(&decay_out.stdout).unwrap();
+    assert_eq!(decay_json["dryRun"], true);
+    assert_eq!(decay_json["preservedInvariants"], 1);
+    assert_eq!(decay_json["prunedEdges"], 1);
+
+    // 3. `animus evolve self-improve --dry-run` & `animus evolve runs`
+    let transcript = tmp.path().join("err.jsonl");
+    fs::write(
+        &transcript,
+        r#"{"type":"error","ok":false,"error":"timeout in crates/animus-core/src/ai_memory.rs:42"}"#,
+    )
+    .unwrap();
+    let si_out = run_cli(
+        &home,
+        &[
+            "--channel",
+            "dev",
+            "--json",
+            "evolve",
+            "self-improve",
+            "--dry-run",
+            "--provider",
+            "antigravity",
+            "--max-defects",
+            "2",
+            "--transcript",
+            transcript.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(
+        si_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&si_out.stderr)
+    );
+    let si_json: serde_json::Value = serde_json::from_slice(&si_out.stdout).unwrap();
+    assert_eq!(si_json["dryRun"], true);
+    assert_eq!(si_json["runs"][0]["stage"], "dry_run_complete");
+
+    let runs_out = run_cli(
+        &home,
+        &["--channel", "dev", "--json", "evolve", "runs"],
+        &[],
+    );
+    assert!(runs_out.status.success());
+    let runs_json: serde_json::Value = serde_json::from_slice(&runs_out.stdout).unwrap();
+    assert_eq!(runs_json["runs"].as_array().unwrap().len(), 1);
+
+    // 4. `animus mesh {hosts, agents, dispatch}` + `animus hot-reload` against mock daemon HTTP!
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let expected_token = "test-boot-token-0123456789abcdef";
+    write_private_file(&spec.run_dir.join("daemon.token"), expected_token).unwrap();
+
+    let cfg_path = home.join(".animus-dev/config.toml");
+    let raw_cfg = fs::read_to_string(&cfg_path).unwrap();
+    write_private_file(
+        &cfg_path,
+        &raw_cfg.replace("127.0.0.1:17421", &addr.to_string()),
+    )
+    .unwrap();
+
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let has_auth = req.lines().any(|l| {
+                    l.to_ascii_lowercase()
+                        .starts_with("authorization: bearer test-boot-token-0123456789abcdef")
+                });
+
+                let (status, body) = if !has_auth {
+                    (
+                        "401 Unauthorized",
+                        r#"{"detail":"missing token"}"#.to_string(),
+                    )
+                } else if first_line.starts_with("GET /api/v1/mesh/hosts/host-01/agents") {
+                    (
+                        "200 OK",
+                        r#"{"hostId":"host-01","agents":[{"agentId":"host-01:antigravity","hostId":"host-01","provider":"antigravity","displayName":"Antigravity ACP","version":"0.1.1","available":true,"status":"ready","activeSessions":0,"capabilities":{"streaming":true,"mcpHttp":true,"jsonSchemaOutput":true,"interactiveSteer":true,"forkSession":true,"forbidCustomAgentFlag":true},"tags":[]}]}"#.to_string(),
+                    )
+                } else if first_line.starts_with("GET /api/v1/mesh/hosts") {
+                    (
+                        "200 OK",
+                        r#"{"localHostId":"host-01","hosts":[{"hostId":"host-01","hostname":"worker.example.com","os":"linux","arch":"x86_64","channel":"dev","version":"0.1.1","online":true,"transport":"local","lastSeenAt":"2026-06-01T12:00:00Z","agents":[],"activeSessionCount":1}],"totalAgents":1,"onlineHosts":1}"#.to_string(),
+                    )
+                } else if first_line.starts_with("POST /api/v1/mesh/dispatch") {
+                    (
+                        "200 OK",
+                        r#"{"dispatchId":"disp-1","hostId":"host-01","agentId":"host-01:claude-code","provider":"claude-code","sessionId":"sess-9","status":"completed","reply":"Steered cleanly","genuiCards":[],"latencyMs":12}"#.to_string(),
+                    )
+                } else if first_line.starts_with("POST /api/v1/hot-reload") {
+                    (
+                        "200 OK",
+                        r#"{"reloadId":"rl-1","reloadedAt":"2026-06-01T12:05:00Z","generation":3,"reloadedComponents":["config","harness","memory"],"activeGeneCount":6,"activeRuleCount":4,"agentCardRebuilt":true,"warnings":[]}"#.to_string(),
+                    )
+                } else {
+                    ("404 Not Found", r#"{"detail":"unknown route"}"#.to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let hosts_out = run_cli(&home, &["--channel", "dev", "--json", "mesh", "hosts"], &[]);
+    assert!(
+        hosts_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&hosts_out.stderr)
+    );
+    let hosts_json: serde_json::Value = serde_json::from_slice(&hosts_out.stdout).unwrap();
+    assert_eq!(hosts_json["localHostId"], "host-01");
+
+    let agents_out = run_cli(
+        &home,
+        &["--channel", "dev", "--json", "mesh", "agents", "host-01"],
+        &[],
+    );
+    assert!(agents_out.status.success());
+    let agents_json: serde_json::Value = serde_json::from_slice(&agents_out.stdout).unwrap();
+    assert_eq!(agents_json["agents"][0]["provider"], "antigravity");
+
+    let disp_out = run_cli(
+        &home,
+        &[
+            "--channel",
+            "dev",
+            "--json",
+            "mesh",
+            "dispatch",
+            "--host",
+            "host-01",
+            "--provider",
+            "claude-code",
+            "--action",
+            "steer",
+            "--prompt",
+            "Stay under 3KB",
+            "--session",
+            "sess-9",
+        ],
+        &[],
+    );
+    assert!(
+        disp_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&disp_out.stderr)
+    );
+    let disp_json: serde_json::Value = serde_json::from_slice(&disp_out.stdout).unwrap();
+    assert_eq!(disp_json["status"], "completed");
+    assert_eq!(disp_json["provider"], "claude-code");
+
+    let hr_out = run_cli(
+        &home,
+        &[
+            "--channel",
+            "dev",
+            "--json",
+            "hot-reload",
+            "--reason",
+            "apply self-pr patch",
+        ],
+        &[],
+    );
+    assert!(
+        hr_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&hr_out.stderr)
+    );
+    let hr_json: serde_json::Value = serde_json::from_slice(&hr_out.stdout).unwrap();
+    assert_eq!(hr_json["generation"], 3);
+    assert_eq!(hr_json["agentCardRebuilt"], true);
+}
