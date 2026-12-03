@@ -176,59 +176,62 @@ export const PAGES = [
     isDocsPage: false,
     content: `
       <section class="hero">
-        <span class="hero-kicker">Open Source · MIT OR Apache-2.0 · A2A v1.0.1</span>
-        <h1>Self-Evolving Generative UI &amp; Multi-Harness Agent Runtime</h1>
+        <span class="hero-kicker">Open Source · MIT OR Apache-2.0 · v0.2.0 Multi-ACP Mesh &amp; A2A v1.0.1</span>
+        <h1>Self-Evolving Generative UI &amp; Cross-Host Multi-Agent Mesh Runtime</h1>
         <p class="hero-lead">
-          Animus combines a pure <strong>Rust</strong> control daemon, <strong>MyGo</strong> Zero-CGO native GPU desktop shell,
-          <strong>Harness²</strong> dual-speed evolution, <strong>FreeHand</strong> context engineering, isolated <strong>Antigravity ACP</strong> sessions,
-          and a zero-port <strong>Cloudflare Workers + Durable Objects Google A2A v1.0.1</strong> relay hub.
+          Animus combines a memory-safe <code>#![forbid(unsafe_code)]</code> <strong>Rust</strong> control daemon,
+          <strong>Multi-ACP</strong> universal provider routing (Antigravity, Claude Code, Codex, Pi, OpenCode),
+          an <strong>AI-Native 4-Layer Cognitive Memory Fabric</strong>, autonomous <strong>4-Layer Gate Self-PR</strong>
+          with zero-downtime hot reload, a <strong>MyGo</strong> Zero-CGO native GPU desktop shell, and a zero-port
+          <strong>Cloudflare Workers + Durable Objects</strong> mobile &amp; desktop Mesh control plane.
         </p>
         <div class="hero-cta">
           <a class="btn btn-primary" href="/docs/releases/">Install Latest Release</a>
-          <a class="btn" href="/docs/architecture/">Explore Architecture</a>
-          <a class="btn" href="https://app.animus.wiki">Open Relay Console</a>
+          <a class="btn" href="/docs/architecture/">Explore v0.2.0 Architecture</a>
+          <a class="btn" href="https://app.animus.wiki">Open Mesh Console</a>
           <a class="btn" href="https://github.com/veritaswiki/animus/releases">GitHub Releases</a>
         </div>
         <div class="hero-badges">
+          <span class="pill pill-info">Multi-ACP · 6 Providers</span>
           <span class="pill pill-info">A2A Wire v1.0 (Spec v1.0.1)</span>
           <span class="pill pill-dev">dev · ~/.animus-dev · :17421</span>
           <span class="pill pill-stable">stable · ~/.animus · :17420</span>
-          <span class="pill">Zero Public Inbound Ports</span>
-          <span class="pill">Varlock @secret:&lt;name&gt; Proxy</span>
+          <span class="pill">Route A Multicall + zstd -19</span>
+          <span class="pill">40-Hex SHA Supply Chain</span>
         </div>
       </section>
 
       <section class="section">
-        <h2 class="section-title">End-to-End Multi-Harness Topology</h2>
+        <h2 class="section-title">End-to-End Multi-Host Agent Mesh Topology</h2>
         ${TOPOLOGY_SVG}
       </section>
 
       <section class="section">
-        <h2 class="section-title">Core Architectural Pillars</h2>
+        <h2 class="section-title">v0.2.0 Core Architectural Breakthroughs</h2>
         <div class="grid-3">
           <article class="card">
-            <h3>Harness² Self-Evolution</h3>
-            <p>Atomic <code>c1..c8</code> CAS gene snapshots with Evolution Gravity Descent (deterministic Code/Hooks first, always-on prompts capped &le; 3 KB), causal attribution gates, Kill Dates, and Revert Rate pruning.</p>
+            <h3>Multi-ACP Universal Engine</h3>
+            <p>Unified ACP session adapter supporting <strong>Antigravity</strong> (strictly enforcing <code>forbid_custom_agent_flag = true</code>), <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Pi</strong>, <strong>OpenCode</strong>, and custom providers with normalized capability descriptors.</p>
           </article>
           <article class="card">
-            <h3>FreeHand Context Engineering</h3>
-            <p>Externalized <code>working_context.md</code>, append-only <code>journal.jsonl</code>, <code>[animus-meter]</code> KV-cache telemetry, and model-initiated <code>context_rollover</code> for long-horizon reliability.</p>
+            <h3>Cross-Host Multi-Agent Mesh</h3>
+            <p>Control every connected host and ACP agent from Desktop <strong>MyGo</strong> or mobile (390px) <code>app.animus.wiki</code> via <code>/api/hosts/:hostId/agents</code>, <code>/api/mesh/dispatch</code>, and live <code>prompt</code>/<code>steer</code>/<code>interrupt</code>/<code>fork</code> controls over outbound Hibernation WebSockets.</p>
           </article>
           <article class="card">
-            <h3>Always-On Tiered GenUI</h3>
-            <p>Tier 1 native <code>CardSchema</code> (7 typed blocks, zero XSS) plus Tier 2 pre-packaged <code>ui://</code> templates and null-origin sandboxed HTML widgets kept out-of-band via <code>UiArtifactRef</code>.</p>
+            <h3>4-Layer Cognitive Memory Fabric</h3>
+            <p>KV-cache-stable <code>AiMemoryFrame</code> (&le; 3072B prefix invariant), <code>CausalMemoryEdge</code> symptom&rarr;root-cause&rarr;invariant graph, progressive <code>L0/L1/L2</code> skill index, and utility half-life decay with federated promotion.</p>
           </article>
           <article class="card">
-            <h3>MyGo Zero-CGO GPU Shell</h3>
-            <p>Native Apple Silicon <code>Animus.app</code> cross-compiled cleanly from Linux with embedded <code>Untrusted: true</code> WebView and decoupled local UDS or remote A2A Relay connectivity.</p>
+            <h3>Autonomous Self-PR &amp; Hot Reload</h3>
+            <p>Self-critique diagnoses defects, patches in isolated git worktrees, passes all 4 verification gates (<code>privacy_scan</code>, <code>arch_check</code>, <code>unit_and_contract_tests</code>, <code>shadow_replay</code>), requests Guarded HITL approval with <code>diffSha256</code> &amp; <code>Kill Date</code>, and applies zero-downtime <code>/api/v1/hot-reload</code>.</p>
           </article>
           <article class="card">
-            <h3>Google A2A v1.0.1 Relay</h3>
-            <p>NAT-private daemons maintain outbound TLS 1.3 WebSockets to Cloudflare SQLite Durable Objects with zero-idle auto-pong hibernation, Ed25519 identity, and standard JSON-RPC + HTTP+JSON+SSE federation.</p>
+            <h3>Always-On Tiered GenUI &amp; FreeHand</h3>
+            <p>Tier 1 native <code>CardSchema</code> (7 typed blocks, zero XSS), Tier 2 null-origin sandboxed widgets via <code>UiArtifactRef</code>, and FreeHand <code>working_context.md</code> + <code>context_rollover</code> for long-horizon reliability.</p>
           </article>
           <article class="card">
-            <h3>Dual-Channel &amp; Varlock Security</h3>
-            <p>Physical isolation between <code>dev</code> and <code>stable</code>, <code>SCRUB_ENV</code> + <code>@secret:&lt;name&gt;</code> placeholder credential proxying, and three-tier repository anti-leakage gates.</p>
+            <h3>Route A Multicall, zstd &amp; Dual-Channel</h3>
+            <p>Compact Route A multicall <code>animus</code> (<code>animus-daemon -&gt; animus</code> symlink) + standalone <code>&lt;2ms</code> <code>animus-hook</code>, <code>zstd -19</code> &amp; <code>tar.gz</code> releases with CycloneDX SBOM, and strict physical <code>dev</code>/<code>stable</code> isolation.</p>
           </article>
         </div>
       </section>
@@ -297,22 +300,38 @@ node scripts/deploy-cf.mjs --target all`)}
         <li>When utilization approaches the threshold (fallback 500K tokens), the model initiates a clean <code>context_rollover</code> with a structured handoff summary.</li>
       </ul>
 
-      <h2>3. Isolated Antigravity ACP &amp; Dual-Plane MCP</h2>
+      <h2>3. Multi-ACP Universal Engine &amp; Dual-Plane MCP</h2>
       <ul>
-        <li><strong>Process-Per-Session ACP</strong>: <code>animus-acp</code> launches <code>agy</code> with <code>--process-per-session</code>, isolated <code>--gemini-dir</code>, and isolated <code>--app-data-dir</code>, keeping a warm session pool to amortize cold-start latency. Custom <code>--agent</code> flags are strictly forbidden (<code>forbid_custom_agent_flag = true</code>).</li>
+        <li><strong>Multi-ACP Provider Matrix</strong>: <code>animus-acp</code> discovers and manages <code>antigravity</code>, <code>claude-code</code>, <code>codex</code>, <code>pi</code>, <code>opencode</code>, and <code>custom</code> providers with explicit <code>AcpProviderCapabilities</code> (<code>streaming</code>, <code>mcpHttp</code>, <code>jsonSchemaOutput</code>, <code>interactiveSteer</code>, <code>forkSession</code>).</li>
+        <li><strong>Process-Per-Session Isolation</strong>: <code>animus-acp</code> launches <code>agy</code> with <code>--process-per-session</code>, isolated <code>--gemini-dir</code>, and isolated <code>--app-data-dir</code>, keeping a warm session pool to amortize cold-start latency. Custom <code>--agent</code> flags are strictly forbidden for Antigravity (<code>forbid_custom_agent_flag = true</code>).</li>
         <li><strong>Control Plane MCP (HTTP)</strong>: exposes at most 2 concise tools (<code>animus_render_ui</code>, <code>animus_control</code>) keeping API schema overhead under 900 tokens.</li>
         <li><strong>Data &amp; Long-Tail Plane (<code>animus mcp</code> CLI)</strong>: connects over a <code>0600</code> Unix Domain Socket (<code>animus-mcp.sock</code>) so dozens of external MCP servers incur <strong>0 API tool schema tokens</strong>.</li>
       </ul>
 
-      <h2>4. Always-On Tiered Generative UI</h2>
+      <h2>4. AI-Native 4-Layer Cognitive Memory Fabric</h2>
+      <p>Beyond flat transcripts, v0.2.0 introduces a deterministic 4-layer memory engine backed by <code>/api/v1/memory/{frame,graph,decay}</code>:</p>
+      <ol>
+        <li><strong>Attention Working Frame (<code>AiMemoryFrame</code>)</strong>: hard-capped at &le; 3072 bytes by default; enforces strict KV-cache prefix ordering (all <code>stablePrefix: true</code> identity &amp; causal invariant slots MUST precede dynamic slots).</li>
+        <li><strong>Causal Memory Graph (<code>CausalMemoryEdge</code>)</strong>: stores structured <code>symptom &rarr; rootCause &rarr; invariant &rarr; verification &rarr; blastRadius</code> edges scored by surprise weight, prevented failures, and causal attribution.</li>
+        <li><strong>Progressive Skill Index (<code>SkillIndexEntry</code>)</strong>: lazy L0 summary &rarr; L1 outline &rarr; L2 URI loading keeps prompt bloat near zero.</li>
+        <li><strong>Utility Half-Life Decay &amp; Federation</strong>: exponential decay (14-day default half-life) prunes stale edges below threshold while preserving pinned invariants and promoting high-utility edges across the Mesh.</li>
+      </ol>
+
+      <h2>5. Autonomous Self-Critique, 4-Layer Self-PR &amp; Zero-Downtime Hot Reload</h2>
+      <p>The v0.2.0 evolution pipeline (<code>/api/v1/evolve/self-improve</code> &amp; <code>/api/v1/hot-reload</code>) closes the self-improvement loop safely:</p>
+      <ul>
+        <li><strong>Isolated Worktree Patching</strong>: diagnoses recurring failures from transcripts, revert telemetry, and architecture gates, then patches strictly inside an isolated git worktree branch.</li>
+        <li><strong>4 Mandatory Verification Layers</strong>: every <code>SelfPrRun</code> must pass <code>privacy_scan</code>, <code>arch_check</code> (11/11 gates), <code>unit_and_contract_tests</code>, and <code>shadow_replay</code> with <code>attributionVerdict = "attributed"</code> before Guarded HITL approval is unlocked.</li>
+        <li><strong>Zero-Downtime Hot Reload</strong>: approved genes, rules, and memory indexes reload atomically via <code>POST /api/v1/hot-reload</code> (or <code>POST /api/mesh/hosts/:hostId/hot-reload</code>) without dropping live ACP sessions.</li>
+      </ul>
+
+      <h2>6. Always-On Tiered GenUI &amp; MyGo Zero-CGO GPU Desktop Shell</h2>
       <p>Enforced by the synchronous <code>Stop</code> hook in <code>strict_genui</code> mode (with <code>compact</code> and <code>plain</code> modes available):</p>
       <ul>
         <li><strong>Tier 1 (~80–85% of turns)</strong>: typed declarative <code>CardSchema</code> JSON with 7 native primitives — <code>summary</code>, <code>kpi_row</code>, <code>compare_table</code>, <code>diff_approval</code>, <code>dag_status</code>, <code>code_block</code>, and <code>action_bar</code>. Zero arbitrary HTML, zero XSS.</li>
         <li><strong>Tier 2 (~15–20% of turns)</strong>: pre-packaged <code>ui://</code> templates (<code>ui_template</code>) and self-contained offline <code>html_widget</code> micro-apps rendered inside untrusted sandboxes. Raw HTML is <strong>never</strong> persisted in trajectories — history records only <code>UiArtifactRef { ui_artifact_id, summary, content_sha256 }</code>.</li>
+        <li><strong>MyGo Zero-CGO Desktop Shell</strong>: native Apple Silicon <code>Animus.app</code> (<code>CGO_ENABLED=0</code>) with embedded <code>Untrusted: true</code> WebView and multi-host Mesh control panel mirroring <code>app.animus.wiki</code>.</li>
       </ul>
-
-      <h2>5. MyGo Zero-CGO GPU Desktop Shell</h2>
-      <p>The native desktop client (<code>desktop/</code>) is built in Go with <code>CGO_ENABLED=0</code>, cross-compiles cleanly from Linux to Apple Silicon <code>Animus.app</code>, embeds an untrusted WebView (<code>Untrusted: true</code>) for Tier 2 widgets, and connects to local UDS or the remote <code>app.animus.wiki</code> A2A Relay without tying the daemon lifecycle to window state.</p>
     `,
   },
 
@@ -394,7 +413,22 @@ node scripts/deploy-cf.mjs --target all`)}
         All payloads use flat <code>Part</code> (<code>text</code> | <code>raw</code> | <code>url</code> | <code>data</code>, zero <code>kind</code> field), <code>SCREAMING_SNAKE_CASE</code> enums (<code>TASK_STATE_*</code>, <code>ROLE_*</code>), outer-key <code>StreamResponse</code> (<code>task</code> | <code>message</code> | <code>statusUpdate</code> | <code>artifactUpdate</code>, no <code>final</code> or <code>index</code>), and <code>application/a2a+json</code> with <code>google.rpc.ErrorInfo</code> details.
       </div>
 
-      <h2>2. Zero-Port NAT Traversal via WebSocket Hibernation</h2>
+      <h2>2. Cross-Host Multi-Agent Mesh Control Endpoints (v0.2.0)</h2>
+      <p>In addition to standard A2A v1.0.1 endpoints, <code>app.animus.wiki</code> exposes real-time multi-host ACP discovery and session control guarded by Cloudflare Access / Ed25519 Peer JWT + ACL, Epoch Fencing, RFC 9457 <code>application/problem+json</code> errors, and W3C <code>traceparent</code> tracing:</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Endpoint</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><code>GET /api/hosts</code> (<code>/api/v1/mesh/hosts</code>)</td><td>List all enrolled Mesh hosts, online status, and discovered ACP agents</td></tr>
+            <tr><td><code>GET /api/hosts/:hostId/agents</code></td><td>Return all discovered ACP agents (<code>MeshAgentDescriptor[]</code>) on a specific host</td></tr>
+            <tr><td><code>POST /api/mesh/dispatch</code></td><td>Dispatch <code>prompt</code>, <code>steer</code>, <code>interrupt</code>, <code>fork</code>, <code>attach</code>, or <code>cancel</code> via <code>HarnessSessionDO</code></td></tr>
+            <tr><td><code>POST /api/mesh/sessions/:hostId/:sessionId/:action</code></td><td>Directly steer, interrupt, or fork an active remote ACP agent session</td></tr>
+            <tr><td><code>POST /api/mesh/hosts/:hostId/hot-reload</code></td><td>Human-only zero-downtime config/gene/memory hot reload on a remote host</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>3. Zero-Port NAT Traversal via WebSocket Hibernation</h2>
       <p>NAT-private daemons initiate an outbound TLS 1.3 WebSocket to <code>wss://app.animus.wiki/relay/v1/connect</code> (binding URI <code>https://animus.wiki/bindings/relay-ws/v1</code>):</p>
       <ul>
         <li><strong>Zero Idle Cost</strong>: <code>RegistryDO</code> and <code>HarnessSessionDO</code> register <code>setWebSocketAutoResponse("ping", "pong")</code>. Daemons send plain <code>"ping"</code> every 25s; Cloudflare's edge replies <code>"pong"</code> without waking the Durable Object.</li>
@@ -484,8 +518,13 @@ methods = ["GET", "POST"]`)}
         <li><strong>Layer 5 — Transport, SSRF &amp; Redacted Logging</strong>: Enforces HSTS, <code>X-Frame-Options: DENY</code>, strict SPA CSP, outbound webhook SSRF blocking (rejecting HTTP, <code>127.0.0.0/8</code>, RFC1918, <code>100.64.0.0/10</code> CGNAT/Tailscale, <code>169.254.0.0/16</code>, <code>::1</code>, <code>fc00::/7</code>), and automatic secret redaction in structured logs.</li>
       </ol>
 
-      <h2>3. Three-Gate Public Repository Anti-Leakage</h2>
-      <p>Personal profiles, traces, and credentials stay strictly outside the git tree (<code>ANIMUS_PROFILE_DIR</code>) and are enforced by <code>.gitignore</code>, <code>.githooks/pre-commit</code>, and CI running <code>./scripts/privacy-scan.sh --all</code>.</p>
+      <h2>3. Three-Gate Public Repository Anti-Leakage &amp; Supply-Chain Hardening</h2>
+      <p>Personal profiles, traces, and credentials stay strictly outside the git tree (<code>ANIMUS_PROFILE_DIR</code>) and are enforced by <code>.gitignore</code>, <code>.githooks/pre-commit</code>, CI running <code>./scripts/privacy-scan.sh --all</code>, and 11 enforceable architecture gates in <code>./scripts/arch-check.sh</code>:</p>
+      <ul>
+        <li><strong>Memory Safety (Gate 9)</strong>: every Rust crate library and binary entrypoint mandates <code>#![forbid(unsafe_code)]</code> with zero <code>unsafe</code> blocks or functions.</li>
+        <li><strong>Contract Integrity (Gate 10)</strong>: validates <code>contracts/openapi/animus-daemon.openapi.yaml</code>, all <code>contracts/schemas/*.schema.json</code> files, and v0.2.0 golden fixtures on every PR.</li>
+        <li><strong>GitHub Actions SHA Pinning (Gate 11)</strong>: every external <code>uses:</code> in <code>.github/workflows/*.yml</code> is pinned to a verified 40-character hexadecimal commit SHA to prevent mutable tag hijacking, and every Release publishes a CycloneDX JSON SBOM covered by <code>SHA256SUMS</code>.</li>
+      </ul>
     `,
   },
 
@@ -505,22 +544,23 @@ methods = ["GET", "POST"]`)}
         <a class="btn" href="https://github.com/veritaswiki/animus/releases/latest">Latest Stable Release</a>
       </div>
 
-      <h2>Published Release Artifacts</h2>
+      <h2>Published Release Artifacts (Route A Multicall + <code>zstd -19</code> + CycloneDX SBOM)</h2>
+      <p>Releases ship compact <strong>Route A Multicall</strong> archives (<code>animus</code> + relative symlink <code>animus-daemon -&gt; animus</code> + standalone <code>&lt;2ms</code> zero-async <code>animus-hook</code>) compressed in both ultra-compact <code>zstd -19</code> (<code>.tar.zst</code>) and ubiquitous <code>.tar.gz</code> formats, plus a CycloneDX 1.5 JSON SBOM — all verified by <code>SHA256SUMS</code>.</p>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>Platform</th><th>Archive</th><th>Contents</th></tr></thead>
+          <thead><tr><th>Platform</th><th>Archives (<code>.tar.zst</code> &amp; <code>.tar.gz</code>)</th><th>Contents</th></tr></thead>
           <tbody>
-            <tr><td>macOS Apple Silicon (<code>darwin/arm64</code>)</td><td><code>Animus-vX.Y.Z-darwin-arm64.tar.gz</code></td><td>MyGo native GPU <code>Animus.app</code> (<code>wiki.veritas.animus</code>)</td></tr>
-            <tr><td>macOS Apple Silicon CLI/Daemon</td><td><code>animus-vX.Y.Z-aarch64-apple-darwin.tar.gz</code></td><td><code>animus-daemon</code>, <code>animus-hook</code>, <code>animus</code></td></tr>
-            <tr><td>Linux x86_64</td><td><code>animus-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz</code></td><td><code>animus-daemon</code>, <code>animus-hook</code>, <code>animus</code></td></tr>
-            <tr><td>Linux aarch64</td><td><code>animus-vX.Y.Z-aarch64-unknown-linux-gnu.tar.gz</code></td><td><code>animus-daemon</code>, <code>animus-hook</code>, <code>animus</code></td></tr>
-            <tr><td>Checksums</td><td><code>SHA256SUMS</code></td><td>SHA-256 digests covering every published archive</td></tr>
+            <tr><td>macOS Apple Silicon (<code>darwin/arm64</code>)</td><td><code>Animus-vX.Y.Z-darwin-arm64.tar.zst</code> / <code>.tar.gz</code></td><td>MyGo native GPU <code>Animus.app</code> (<code>wiki.veritas.animus</code>, verified with <code>codesign --verify --deep --strict</code>)</td></tr>
+            <tr><td>macOS Apple Silicon CLI/Daemon</td><td><code>animus-vX.Y.Z-aarch64-apple-darwin.tar.zst</code> / <code>.tar.gz</code></td><td>Route A <code>animus</code>, <code>animus-daemon -&gt; animus</code>, standalone <code>animus-hook</code></td></tr>
+            <tr><td>Linux x86_64</td><td><code>animus-vX.Y.Z-x86_64-unknown-linux-gnu.tar.zst</code> / <code>.tar.gz</code></td><td>Route A <code>animus</code>, <code>animus-daemon -&gt; animus</code>, standalone <code>animus-hook</code></td></tr>
+            <tr><td>Linux aarch64</td><td><code>animus-vX.Y.Z-aarch64-unknown-linux-gnu.tar.zst</code> / <code>.tar.gz</code></td><td>Route A <code>animus</code>, <code>animus-daemon -&gt; animus</code>, standalone <code>animus-hook</code></td></tr>
+            <tr><td>SBOM &amp; Checksums</td><td><code>animus-vX.Y.Z-sbom.cdx.json</code> &amp; <code>SHA256SUMS</code></td><td>CycloneDX 1.5 component inventory + SHA-256 digests covering every asset</td></tr>
           </tbody>
         </table>
       </div>
 
       <h2>macOS Apple Silicon — One-Command Install &amp; Rollback</h2>
-      <p><code>scripts/install-stable-macos.sh</code> targets strictly the <code>stable</code> channel (<code>/Applications/Animus.app</code> &amp; <code>$HOME/.animus/</code>), verifies <code>SHA256SUMS</code>, backs up <code>config.toml</code> to <code>$HOME/.animus/backups/config-&lt;prev&gt;/</code> and CLI/Daemon/Hook binaries to <code>$HOME/.animus/backups/bin-&lt;prev&gt;/</code>, and preserves <code>/Applications/Animus.prev.app</code> for instant atomic recovery without touching <code>Animus Dev.app</code>.</p>
+      <p><code>scripts/install-stable-macos.sh</code> targets strictly the <code>stable</code> channel (<code>/Applications/Animus.app</code> &amp; <code>$HOME/.animus/</code>), prefers <code>.tar.zst</code> when <code>zstd</code> is available (seamlessly falling back to <code>.tar.gz</code>), verifies <code>SHA256SUMS</code> and <code>codesign --verify --deep --strict</code>, supports Route A Multicall symlinks (<code>animus-daemon -&gt; animus</code>), backs up <code>config.toml</code> and previous binaries under <code>$HOME/.animus/backups/</code>, and preserves <code>/Applications/Animus.prev.app</code> for instant atomic recovery without touching <code>Animus Dev.app</code>.</p>
       ${codeBlock("bash (macOS stable install)", `# Download installer from veritaswiki/animus
 curl -fsSL https://raw.githubusercontent.com/veritaswiki/animus/main/scripts/install-stable-macos.sh -o install-stable-macos.sh
 chmod +x install-stable-macos.sh

@@ -410,6 +410,179 @@ textarea { resize: vertical; min-height: 44px; max-height: 140px; }
 .mobile-nav-btn.active { background: var(--accent-soft); color: var(--accent); }
 
 .hidden { display: none !important; }
+.stack-col { display: flex; flex-direction: column; gap: 12px; }
+
+/* Multi-Host & Multi-ACP Agent Mesh Target Bar */
+.mesh-target-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.mesh-host-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 132px;
+  align-items: center;
+  gap: 8px;
+}
+.mesh-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.mesh-select {
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mesh-session-input {
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11px;
+}
+
+.agent-pills-row,
+.fleet-agent-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
+}
+.fleet-agent-pills {
+  flex-wrap: wrap;
+  overflow-x: visible;
+}
+.agent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.agent-pill:hover { background: var(--surface-3); }
+.agent-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.agent-pill-xs {
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.agent-sess-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.mesh-control-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Autonomous Self-PR Evidence & 4-Layer Gate Card */
+.self-pr-card {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 12px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.self-pr-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.self-pr-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.self-pr-title {
+  font-size: 13px;
+  line-height: 1.35;
+}
+.pill-link {
+  text-decoration: none;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: transparent;
+}
+.self-pr-gates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.self-pr-gate {
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.self-pr-gate.pass { border-left: 3px solid var(--ok-fg); }
+.self-pr-gate.fail { border-left: 3px solid var(--danger-fg); }
+.self-pr-gate-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.self-pr-gate-name { font-size: 11px; font-weight: 700; }
+.self-pr-proof {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  word-break: break-all;
+}
 
 @media (max-width: 1080px) {
   .workbench {
@@ -427,4 +600,13 @@ textarea { resize: vertical; min-height: 44px; max-height: 140px; }
   .hide-mobile { display: none !important; }
   .btn { min-height: 42px; }
   .ops-grid { grid-template-columns: repeat(2, 1fr); }
+  .mesh-host-row { grid-template-columns: auto minmax(0, 1fr) 110px; }
+  .agent-pill { min-height: 36px; padding: 6px 12px; }
+  .mesh-control-bar {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .mesh-control-bar .btn { min-height: 38px; padding: 4px 6px; font-size: 12px; }
+  .self-pr-gates { grid-template-columns: 1fr; }
 }

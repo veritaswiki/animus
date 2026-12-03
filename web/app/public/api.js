@@ -94,6 +94,46 @@ export async function postCreateEnrollment(channel, suggestedId) {
   return { ok: res.ok, status: res.status, data };
 }
 
+export async function fetchHostAgents(hostId) {
+  const res = await fetch(`/api/hosts/${encodeURIComponent(hostId)}/agents`);
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => ({}));
+  return Array.isArray(data.agents) ? data.agents : [];
+}
+
+export async function postMeshDispatch(payload) {
+  const res = await fetch("/api/mesh/dispatch", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+export async function postMeshSessionAction(hostId, sessionId, action, payload = {}) {
+  const res = await fetch(
+    `/api/mesh/sessions/${encodeURIComponent(hostId)}/${encodeURIComponent(sessionId)}/${encodeURIComponent(action)}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+export async function postMeshHotReload(hostId, payload = {}) {
+  const res = await fetch(`/api/mesh/hosts/${encodeURIComponent(hostId)}/hot-reload`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
 export async function consumeSseResponse(response, onFrame, onRawJson) {
   const reader = response.body?.getReader();
   if (!reader) return;

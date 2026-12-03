@@ -51,17 +51,37 @@
               <button id="connect-ws-btn" type="button" class="btn btn-sm">Connect WS</button>
             </div>
           </div>
+
+          <!-- Multi-Host & Multi-ACP Agent Mesh Target Bar (390px single-thumb friendly) -->
+          <div class="mesh-target-bar" aria-label="Mesh host and ACP agent switcher">
+            <div class="mesh-host-row">
+              <label class="mesh-label" for="mesh-host-select">Host</label>
+              <select id="mesh-host-select" class="mesh-select" aria-label="Select Mesh host"></select>
+              <input
+                id="mesh-session-id"
+                class="mesh-session-input mono"
+                value="sess-mesh-001"
+                placeholder="sessionId"
+                aria-label="Active Mesh session ID"
+              />
+            </div>
+            <div id="mesh-agent-pills" class="agent-pills-row" role="group" aria-label="Discovered ACP Agents"></div>
+          </div>
+
           <div id="chat-stream" class="chat-stream"></div>
           <form id="chat-form" class="composer">
-            <div class="harness-meta">
-              <span class="pill pill-info">A2A-Version: 1.0</span>
-              <span class="pill">genui/v1</span>
-              <span class="pill">guarded-approval/v1</span>
+            <div class="mesh-control-bar" role="toolbar" aria-label="Remote ACP Agent controls">
+              <button id="mesh-action-prompt" type="submit" class="btn btn-primary btn-sm">Prompt</button>
+              <button id="mesh-action-steer" type="button" class="btn btn-sm" data-mesh-action="steer">Steer</button>
+              <button id="mesh-action-interrupt" type="button" class="btn btn-danger btn-sm" data-mesh-action="interrupt">Interrupt</button>
+              <button id="mesh-action-fork" type="button" class="btn btn-sm" data-mesh-action="fork">Fork</button>
+              <span class="pill pill-info hide-mobile">A2A 1.0</span>
+              <span class="pill hide-mobile">mesh-control/v1</span>
             </div>
             <div class="composer-row">
               <textarea
                 id="chat-input"
-                placeholder="Send A2A SendStreamingMessage prompt to selected harness..."
+                placeholder="Prompt or Steer selected remote ACP agent..."
                 rows="2"
               ></textarea>
               <button type="submit" class="btn btn-primary">Send</button>
@@ -83,7 +103,10 @@
             <button id="refresh-btn" type="button" class="btn btn-ghost btn-sm">Refresh</button>
           </div>
 
-          <div id="inspector-approvals" class="pane-scroll"></div>
+          <div id="inspector-approvals" class="pane-scroll">
+            <div id="inspector-self-pr-list" class="stack-col"></div>
+            <div id="inspector-challenge-list" class="stack-col"></div>
+          </div>
 
           <div id="inspector-a2a" class="pane-scroll hidden">
             <div class="card">

@@ -5,6 +5,7 @@
  */
 
 import type { HarnessHealth } from "../../../shared/a2a.ts";
+import { normalizeMeshAgents, type MeshAgentDescriptor } from "../../../shared/mesh.ts";
 import { safeJsonParse } from "../../lib/http.ts";
 import type { AuditEntry, HarnessRecord } from "../../types.ts";
 
@@ -39,6 +40,7 @@ export class RegistryStore {
         agent_card_json    TEXT,
         card_etag          TEXT,
         health_json        TEXT,
+        agents_json        TEXT,
         status             TEXT NOT NULL DEFAULT 'offline' CHECK (status IN ('online', 'offline', 'draining')),
         last_seen_at       INTEGER,
         active_epoch       INTEGER NOT NULL DEFAULT 0,
@@ -101,6 +103,14 @@ export class RegistryStore {
     this.sql.exec(`
       CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(ts DESC);
     `);
+    // Safe zero-downtime migration for pre-v0.2.0 RegistryDO SQLite databases
+    const cols = this.sql.exec(`PRAGMA table_info(harnesses)`).toArray();
+    const hasAgentsCol = cols.some(
+      (c) => String((c as Record<string, unknown>).name) === "agents_json",
+    );
+    if (!hasAgentsCol) {
+      this.sql.exec(`ALTER TABLE harnesses ADD COLUMN agents_json TEXT`);
+    }
     this.initialized = true;
   }
 
@@ -151,10 +161,14 @@ export class RegistryStore {
   }
 
   rowToHarness(row: Record<string, unknown>): HarnessRecord {
+    const harnessId = String(row.harness_id);
     const healthJson = typeof row.health_json === "string" ? row.health_json : null;
     const health = safeJsonParse<HarnessHealth | null>(healthJson, null);
+    const agentsJson = typeof row.agents_json === "string" ? row.agents_json : null;
+    const rawAgents = safeJsonParse<unknown[]>(agentsJson, []);
+    const agents = normalizeMeshAgents(harnessId, rawAgents, health?.daemonVersion ?? "0.1.1");
     return {
-      harnessId: String(row.harness_id),
+      harnessId,
       displayName: String(row.display_name),
       channel: row.channel === "dev" ? "dev" : "stable",
       keyId: String(row.key_id),
@@ -163,6 +177,8 @@ export class RegistryStore {
       cardEtag: typeof row.card_etag === "string" ? row.card_etag : null,
       healthJson,
       health,
+      agentsJson,
+      agents,
       status: row.status === "online" || row.status === "draining" ? row.status : "offline",
       lastSeenAt: typeof row.last_seen_at === "number" ? row.last_seen_at : null,
       activeEpoch: typeof row.active_epoch === "number" ? row.active_epoch : 0,
@@ -194,9 +210,10 @@ export class RegistryStore {
       agentCardJson?: string;
       cardEtag?: string;
       health?: HarnessHealth;
+      agents?: MeshAgentDescriptor[];
     },
     now: number,
-  ): { found: false } | { found: true; ignoredStaleEpoch: boolean; nextEpoch: number } {
+  ): { found: false } | { found: true; ignoredStaleEpoch: boolean; nextEpoch: number; agents?: MeshAgentDescriptor[] } {
     const rows = this.sql
       .exec(`SELECT active_epoch FROM harnesses WHERE harness_id = ?`, harnessId)
       .toArray();
@@ -204,9 +221,15 @@ export class RegistryStore {
 
     const currentEpoch = Number((rows[0] as Record<string, unknown>).active_epoch ?? 0);
     const nextEpoch = typeof body.epoch === "number" ? body.epoch : currentEpoch;
-    if (body.status === "offline" && nextEpoch < currentEpoch) {
+    // Strict Epoch Fencing: ignore stale presence/agent updates from superseded epochs
+    if (nextEpoch < currentEpoch) {
       return { found: true, ignoredStaleEpoch: true, nextEpoch };
     }
+
+    const normalizedAgents =
+      body.agents !== undefined
+        ? normalizeMeshAgents(harnessId, body.agents, body.health?.daemonVersion ?? "0.1.1")
+        : undefined;
 
     this.sql.exec(
       `UPDATE harnesses SET
@@ -215,7 +238,8 @@ export class RegistryStore {
          active_epoch = ?,
          agent_card_json = COALESCE(?, agent_card_json),
          card_etag = COALESCE(?, card_etag),
-         health_json = COALESCE(?, health_json)
+         health_json = COALESCE(?, health_json),
+         agents_json = COALESCE(?, agents_json)
        WHERE harness_id = ?`,
       body.status,
       now,
@@ -223,9 +247,10 @@ export class RegistryStore {
       body.agentCardJson ?? null,
       body.cardEtag ?? null,
       body.health ? JSON.stringify(body.health) : null,
+      normalizedAgents !== undefined ? JSON.stringify(normalizedAgents) : null,
       harnessId,
     );
-    return { found: true, ignoredStaleEpoch: false, nextEpoch };
+    return { found: true, ignoredStaleEpoch: false, nextEpoch, agents: normalizedAgents };
   }
 
   revokeHarness(harnessId: string, now: number): void {

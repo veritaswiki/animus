@@ -16,6 +16,7 @@ import {
 } from "./routes/a2a.ts";
 import { handleConsoleApiRoute } from "./routes/console.ts";
 import { handleHealthz, handleHubAgentCard, handleWellKnownJwks } from "./routes/health.ts";
+import { handleMeshRoute } from "./routes/mesh.ts";
 import { handleRelayConnect } from "./routes/relay.ts";
 import { applySecurityHeaders, resolveTraceparent } from "./security/headers.ts";
 import { logSecure } from "./security/logger.ts";
@@ -27,6 +28,7 @@ async function routeRequest(
   request: Request,
   env: Env,
   url: URL,
+  traceparent: string,
 ): Promise<{ response: Response; isHtml?: boolean; allowCache?: boolean }> {
   const path = url.pathname;
   const method = request.method.toUpperCase();
@@ -66,6 +68,16 @@ async function routeRequest(
     return { response: await handleHttpRestA2a(request, env, harnessId, subPath) };
   }
 
+  if (
+    path === "/api/hosts" ||
+    path.startsWith("/api/hosts/") ||
+    path.startsWith("/api/mesh/") ||
+    path.startsWith("/api/v1/mesh/")
+  ) {
+    const meshRes = await handleMeshRoute(request, env, url, traceparent);
+    if (meshRes) return { response: meshRes };
+  }
+
   if (path.startsWith("/api/v1/")) {
     return { response: await handleConsoleApiRoute(request, env, url) };
   }
@@ -85,7 +97,7 @@ export default {
     const url = new URL(request.url);
     const traceparent = resolveTraceparent(request.headers.get("traceparent"));
     try {
-      const { response, isHtml, allowCache } = await routeRequest(request, env, url);
+      const { response, isHtml, allowCache } = await routeRequest(request, env, url, traceparent);
       return applySecurityHeaders(response, { isHtml, allowCache, traceparent });
     } catch (err) {
       logSecure("error", "worker.unhandled_error", {

@@ -3,6 +3,7 @@
  */
 
 import { $, state } from "../store.js";
+import { formatProviderLabel, getHostAgents } from "./mesh.js";
 
 export function setConnStatus(label, online) {
   const pill = $("conn-pill");
@@ -39,7 +40,12 @@ export function populateA2aSelectors() {
   else if (state.harnesses.length > 1) tgt.value = state.harnesses[1].harnessId;
 }
 
-export function renderFleet({ onSelectHarness, onTriggerOps, onMobileOpenChat }) {
+export function renderFleet({
+  onSelectHarness,
+  onSelectAgent,
+  onTriggerOps,
+  onMobileOpenChat,
+}) {
   const container = $("fleet-list");
   if (!container) return;
   container.textContent = "";
@@ -116,6 +122,32 @@ export function renderFleet({ onSelectHarness, onTriggerOps, onMobileOpenChat })
     track.appendChild(fill);
     meter.append(ml, track);
     card.appendChild(meter);
+
+    // Discovered ACP Agent pills on this host (single-tap jump to host + agent)
+    const agents = getHostAgents(h.harnessId);
+    if (agents.length > 0) {
+      const agentsRow = document.createElement("div");
+      agentsRow.className = "fleet-agent-pills";
+      for (const ag of agents) {
+        const pill = document.createElement("button");
+        pill.type = "button";
+        const isCurrent =
+          state.selectedHarnessId === h.harnessId && state.selectedAgentId === ag.agentId;
+        pill.className = `agent-pill agent-pill-xs ${isCurrent ? "active" : ""} status-${ag.status || "ready"}`;
+        const aDot = document.createElement("span");
+        aDot.className = `dot ${ag.available && ag.status !== "offline" ? "online" : "offline"}`;
+        const aName = document.createElement("span");
+        aName.textContent = formatProviderLabel(ag.provider);
+        pill.append(aDot, aName);
+        pill.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          onSelectAgent?.(h.harnessId, ag);
+          if (window.innerWidth <= 1080) onMobileOpenChat();
+        });
+        agentsRow.appendChild(pill);
+      }
+      card.appendChild(agentsRow);
+    }
 
     const ops = document.createElement("div");
     ops.className = "ops-grid";

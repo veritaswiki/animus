@@ -10,13 +10,14 @@ permissions:
 
 jobs:
   verify-release-gate:
-    name: Verify SemVer Tag on main & Privacy Gate
+    name: Verify SemVer Tag on main, Privacy & Architecture Gates
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag_check.outputs.tag }}
       version: ${{ steps.tag_check.outputs.version }}
+      commit_sha: ${{ steps.tag_check.outputs.commit_sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -39,6 +40,7 @@ jobs:
           echo "Verified ${TAG} (${TAG_COMMIT}) is on origin/main ancestry."
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "commit_sha=${TAG_COMMIT}" >> "${GITHUB_OUTPUT}"
 
       - name: Run privacy & secret gate
         run: bash scripts/privacy-scan.sh --all
@@ -66,13 +68,13 @@ jobs:
               print("See `CHANGELOG.md` and commit history for full release details.")
           PYEOF
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-notes
           path: release-notes.md
 
   build-rust:
-    name: Build Rust (${{ matrix.target }})
+    name: Build Rust Route A Multicall (${{ matrix.target }})
     needs: [verify-release-gate]
     runs-on: ${{ matrix.os }}
     strategy:
@@ -89,19 +91,24 @@ jobs:
             target: aarch64-apple-darwin
             cross_apt: ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Install Linux aarch64 cross-linker
-        if: matrix.cross_apt != ''
+      - name: Install compression & cross-linker tools (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ${{ matrix.cross_apt }}
+          sudo apt-get install -y zstd ${{ matrix.cross_apt }}
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Ensure zstd installed (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          command -v zstd >/dev/null 2>&1 || brew install zstd
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-${{ matrix.target }}
 
@@ -111,44 +118,81 @@ jobs:
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         run: |
-          cargo build --release --locked --target ${{ matrix.target }} \
-            -p animus-daemon -p animus-hook -p animus-cli
+          set -euo pipefail
+          PKGS=(-p animus-hook -p animus-cli)
+          if cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; pkgs={p["name"] for p in json.load(sys.stdin)["packages"]}; sys.exit(0 if "animus-daemon" in pkgs else 1)'; then
+            PKGS+=(-p animus-daemon)
+          fi
+          cargo build --release --locked --target "${{ matrix.target }}" "${PKGS[@]}"
 
-      - name: Package Rust archive
+      - name: Package Route A Multicall Rust archives (.tar.gz + zstd -19 .tar.zst)
         env:
           TAG: ${{ needs.verify-release-gate.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
+          set -euo pipefail
+          rm -rf dist/stage
           mkdir -p dist/stage
-          cp "target/${TARGET}/release/animus-daemon" dist/stage/
-          cp "target/${TARGET}/release/animus-hook" dist/stage/
-          cp "target/${TARGET}/release/animus" dist/stage/
+
+          ANIMUS_BIN="target/${TARGET}/release/animus"
+          HOOK_BIN="target/${TARGET}/release/animus-hook"
+          DAEMON_BIN="target/${TARGET}/release/animus-daemon"
+
+          # Route A Multicall detection:
+          # When `animus` supports the `daemon` subcommand (or standalone `animus-daemon` binary is absent),
+          # ship single multicall `animus` + relative symlink `animus-daemon -> animus` + standalone `<2ms` `animus-hook`.
+          MULTICALL=false
+          if [[ ! -f "${DAEMON_BIN}" ]]; then
+            MULTICALL=true
+          elif [[ "${TARGET}" == "x86_64-unknown-linux-gnu" || "${TARGET}" == "aarch64-apple-darwin" ]]; then
+            if "${ANIMUS_BIN}" --help 2>/dev/null | grep -Eq '(^|[[:space:]])daemon([[:space:]]|$)'; then
+              MULTICALL=true
+            fi
+          elif grep -Eq 'animus-daemon|Commands::Daemon|run_daemon' crates/animus-cli/Cargo.toml crates/animus-cli/src/main.rs 2>/dev/null; then
+            MULTICALL=true
+          fi
+
+          cp "${ANIMUS_BIN}" dist/stage/animus
+          cp "${HOOK_BIN}" dist/stage/animus-hook
+          if [[ "${MULTICALL}" == "true" ]]; then
+            echo "[release] Packaging Route A Multicall layout (animus-daemon -> animus + standalone animus-hook)"
+            ln -s animus dist/stage/animus-daemon
+          else
+            echo "[release] Packaging legacy dual-binary layout (animus + animus-daemon + animus-hook)"
+            cp "${DAEMON_BIN}" dist/stage/animus-daemon
+          fi
+
           cp LICENSE-MIT LICENSE-APACHE README.md config.example.toml dist/stage/
           COPYFILE_DISABLE=1 tar -C dist/stage -czf "dist/animus-${TAG}-${TARGET}.tar.gz" .
+          COPYFILE_DISABLE=1 tar -C dist/stage -cf - . | zstd -19 -T0 -o "dist/animus-${TAG}-${TARGET}.tar.zst"
+          ls -lh "dist/animus-${TAG}-${TARGET}.tar.gz" "dist/animus-${TAG}-${TARGET}.tar.zst"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rust-${{ matrix.target }}
-          path: dist/animus-*.tar.gz
+          path: |
+            dist/animus-*.tar.gz
+            dist/animus-*.tar.zst
 
   build-desktop-macos:
     name: Build MyGo Desktop Animus.app (darwin-arm64)
     needs: [verify-release-gate]
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: desktop/go.mod
           cache-dependency-path: desktop/go.mod
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
 
-      - name: Install MyGo CLI (v0.9.1)
+      - name: Ensure zstd & MyGo CLI (v0.9.1) installed
         run: |
+          command -v zstd >/dev/null 2>&1 || brew install zstd
           go install github.com/egoist/mygo/cmd/mygo@v0.9.1
           echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
 
@@ -173,33 +217,148 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :AnimusChannel" "${APP_DIR}/Contents/Info.plist" | grep -qx "stable"
           codesign --verify --deep --strict "${APP_DIR}"
           COPYFILE_DISABLE=1 tar -C dist/mygo/darwin-arm64 -czf "dist/Animus-${TAG}-darwin-arm64.tar.gz" Animus.app
+          COPYFILE_DISABLE=1 tar -C dist/mygo/darwin-arm64 -cf - Animus.app | zstd -19 -T0 -o "dist/Animus-${TAG}-darwin-arm64.tar.zst"
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "dist/Animus-${TAG}-darwin-arm64.zip"
-          ls -lh "dist/Animus-${TAG}-darwin-arm64.tar.gz" "dist/Animus-${TAG}-darwin-arm64.zip"
+          ls -lh "dist/Animus-${TAG}-darwin-arm64.tar.gz" "dist/Animus-${TAG}-darwin-arm64.tar.zst" "dist/Animus-${TAG}-darwin-arm64.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-darwin-arm64
           path: |
             dist/Animus-*-darwin-arm64.tar.gz
+            dist/Animus-*-darwin-arm64.tar.zst
             dist/Animus-*-darwin-arm64.zip
 
   publish-release:
-    name: Generate SHA256SUMS & Publish GitHub Release
+    name: Generate CycloneDX SBOM, SHA256SUMS & Publish GitHub Release
     needs: [verify-release-gate, build-rust, build-desktop-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-artifacts
           merge-multiple: true
+
+      - name: Generate CycloneDX 1.5 JSON SBOM (Rust + Go + Web)
+        env:
+          TAG: ${{ needs.verify-release-gate.outputs.tag }}
+          VERSION: ${{ needs.verify-release-gate.outputs.version }}
+          COMMIT_SHA: ${{ needs.verify-release-gate.outputs.commit_sha }}
+        run: |
+          python3 - "${TAG}" "${VERSION}" "${COMMIT_SHA}" "${GITHUB_REPOSITORY}" <<'PYEOF'
+          import datetime, json, re, sys, uuid
+          from pathlib import Path
+
+          tag, version, commit_sha, repo = sys.argv[1:5]
+          components = []
+
+          # 1. Rust components from Cargo.lock
+          cargo_lock = Path("Cargo.lock")
+          if cargo_lock.is_file():
+              text = cargo_lock.read_text(encoding="utf-8")
+              for block in re.split(r"\[\[package\]\]\s*", text)[1:]:
+                  m_name = re.search(r'^name\s*=\s*"([^"]+)"', block, re.M)
+                  m_ver = re.search(r'^version\s*=\s*"([^"]+)"', block, re.M)
+                  if m_name and m_ver:
+                      n, v = m_name.group(1), m_ver.group(1)
+                      components.append({
+                          "type": "library",
+                          "group": "cargo",
+                          "name": n,
+                          "version": v,
+                          "purl": f"pkg:cargo/{n}@{v}",
+                      })
+
+          # 2. Go Desktop components from desktop/go.mod
+          go_mod = Path("desktop/go.mod")
+          if go_mod.is_file():
+              in_req = False
+              for raw in go_mod.read_text(encoding="utf-8").splitlines():
+                  line = raw.split("//", 1)[0].strip()
+                  if not line:
+                      continue
+                  if line.startswith("require ("):
+                      in_req = True
+                      continue
+                  if in_req and line == ")":
+                      in_req = False
+                      continue
+                  if line.startswith("require "):
+                      parts = line[len("require "):].split()
+                  elif in_req:
+                      parts = line.split()
+                  else:
+                      continue
+                  if len(parts) >= 2:
+                      mod, ver = parts[0], parts[1]
+                      components.append({
+                          "type": "library",
+                          "group": "golang",
+                          "name": mod,
+                          "version": ver,
+                          "purl": f"pkg:golang/{mod}@{ver}",
+                      })
+
+          # 3. Web packages (web/app & web/docs)
+          for pkg_rel in ("web/app/package.json", "web/docs/package.json"):
+              pkg_path = Path(pkg_rel)
+              if not pkg_path.is_file():
+                  continue
+              data = json.loads(pkg_path.read_text(encoding="utf-8"))
+              components.append({
+                  "type": "application",
+                  "group": "npm",
+                  "name": data.get("name", pkg_rel),
+                  "version": data.get("version", version),
+                  "purl": f"pkg:npm/{data.get('name', pkg_rel)}@{data.get('version', version)}",
+              })
+              for dep_sec in ("dependencies", "devDependencies"):
+                  for dep_name, dep_ver in sorted(data.get(dep_sec, {}).items()):
+                      clean_ver = str(dep_ver).lstrip("^~")
+                      components.append({
+                          "type": "library",
+                          "group": "npm",
+                          "name": dep_name,
+                          "version": clean_ver,
+                          "purl": f"pkg:npm/{dep_name}@{clean_ver}",
+                      })
+
+          sbom = {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.5",
+              "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, f'https://github.com/{repo}/releases/tag/{tag}')}",
+              "version": 1,
+              "metadata": {
+                  "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "tools": [{"vendor": "Animus Open Source", "name": "animus-release-sbom", "version": version}],
+                  "component": {
+                      "type": "application",
+                      "name": "animus",
+                      "version": version,
+                      "licenses": [{"expression": "MIT OR Apache-2.0"}],
+                      "properties": [
+                          {"name": "animus:release_tag", "value": tag},
+                          {"name": "animus:git_commit", "value": commit_sha},
+                          {"name": "animus:repository", "value": f"https://github.com/{repo}"},
+                      ],
+                  },
+              },
+              "components": components,
+          }
+          out_path = Path(f"release-artifacts/animus-{tag}-sbom.cdx.json")
+          out_path.write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
+          print(f"[release] Generated CycloneDX SBOM {out_path} ({len(components)} components)")
+          PYEOF
 
       - name: Generate SHA256SUMS
         working-directory: release-artifacts
         run: |
           set -euo pipefail
-          sha256sum *.tar.gz *.zip > SHA256SUMS
+          sha256sum *.tar.gz *.tar.zst *.zip *.cdx.json > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish GitHub Release
@@ -213,4 +372,4 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --title "Animus ${TAG}" \
             --notes-file release-notes.md \
-            *.tar.gz *.zip SHA256SUMS
+            *.tar.gz *.tar.zst *.zip *.cdx.json SHA256SUMS

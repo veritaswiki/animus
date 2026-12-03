@@ -9,7 +9,7 @@
  */
 
 import type { RelayCaller, RelayEnvelope } from "../../shared/a2a.ts";
-import { getRegistry, jsonResponse } from "../lib/http.ts";
+import { getRegistry, jsonResponse, safeJsonParse } from "../lib/http.ts";
 import { randomBase64Url } from "../security/crypto.ts";
 import type {
   ConsoleWsAttachment,
@@ -26,7 +26,17 @@ import {
   serializeSmallAttachment,
 } from "../ws-compat.ts";
 import { decideGuardedApproval } from "./session/approval.ts";
-import { handleHarnessAuthVerify, handleHarnessCardUpdate } from "./session/handshake.ts";
+import {
+  handleHarnessAuthVerify,
+  handleHarnessCardUpdate,
+  handleHarnessPresenceUpdate,
+} from "./session/handshake.ts";
+import {
+  executeMeshDispatch,
+  executeMeshHotReload,
+  type InternalHotReloadInput,
+  type InternalMeshDispatchInput,
+} from "./session/mesh-dispatch.ts";
 import { RelayBridge, type ForwardedA2aRequest } from "./session/relay-bridge.ts";
 import { SessionStore } from "./session/store.ts";
 
@@ -217,12 +227,17 @@ export class HarnessSessionDO {
       serializeSmallAttachment(server, attachment);
 
       const active = this.getActiveHarnessSocket();
+      const discoveredAgents = safeJsonParse<unknown[]>(
+        this.store.getMeta("discovered_agents"),
+        [],
+      );
       server.send(
         JSON.stringify({
           type: "session.snapshot",
           harnessOnline: Boolean(active),
           epoch: active?.meta.epoch ?? Number(this.store.getMeta("active_epoch") ?? 0),
           channel: active?.meta.channel ?? this.store.getMeta("channel"),
+          agents: discoveredAgents,
           pendingApprovals: this.store.listApprovals(),
           recentEvents: this.store.getRecentStreamEvents(30),
         }),
@@ -270,6 +285,28 @@ export class HarnessSessionDO {
     if (method === "POST" && path === "/internal/a2a") {
       const reqBody = (await request.json()) as ForwardedA2aRequest;
       return this.bridge.handleForwardedA2a(reqBody, this.getActiveHarnessSocket());
+    }
+
+    if (method === "POST" && path === "/internal/mesh/dispatch") {
+      const reqBody = (await request.json()) as InternalMeshDispatchInput;
+      return executeMeshDispatch(reqBody, {
+        store: this.store,
+        bridge: this.bridge,
+        registryStub: getRegistry(this.env),
+        activeHarness: this.getActiveHarnessSocket(),
+        broadcastToConsoles: (ev) => this.broadcastToConsoles(ev),
+      });
+    }
+
+    if (method === "POST" && path === "/internal/mesh/hot-reload") {
+      const reqBody = (await request.json()) as InternalHotReloadInput;
+      return executeMeshHotReload(reqBody, {
+        store: this.store,
+        bridge: this.bridge,
+        registryStub: getRegistry(this.env),
+        activeHarness: this.getActiveHarnessSocket(),
+        broadcastToConsoles: (ev) => this.broadcastToConsoles(ev),
+      });
     }
 
     return jsonResponse({ error: `Unknown HarnessSessionDO route: ${method} ${path}` }, 404);
@@ -323,6 +360,12 @@ export class HarnessSessionDO {
       }
       if (parsed.type === "card.update") {
         await handleHarnessCardUpdate(attachment, parsed, {
+          env: this.env,
+          store: this.store,
+          broadcastToConsoles: (ev) => this.broadcastToConsoles(ev),
+        });
+      } else if (parsed.type === "presence.update" || parsed.type === "agents.update") {
+        await handleHarnessPresenceUpdate(attachment, parsed, {
           env: this.env,
           store: this.store,
           broadcastToConsoles: (ev) => this.broadcastToConsoles(ev),

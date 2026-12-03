@@ -13,6 +13,9 @@
 #   [6] Cross-Language Golden Contract SSOT (5 fixtures + Rust/Go/TS test suites)
 #   [7] Product Version Single Source of Truth (Cargo.toml == Go/MyGo/Web manifests)
 #   [8] Anti-God-File Production Line Limit (<= 750 LOC default + monotonic ratchet)
+#   [9] Rust Memory Safety (#![forbid(unsafe_code)] on all crates/bins, 0 unsafe blocks/fns)
+#  [10] OpenAPI 3.1 & JSON Schema Contract Validation (contracts/openapi & contracts/schemas)
+#  [11] GitHub Actions Supply-Chain 40-Hex Commit SHA Pinning (.github/workflows/*.yml)
 #
 # Dependencies: bash, python3 (>=3.8), cargo (no external pip/npm packages).
 # ==============================================================================
@@ -22,7 +25,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
       echo "Usage: $0"
-      echo "Runs all 8 enforceable Animus architecture gates. Exits non-zero on any violation."
+      echo "Runs all 11 enforceable Animus architecture gates. Exits non-zero on any violation."
       exit 0
       ;;
     *)
@@ -940,18 +943,310 @@ def gate_8_god_file_limit() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Gate 9: Rust Memory Safety (#![forbid(unsafe_code)] + zero unsafe code)
+# ---------------------------------------------------------------------------
+
+def gate_9_rust_forbid_unsafe() -> list[str]:
+    violations: list[str] = []
+    meta = json.loads(run_cmd(["cargo", "metadata", "--no-deps", "--format-version", "1"]))
+
+    forbid_re = re.compile(r"#\s*!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
+    allow_unsafe_re = re.compile(r"#\s*!?\s*\[\s*allow\s*\(\s*unsafe_code\s*\)\s*\]")
+    unsafe_code_re = re.compile(
+        r"\bunsafe\s*(?:\{|(?:extern\s+(?:\"[^\"]*\"\s+)?)?fn\b|trait\b|impl\b)"
+    )
+
+    # 9a. Every workspace crate library & binary entrypoint MUST declare #![forbid(unsafe_code)]
+    checked_roots: set[str] = set()
+    for pkg in meta["packages"]:
+        for target in pkg.get("targets", []):
+            kinds = set(target.get("kind", []))
+            if not (kinds & {"lib", "bin", "cdylib", "dylib", "rlib", "staticlib", "proc-macro"}):
+                continue
+            src_path = Path(target["src_path"]).resolve()
+            if not src_path.is_file():
+                violations.append(
+                    f"{pkg['name']}:1: missing target entrypoint {src_path}"
+                )
+                continue
+            f_rel = rel(src_path)
+            if f_rel in checked_roots:
+                continue
+            checked_roots.add(f_rel)
+            text = src_path.read_text(encoding="utf-8")
+            if not forbid_re.search(text):
+                violations.append(
+                    f"{f_rel}:1: crate/binary entrypoint MUST declare `#![forbid(unsafe_code)]`"
+                )
+
+    if len(checked_roots) < 6:
+        violations.append(
+            f"crates/:1: expected at least 6 crate entrypoints checked for #![forbid(unsafe_code)], found {len(checked_roots)}"
+        )
+
+    # 9b. Zero `unsafe {` / `unsafe fn` / `allow(unsafe_code)` across all Rust source files
+    for rs_file in sorted((REPO_ROOT / "crates").rglob("src/**/*.rs")):
+        f_rel = rel(rs_file)
+        text = rs_file.read_text(encoding="utf-8")
+        in_block_comment = False
+        for ln, raw in enumerate(text.splitlines(), start=1):
+            line = raw
+            if in_block_comment:
+                if "*/" in line:
+                    line = line.split("*/", 1)[1]
+                    in_block_comment = False
+                else:
+                    continue
+            while "/*" in line:
+                before, rest = line.split("/*", 1)
+                if "*/" in rest:
+                    line = before + " " + rest.split("*/", 1)[1]
+                else:
+                    line = before
+                    in_block_comment = True
+                    break
+
+            code_no_strings = strip_rust_comments_and_strings(line)
+            if allow_unsafe_re.search(code_no_strings):
+                violations.append(
+                    f"{f_rel}:{ln}: forbidden allow(unsafe_code) attribute: {raw.strip()}"
+                )
+            if unsafe_code_re.search(code_no_strings):
+                violations.append(
+                    f"{f_rel}:{ln}: forbidden unsafe Rust code detected: {raw.strip()}"
+                )
+
+    return violations
+
+
+# ---------------------------------------------------------------------------
+# Gate 10: OpenAPI 3.1 & JSON Schema Contract Validation
+# ---------------------------------------------------------------------------
+
+def gate_10_contracts_syntax() -> list[str]:
+    violations: list[str] = []
+
+    # 10a. Validate all JSON Schema files under contracts/schemas/*.schema.json
+    schemas_dir = REPO_ROOT / "contracts/schemas"
+    required_schemas = [
+        "card-schema.schema.json",
+        "profile-config.schema.json",
+        "v02-mesh-memory-evolve.schema.json",
+    ]
+    if not schemas_dir.is_dir():
+        violations.append("contracts/schemas:1: directory missing")
+    else:
+        schema_files = sorted(schemas_dir.glob("*.schema.json"))
+        found_names = {p.name for p in schema_files}
+        for req in required_schemas:
+            if req not in found_names:
+                violations.append(f"contracts/schemas/{req}:1: missing required JSON Schema file")
+        for sp in schema_files:
+            f_rel = rel(sp)
+            try:
+                doc = json.loads(sp.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                violations.append(f"{f_rel}:{exc.lineno}: invalid JSON Schema: {exc.msg}")
+                continue
+            if not isinstance(doc, dict):
+                violations.append(f"{f_rel}:1: JSON Schema root must be an object")
+                continue
+            schema_uri = doc.get("$schema")
+            if not isinstance(schema_uri, str) or "json-schema.org" not in schema_uri:
+                violations.append(f"{f_rel}:1: missing or invalid '$schema' URI")
+            if not isinstance(doc.get("title"), str) or not doc["title"].strip():
+                violations.append(f"{f_rel}:1: missing non-empty 'title'")
+            if not isinstance(doc.get("type"), str) or not doc["type"].strip():
+                violations.append(f"{f_rel}:1: missing root 'type'")
+            if "$defs" not in doc and "properties" not in doc:
+                violations.append(f"{f_rel}:1: JSON Schema must define '$defs' or 'properties'")
+
+    # 10b. Validate contracts/golden/v02-mesh-memory-evolve.json parses cleanly
+    v02_golden = REPO_ROOT / "contracts/golden/v02-mesh-memory-evolve.json"
+    if not v02_golden.is_file():
+        violations.append("contracts/golden/v02-mesh-memory-evolve.json:1: missing v0.2.0 golden fixture")
+    else:
+        try:
+            gdoc = json.loads(v02_golden.read_text(encoding="utf-8"))
+            for key in ("acpProviders", "meshAgentsResponse", "aiMemoryFrame", "selfPrRun", "hotReloadReport"):
+                if key not in gdoc:
+                    violations.append(
+                        f"contracts/golden/v02-mesh-memory-evolve.json:1: missing required key '{key}'"
+                    )
+        except json.JSONDecodeError as exc:
+            violations.append(
+                f"contracts/golden/v02-mesh-memory-evolve.json:{exc.lineno}: invalid JSON: {exc.msg}"
+            )
+
+    # 10c. Validate contracts/openapi/animus-daemon.openapi.yaml exists & required keys/paths intact
+    openapi_path = REPO_ROOT / "contracts/openapi/animus-daemon.openapi.yaml"
+    if not openapi_path.is_file():
+        violations.append("contracts/openapi/animus-daemon.openapi.yaml:1: missing OpenAPI contract")
+        return violations
+
+    openapi_text = openapi_path.read_text(encoding="utf-8")
+    required_paths = [
+        "/api/v1/health",
+        "/api/v1/mesh/hosts",
+        "/api/v1/mesh/hosts/{hostId}/agents",
+        "/api/v1/mesh/dispatch",
+        "/api/v1/mesh/sessions/{hostId}/{sessionId}/{action}",
+        "/api/v1/memory/frame",
+        "/api/v1/memory/graph",
+        "/api/v1/memory/decay",
+        "/api/v1/evolve/self-improve",
+        "/api/v1/hot-reload",
+        "/mcp",
+        "/.well-known/agent-card.json",
+        "/a2a",
+    ]
+    required_schemas_oa = [
+        "ProblemDetails",
+        "HealthResponse",
+        "MeshAgentDescriptor",
+        "MeshHostSummary",
+        "MeshDispatchRequest",
+        "MeshDispatchResponse",
+        "AiMemoryFrame",
+        "CausalMemoryEdge",
+        "SelfPrRun",
+        "HotReloadReport",
+    ]
+
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        yaml = None
+
+    if yaml is not None:
+        try:
+            spec = yaml.safe_load(openapi_text)
+        except Exception as exc:
+            violations.append(
+                f"contracts/openapi/animus-daemon.openapi.yaml:1: invalid YAML syntax: {exc}"
+            )
+            return violations
+        if not isinstance(spec, dict):
+            violations.append("contracts/openapi/animus-daemon.openapi.yaml:1: root must be a YAML mapping")
+            return violations
+        oa_ver = str(spec.get("openapi", ""))
+        if not oa_ver.startswith("3.1"):
+            violations.append(
+                f"contracts/openapi/animus-daemon.openapi.yaml:1: expected openapi 3.1.x, got '{oa_ver}'"
+            )
+        info = spec.get("info")
+        if not isinstance(info, dict) or not info.get("title") or not info.get("version"):
+            violations.append("contracts/openapi/animus-daemon.openapi.yaml:1: missing info.title or info.version")
+        paths_obj = spec.get("paths")
+        if not isinstance(paths_obj, dict):
+            violations.append("contracts/openapi/animus-daemon.openapi.yaml:1: missing 'paths' mapping")
+        else:
+            for req_p in required_paths:
+                if req_p not in paths_obj:
+                    violations.append(
+                        f"contracts/openapi/animus-daemon.openapi.yaml:1: missing required OpenAPI path '{req_p}'"
+                    )
+        schemas_obj = (spec.get("components") or {}).get("schemas") if isinstance(spec.get("components"), dict) else None
+        if not isinstance(schemas_obj, dict):
+            violations.append("contracts/openapi/animus-daemon.openapi.yaml:1: missing 'components.schemas'")
+        else:
+            for req_s in required_schemas_oa:
+                if req_s not in schemas_obj:
+                    violations.append(
+                        f"contracts/openapi/animus-daemon.openapi.yaml:1: missing required component schema '{req_s}'"
+                    )
+    else:
+        # Pure-stdlib structural fallback when PyYAML is not installed
+        for ln, raw in enumerate(openapi_text.splitlines(), start=1):
+            if "\t" in raw:
+                violations.append(
+                    f"contracts/openapi/animus-daemon.openapi.yaml:{ln}: tab character invalid in YAML"
+                )
+        if not re.search(r"^openapi:\s*['\"]?3\.1\.", openapi_text, re.M):
+            violations.append("contracts/openapi/animus-daemon.openapi.yaml:1: missing `openapi: 3.1.x` header")
+        for top_key in ("info:", "components:", "paths:"):
+            if not re.search(rf"^{re.escape(top_key)}\s*$", openapi_text, re.M):
+                violations.append(
+                    f"contracts/openapi/animus-daemon.openapi.yaml:1: missing top-level '{top_key}'"
+                )
+        for req_p in required_paths:
+            if not re.search(rf"^\s{{2}}{re.escape(req_p)}:\s*$", openapi_text, re.M):
+                violations.append(
+                    f"contracts/openapi/animus-daemon.openapi.yaml:1: missing required OpenAPI path '{req_p}'"
+                )
+        for req_s in required_schemas_oa:
+            if not re.search(rf"^\s{{4}}{re.escape(req_s)}:\s*$", openapi_text, re.M):
+                violations.append(
+                    f"contracts/openapi/animus-daemon.openapi.yaml:1: missing required component schema '{req_s}'"
+                )
+
+    return violations
+
+
+# ---------------------------------------------------------------------------
+# Gate 11: GitHub Actions Supply-Chain 40-Hex Commit SHA Pinning
+# ---------------------------------------------------------------------------
+
+def gate_11_workflows_sha_pinning() -> list[str]:
+    violations: list[str] = []
+    wf_dir = REPO_ROOT / ".github/workflows"
+    if not wf_dir.is_dir():
+        violations.append(".github/workflows:1: directory missing")
+        return violations
+
+    wf_files = sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
+    if not wf_files:
+        violations.append(".github/workflows:1: no workflow YAML files found")
+        return violations
+
+    uses_re = re.compile(r"^\s*(?:-\s+)?uses\s*:\s*[\"']?([^\"'\s#]+)[\"']?")
+    pinned_action_re = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
+    pinned_docker_re = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
+
+    for wf in wf_files:
+        f_rel = rel(wf)
+        for ln, raw in enumerate(wf.read_text(encoding="utf-8").splitlines(), start=1):
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            m = uses_re.match(raw)
+            if not m:
+                continue
+            target = m.group(1)
+            # Local composite actions (./...) are in-repo and exempt from external SHA pinning
+            if target.startswith("./"):
+                continue
+            if target.startswith("docker://"):
+                if not pinned_docker_re.match(target):
+                    violations.append(
+                        f"{f_rel}:{ln}: unpinned docker action '{target}' (must pin @sha256:<64hex>)"
+                    )
+                continue
+            if not pinned_action_re.match(target):
+                violations.append(
+                    f"{f_rel}:{ln}: unpinned external GitHub Action '{target}' "
+                    f"(must pin a 40-char hex commit SHA, e.g. owner/repo@<40-hex> # vX.Y.Z)"
+                )
+
+    return violations
+
+
+# ---------------------------------------------------------------------------
 # Main runner
 # ---------------------------------------------------------------------------
 
 GATES = [
-    ("1/8 Rust Crate DAG & animus-hook <2ms Red Line", gate_1_rust_dag),
-    ("2/8 Cargo Workspace Dependency Governance", gate_2_workspace_deps),
-    ("3/8 Rust Production Hygiene (.unwrap/.expect/--agent)", gate_3_rust_hygiene),
-    ("4/8 Desktop Go Architecture & Purity", gate_4_desktop_go),
-    ("5/8 Web & GenUI Security & Design Invariants", gate_5_web_security),
-    ("6/8 Cross-Language Golden Contract SSOT", gate_6_golden_contracts),
-    ("7/8 Product Version Single Source of Truth", gate_7_version_ssot),
-    ("8/8 Anti-God-File Production Line Ceiling", gate_8_god_file_limit),
+    ("1/11 Rust Crate DAG & animus-hook <2ms Red Line", gate_1_rust_dag),
+    ("2/11 Cargo Workspace Dependency Governance", gate_2_workspace_deps),
+    ("3/11 Rust Production Hygiene (.unwrap/.expect/--agent)", gate_3_rust_hygiene),
+    ("4/11 Desktop Go Architecture & Purity", gate_4_desktop_go),
+    ("5/11 Web & GenUI Security & Design Invariants", gate_5_web_security),
+    ("6/11 Cross-Language Golden Contract SSOT", gate_6_golden_contracts),
+    ("7/11 Product Version Single Source of Truth", gate_7_version_ssot),
+    ("8/11 Anti-God-File Production Line Ceiling", gate_8_god_file_limit),
+    ("9/11 Rust Memory Safety (#![forbid(unsafe_code)])", gate_9_rust_forbid_unsafe),
+    ("10/11 OpenAPI 3.1 & JSON Schema Contracts", gate_10_contracts_syntax),
+    ("11/11 GitHub Actions 40-Hex Commit SHA Pinning", gate_11_workflows_sha_pinning),
 ]
 
 total_violations = 0

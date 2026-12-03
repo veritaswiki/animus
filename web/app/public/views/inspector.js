@@ -5,6 +5,7 @@
 
 import { renderDiffPreview } from "../genui.js";
 import { $, state } from "../store.js";
+import { renderSelfPrCard } from "./self-pr.js";
 
 export function applyInspectorTab(tab) {
   state.inspectorTab = tab;
@@ -27,19 +28,29 @@ export function applyMobileView(view) {
   }
 }
 
-export function renderApprovals(onDecideApproval) {
-  const list = $("inspector-approvals");
+export function renderApprovals(onDecideApproval, selfPrHandlers = {}) {
+  const list = $("inspector-challenge-list") || $("inspector-approvals");
+  const selfPrBox = $("inspector-self-pr-list");
   if (!list) return;
   list.textContent = "";
-  const pending = state.approvals.filter((a) => a.status === "pending");
-  const countEl = $("approval-count");
-  if (countEl) countEl.textContent = String(pending.length);
 
-  if (state.approvals.length === 0) {
+  if (selfPrBox) {
+    selfPrBox.textContent = "";
+    for (const run of state.selfPrRuns || []) {
+      selfPrBox.appendChild(renderSelfPrCard(run, selfPrHandlers));
+    }
+  }
+
+  const pendingApprovals = state.approvals.filter((a) => a.status === "pending");
+  const pendingSelfPr = (state.selfPrRuns || []).filter((r) => r.stage === "awaiting_approval");
+  const countEl = $("approval-count");
+  if (countEl) countEl.textContent = String(pendingApprovals.length + pendingSelfPr.length);
+
+  if (state.approvals.length === 0 && (state.selfPrRuns || []).length === 0) {
     const empty = document.createElement("div");
     empty.className = "card muted";
     empty.textContent =
-      "No Guarded approval challenges. When a harness enters TASK_STATE_INPUT_REQUIRED (guarded-approval/v1), diffs appear here for one-tap approval.";
+      "No Guarded approval challenges or Self-PR runs. When a harness enters TASK_STATE_INPUT_REQUIRED (guarded-approval/v1), diffs and 4-layer Self-PR evidence appear here for one-tap approval.";
     list.appendChild(empty);
     return;
   }

@@ -1,4 +1,5 @@
 import type { Channel, HarnessHealth } from "../shared/a2a.ts";
+import type { MeshAgentDescriptor } from "../shared/mesh.ts";
 
 export interface Env {
   ASSETS?: {
@@ -97,6 +98,8 @@ export interface HarnessRecord {
   cardEtag: string | null;
   healthJson: string | null;
   health?: HarnessHealth | null;
+  agentsJson: string | null;
+  agents: MeshAgentDescriptor[];
   status: "online" | "offline" | "draining";
   lastSeenAt: number | null;
   activeEpoch: number;
