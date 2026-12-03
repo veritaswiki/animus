@@ -116,7 +116,7 @@ enum Commands {
 }
 
 /// Returns `true` when `argv[0]` basename indicates Route A Multicall daemon invocation
-/// (e.g. `animus-daemon`, `/usr/local/bin/animus-daemon`, or `animus-daemon.exe`).
+/// (e.g. `animus-daemon`, `animus-daemon-dev`, `/usr/local/bin/animus-daemon`, or `.exe`).
 fn is_daemon_argv0(argv0: Option<&OsStr>) -> bool {
     let Some(raw) = argv0 else {
         return false;
@@ -125,7 +125,7 @@ fn is_daemon_argv0(argv0: Option<&OsStr>) -> bool {
         return false;
     };
     let normalized = name.strip_suffix(".exe").unwrap_or(name);
-    normalized == "animus-daemon"
+    matches!(normalized, "animus-daemon" | "animus-daemon-dev")
 }
 
 /// Extracts direct `animus daemon [args...]` invocation into `["animus-daemon", args...]`
@@ -342,11 +342,16 @@ mod tests {
     #[test]
     fn route_a_multicall_argv0_and_subcommand_dispatch_helpers() {
         assert!(is_daemon_argv0(Some(OsStr::new("animus-daemon"))));
+        assert!(is_daemon_argv0(Some(OsStr::new("animus-daemon-dev"))));
         assert!(is_daemon_argv0(Some(OsStr::new("/tmp/animus-daemon"))));
+        assert!(is_daemon_argv0(Some(OsStr::new(
+            "/usr/local/bin/animus-daemon-dev"
+        ))));
         assert!(is_daemon_argv0(Some(OsStr::new(
             "/usr/local/bin/animus-daemon"
         ))));
         assert!(is_daemon_argv0(Some(OsStr::new("animus-daemon.exe"))));
+        assert!(is_daemon_argv0(Some(OsStr::new("animus-daemon-dev.exe"))));
         assert!(!is_daemon_argv0(Some(OsStr::new("animus"))));
         assert!(!is_daemon_argv0(Some(OsStr::new("/usr/local/bin/animus"))));
         assert!(!is_daemon_argv0(Some(OsStr::new("my-animus-daemon"))));

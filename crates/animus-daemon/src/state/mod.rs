@@ -33,7 +33,7 @@ use animus_protocol::{
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock};
 
 use crate::crypto::DeviceIdentity;
 use crate::error::DaemonError;
@@ -136,6 +136,8 @@ pub struct DaemonState {
     pub evolution: EvolutionEngine,
     pub gene_store: GeneStore,
     pub mesh: MeshRegistry,
+    pub memory_store_lock: AsyncMutex<()>,
+    pub self_improve_store_lock: AsyncMutex<()>,
     self_improve_override: StdRwLock<Option<Arc<SelfImproveOrchestrator>>>,
     pub local_auth_token: String,
     pub local_auth_token_path: PathBuf,
@@ -224,6 +226,8 @@ impl DaemonState {
             evolution,
             gene_store,
             mesh,
+            memory_store_lock: AsyncMutex::new(()),
+            self_improve_store_lock: AsyncMutex::new(()),
             self_improve_override: StdRwLock::new(None),
             local_auth_token,
             local_auth_token_path,

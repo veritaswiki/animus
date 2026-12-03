@@ -71,6 +71,7 @@ pub async fn execute_hot_reload(
 
     // 3. Synchronize Harness² progressive skills into CoreRuntime cognitive memory index.
     if req.reload_memory {
+        let _mem_guard = state.memory_store_lock.lock().await;
         let _ = state.live_core_runtime().sync_gene_skills_to_index()?;
         reloaded_components.push("memory".to_string());
     }

@@ -67,6 +67,7 @@ pub async fn get_memory_frame(
         )));
     }
 
+    let _mem_guard = state.memory_store_lock.lock().await;
     let runtime = state.live_core_runtime();
     let frame = runtime.compile_ai_memory_frame(
         Some(max_bytes),
@@ -86,6 +87,7 @@ pub async fn get_memory_frame(
 pub async fn get_memory_graph(
     State(state): State<Arc<DaemonState>>,
 ) -> Result<Json<MemoryGraphResponse>, DaemonError> {
+    let _mem_guard = state.memory_store_lock.lock().await;
     let graph = state.live_core_runtime().memory_graph_snapshot()?;
     Ok(Json(graph))
 }
@@ -108,6 +110,7 @@ pub async fn post_memory_decay(
         ));
     }
 
+    let _mem_guard = state.memory_store_lock.lock().await;
     let report = state.live_core_runtime().decay_ai_memory(&req)?;
     Ok(Json(report))
 }
@@ -150,13 +153,14 @@ pub async fn post_self_improve(
         ));
     }
 
+    let _si_guard = state.self_improve_store_lock.lock().await;
     let scan_input = SelfCritiqueInput::default();
     let orchestrator = state.self_improve_orchestrator();
     let mut resp = orchestrator.execute(&req, &scan_input).await?;
 
     // Bind real Guarded HITL approval challenges to runs that passed all gates (including UI visual gate).
     if !req.dry_run && lane == ApprovalLane::Guarded {
-        let mut store = SelfPrRunStore::open(evolution_dir_for(&state.spec))?;
+        let evo_dir = evolution_dir_for(&state.spec);
         for run in &mut resp.runs {
             if run.stage != SelfPrStage::AwaitingApproval {
                 continue;
@@ -179,6 +183,8 @@ pub async fn post_self_improve(
                 )
                 .await?;
             run.approval_challenge_id = Some(record.challenge.approval_id);
+            // Re-open store immediately before writing so snapshots are never held across `.await`.
+            let mut store = SelfPrRunStore::open(&evo_dir)?;
             store.upsert_run(run.clone())?;
         }
     }
