@@ -85,7 +85,7 @@ jobs:
           - os: ubuntu-latest
             target: aarch64-unknown-linux-gnu
             cross_apt: gcc-aarch64-linux-gnu
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             cross_apt: ""
     steps:
@@ -124,7 +124,7 @@ jobs:
           cp "target/${TARGET}/release/animus-hook" dist/stage/
           cp "target/${TARGET}/release/animus" dist/stage/
           cp LICENSE-MIT LICENSE-APACHE README.md config.example.toml dist/stage/
-          tar -C dist/stage -czf "dist/animus-${TAG}-${TARGET}.tar.gz" .
+          COPYFILE_DISABLE=1 tar -C dist/stage -czf "dist/animus-${TAG}-${TARGET}.tar.gz" .
 
       - uses: actions/upload-artifact@v4
         with:
@@ -134,7 +134,7 @@ jobs:
   build-desktop-macos:
     name: Build MyGo Desktop Animus.app (darwin-arm64)
     needs: [verify-release-gate]
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
