@@ -12,11 +12,24 @@ on:
           - all
           - docs
           - app
+      dry_run:
+        description: Run offline Wrangler bundle dry-run only (no live deploy)
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    branches: [main]
+    paths:
+      - "web/docs/**"
+      - "web/app/**"
+      - "scripts/deploy-cf.mjs"
+      - ".github/workflows/deploy-web.yml"
   push:
     branches: [main]
     paths:
       - "web/docs/**"
       - "web/app/**"
+      - "scripts/deploy-cf.mjs"
       - ".github/workflows/deploy-web.yml"
 
 concurrency:
@@ -28,7 +41,7 @@ permissions:
 
 jobs:
   privacy-gate:
-    name: Privacy Gate
+    name: Privacy & Secret Gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,18 +49,26 @@ jobs:
         run: bash scripts/privacy-scan.sh --all
 
   deploy-docs:
-    name: Build & Deploy web/docs (animus.wiki)
+    name: Build, Verify & Deploy web/docs (animus.wiki)
     needs: [privacy-gate]
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'docs'
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'docs'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Build docs
+
+      - name: Install Wrangler toolchain (web/app devDependencies)
+        working-directory: web/app
+        run: npm install --no-audit --no-fund
+
+      - name: Check & build web/docs
         working-directory: web/docs
-        run: npm run build
+        run: npm run check
+
+      - name: Wrangler offline dry-run (docs)
+        run: node scripts/deploy-cf.mjs --target docs --dry-run --skip-build
 
       - name: Check Cloudflare credentials
         id: cf_check
@@ -59,31 +80,38 @@ jobs:
             echo "configured=true" >> "${GITHUB_OUTPUT}"
           else
             echo "configured=false" >> "${GITHUB_OUTPUT}"
-            echo "Cloudflare secrets not configured yet; skipping live deployment."
+            echo "Cloudflare secrets not configured; dry-run passed, skipping live deployment."
           fi
 
-      - name: Deploy web/docs to Cloudflare Pages (animus.wiki)
-        if: steps.cf_check.outputs.configured == 'true'
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: web/docs
-          command: pages deploy dist --project-name=animus-docs
+      - name: Deploy web/docs via scripts/deploy-cf.mjs
+        if: github.event_name != 'pull_request' && inputs.dry_run != true && steps.cf_check.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ANIMUS_DOCS_DOMAIN: ${{ vars.ANIMUS_DOCS_DOMAIN }}
+        run: node scripts/deploy-cf.mjs --target docs --skip-build
 
   deploy-app:
-    name: Build & Deploy web/app (app.animus.wiki)
+    name: Build, Test & Deploy web/app (app.animus.wiki)
     needs: [privacy-gate]
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'app'
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'app'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Build web console & relay worker
+
+      - name: Install web/app devDependencies
         working-directory: web/app
-        run: npm run build
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck, build & test web/app
+        working-directory: web/app
+        run: npm run check
+
+      - name: Wrangler offline dry-run (app)
+        run: node scripts/deploy-cf.mjs --target app --dry-run --skip-build
 
       - name: Check Cloudflare credentials
         id: cf_check
@@ -95,14 +123,28 @@ jobs:
             echo "configured=true" >> "${GITHUB_OUTPUT}"
           else
             echo "configured=false" >> "${GITHUB_OUTPUT}"
-            echo "Cloudflare secrets not configured yet; skipping live deployment."
+            echo "Cloudflare secrets not configured; dry-run passed, skipping live deployment."
           fi
 
-      - name: Deploy web/app to Cloudflare Workers (app.animus.wiki)
-        if: steps.cf_check.outputs.configured == 'true'
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: web/app
-          command: deploy
+      - name: Deploy web/app via scripts/deploy-cf.mjs
+        if: github.event_name != 'pull_request' && inputs.dry_run != true && steps.cf_check.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ANIMUS_APP_DOMAIN: ${{ vars.ANIMUS_APP_DOMAIN }}
+          ANIMUS_R2_BUCKET: ${{ vars.ANIMUS_R2_BUCKET }}
+          CF_ACCESS_TEAM_DOMAIN: ${{ secrets.CF_ACCESS_TEAM_DOMAIN || vars.CF_ACCESS_TEAM_DOMAIN }}
+          CF_ACCESS_AUD: ${{ secrets.CF_ACCESS_AUD || vars.CF_ACCESS_AUD }}
+        run: node scripts/deploy-cf.mjs --target app --skip-build
+
+      - name: Sync Hub PKCS#8 signing secret (if configured)
+        if: github.event_name != 'pull_request' && inputs.dry_run != true && steps.cf_check.outputs.configured == 'true'
+        working-directory: web/app
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          HUB_SIGNING_KEY: ${{ secrets.ANIMUS_HUB_SIGNING_KEY_PKCS8 }}
+        run: |
+          if [[ -n "${HUB_SIGNING_KEY}" ]]; then
+            printf '%s' "${HUB_SIGNING_KEY}" | npx --no-install wrangler secret put ANIMUS_HUB_SIGNING_KEY_PKCS8 --config wrangler.jsonc
+          fi
