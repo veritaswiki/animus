@@ -369,6 +369,12 @@ impl CausalGraphStore {
         Ok(updated)
     }
 
+    /// Atomically replaces the stored causal edge collection and persists (`0600`).
+    pub fn replace_edges(&mut self, edges: Vec<CausalMemoryEdge>) -> Result<(), CoreError> {
+        self.edges = edges;
+        self.save()
+    }
+
     /// Atomically persists the graph with `0600` POSIX permissions.
     pub fn save(&self) -> Result<(), CoreError> {
         let payload = CausalGraphFile {

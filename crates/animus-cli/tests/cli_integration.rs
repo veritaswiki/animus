@@ -902,3 +902,194 @@ fn route_a_multicall_supports_daemon_subcommand_and_argv0_symlink_dispatch() {
         assert_eq!(sym_json["channel"], "dev");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_v03_noema_subcommands_and_cipher_selftest() {
+    // 1. Local zero-network `animus noema cipher-selftest` works even without a profile or daemon.
+    let selftest_out = Command::new(animus_bin())
+        .env_remove("HOME")
+        .args(["noema", "cipher-selftest"])
+        .output()
+        .expect("execute animus noema cipher-selftest");
+    assert!(
+        selftest_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&selftest_out.stderr)
+    );
+    let selftest_json: serde_json::Value = serde_json::from_slice(&selftest_out.stdout).unwrap();
+    assert_eq!(selftest_json["protocol"], "noema-cipher/v1");
+    assert_eq!(selftest_json["allPassed"], true);
+    assert_eq!(selftest_json["ratchetRoundsCompleted"], 20);
+    assert!(selftest_json["dhRatchetRotations"].as_u64().unwrap() >= 2);
+    assert_eq!(selftest_json["attacksBlocked"].as_array().unwrap().len(), 5);
+
+    // 2. End-to-end mock daemon verification for topology, spawn, promote, retire, and mitosis.
+    let golden_raw = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/golden/v03-noema-field-cipher.json"),
+    )
+    .expect("read v03-noema-field-cipher.json");
+    let golden: serde_json::Value = serde_json::from_str(&golden_raw).unwrap();
+
+    let topo_body = serde_json::to_string(&golden["noemaTopologyResponse"]).unwrap();
+    let spawn_body = serde_json::to_string(&golden["locusSpawnResponse"]).unwrap();
+    let promote_body = serde_json::to_string(&golden["locusPromoteResponse"]).unwrap();
+    let retire_body = serde_json::to_string(&golden["locusRetireResponse"]).unwrap();
+    let mitosis_body = serde_json::to_string(&golden["mitosisRollbackRun"]).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..5 {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("GET /api/v1/noema/topology ") {
+                    &topo_body
+                } else if first_line.starts_with("POST /api/v1/noema/loci/spawn ") {
+                    assert!(req.contains("\"count\":4"));
+                    assert!(req.contains("\"role\":\"shadow\""));
+                    assert!(req.contains("\"spawnOsProcess\":true"));
+                    &spawn_body
+                } else if first_line.starts_with("POST /api/v1/noema/loci/locus-shadow-01/promote ")
+                {
+                    assert!(req.contains("Planned failover"));
+                    &promote_body
+                } else if first_line.starts_with("POST /api/v1/noema/loci/locus-fork-01/retire ") {
+                    &retire_body
+                } else if first_line.starts_with("POST /api/v1/noema/mitosis ") {
+                    assert!(req.contains("\"simulateCandidateFailure\":true"));
+                    assert!(req.contains("\"targetVersion\":\"0.3.0\""));
+                    &mitosis_body
+                } else {
+                    panic!("unexpected NOEMA request line: {first_line}");
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    assert!(run_cli(&home, &["init-profile", "--channel", "dev"], &[])
+        .status
+        .success());
+    let cfg_path = home.join(".animus-dev/config.toml");
+    let cfg_text = fs::read_to_string(&cfg_path).unwrap();
+    let updated_cfg = cfg_text.replace("127.0.0.1:17421", &addr.to_string());
+    write_private_file(&cfg_path, &updated_cfg).unwrap();
+
+    let topo = run_cli(
+        &home,
+        &["--channel", "dev", "--json", "noema", "topology"],
+        &[],
+    );
+    assert!(
+        topo.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&topo.stderr)
+    );
+    let topo_json: serde_json::Value = serde_json::from_slice(&topo.stdout).unwrap();
+    assert_eq!(topo_json["primeLocusId"], "locus-prime-01");
+
+    let spawn = run_cli(
+        &home,
+        &[
+            "--channel",
+            "dev",
+            "--json",
+            "noema",
+            "spawn",
+            "--count",
+            "4",
+            "--role",
+            "shadow",
+            "--host",
+            "shadow-01.example.com",
+            "--os-process",
+        ],
+        &[],
+    );
+    assert!(
+        spawn.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&spawn.stderr)
+    );
+    let spawn_json: serde_json::Value = serde_json::from_slice(&spawn.stdout).unwrap();
+    assert_eq!(spawn_json["totalActiveLoci"], 3);
+
+    let promote = run_cli(
+        &home,
+        &[
+            "--channel",
+            "dev",
+            "--json",
+            "noema",
+            "promote",
+            "locus-shadow-01",
+            "--reason",
+            "Planned failover",
+        ],
+        &[],
+    );
+    assert!(
+        promote.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&promote.stderr)
+    );
+    let promote_json: serde_json::Value = serde_json::from_slice(&promote.stdout).unwrap();
+    assert_eq!(promote_json["lease"]["fencingEpoch"], 9);
+
+    let retire = run_cli(
+        &home,
+        &[
+            "--channel",
+            "dev",
+            "--json",
+            "noema",
+            "retire",
+            "locus-fork-01",
+        ],
+        &[],
+    );
+    assert!(
+        retire.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&retire.stderr)
+    );
+    let retire_json: serde_json::Value = serde_json::from_slice(&retire.stdout).unwrap();
+    assert_eq!(retire_json["retired"]["role"], "retired");
+
+    let mitosis = run_cli(
+        &home,
+        &[
+            "--channel",
+            "dev",
+            "--json",
+            "noema",
+            "mitosis",
+            "--target-version",
+            "0.3.0",
+            "--simulate-failure",
+        ],
+        &[],
+    );
+    assert!(
+        mitosis.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&mitosis.stderr)
+    );
+    let mitosis_json: serde_json::Value = serde_json::from_slice(&mitosis.stdout).unwrap();
+    assert_eq!(mitosis_json["stage"], "rolled_back_to_shadow");
+    assert_eq!(mitosis_json["droppedRequests"], 0);
+
+    server.await.unwrap();
+}

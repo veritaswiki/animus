@@ -9,5 +9,6 @@ pub mod hot_reload;
 pub mod mcp;
 pub mod memory;
 pub mod mesh;
+pub mod noema;
 pub mod profile;
 pub mod rollback;
