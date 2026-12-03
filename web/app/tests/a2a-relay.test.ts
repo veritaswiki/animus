@@ -802,6 +802,9 @@ test("Guarded Approval closure: TASK_STATE_INPUT_REQUIRED -> Hub PKCS#8 attestat
   );
   await waitForCondition(() => firstWs.closeCode === 4001);
   assert.equal(firstWs.closeReason, "superseded_by_new_connection");
+  await waitForCondition(() =>
+    ws2.received.some((raw) => (JSON.parse(raw) as RelayEnvelope).type === "auth.ok"),
+  );
 
   // Harness remains online at epoch 2
   const listRes = await worker.fetch(new Request("https://app.animus.wiki/api/v1/harnesses"), env);
