@@ -39,10 +39,17 @@ dependencies = [
 name = "animus-cli"
 version = "0.1.0"
 dependencies = [
+ "animus-core",
  "animus-protocol",
  "anyhow",
+ "chrono",
  "clap",
+ "reqwest",
+ "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -50,9 +57,19 @@ name = "animus-core"
 version = "0.1.0"
 dependencies = [
  "animus-protocol",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "url",
 ]
 
 [[package]]
