@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-03
+
+### Fixed
+- **Release Infrastructure**: Migrated Apple Silicon release builds (`build-rust` `aarch64-apple-darwin` and `build-desktop-macos` MyGo `Animus.app`) from retired `macos-14` runners to supported `macos-15` runners and added `COPYFILE_DISABLE=1` for clean macOS tarballs.
+
+### Included from v0.1.0
+- Full initial public release of Animus: Rust workspace (`animus-daemon`, `animus-hook`, `animus` CLI, `animus-core`, `animus-acp`, `animus-protocol`), MyGo v0.9.1 native GPU `Animus.app` (darwin/arm64, zero-CGO), Google A2A `v1.0.1` + Cloudflare Relay Hub (`web/app`) and zero-CDN docs (`web/docs`).
+
 ## [0.1.0] - 2026-12-03
 
 ### Added
