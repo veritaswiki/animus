@@ -40,7 +40,8 @@ pub use scanner::{SelfCritiqueInput, SelfCritiqueScanner};
 pub use ui_visual_gate::{
     extract_diff_changed_paths, format_ui_visual_audit_section, touches_ui_surface,
     validate_ui_visual_audit, validate_ui_visual_audit_v2, UiVisualAuditEvidence,
-    MAX_UI_VISUAL_AUDIT_ROUNDS, REQUIRED_UI_LOCALES, REQUIRED_UI_THEMES, REQUIRED_UI_VIEWPORTS,
+    APPROVED_TOP_TIER_REVIEWER_MODELS, MAX_UI_VISUAL_AUDIT_ROUNDS, REQUIRED_UI_LOCALES,
+    REQUIRED_UI_THEMES, REQUIRED_UI_VIEWPORTS,
 };
 
 /// Filename for persisted autonomous self-PR execution runs inside `<profile>/evolution/`.
@@ -995,7 +996,8 @@ mod tests {
 
     fn sample_passing_ui_audit() -> UiVisualAuditEvidence {
         UiVisualAuditEvidence {
-            reviewer_model: "gemini-4-hydrogen".to_string(),
+            reviewer_model: "gemini-4-neon".to_string(),
+            reviewer_reasoning_level: Some("xhigh".to_string()),
             viewports: vec![
                 "1440x900".to_string(),
                 "1024x768".to_string(),
@@ -1144,6 +1146,24 @@ mod tests {
             },
             {
                 let mut ev = sample_passing_ui_audit();
+                ev.reviewer_model = "gemini-4-hydrogen".to_string();
+                ev.reviewer_reasoning_level = Some("medium".to_string());
+                ("forbidden low-tier gemini-4-hydrogen", ev)
+            },
+            {
+                let mut ev = sample_passing_ui_audit();
+                ev.reviewer_model = "gemini-4-neon".to_string();
+                ev.reviewer_reasoning_level = Some("medium".to_string());
+                ("sub-max gemini-4-neon medium", ev)
+            },
+            {
+                let mut ev = sample_passing_ui_audit();
+                ev.reviewer_model = "claude-opus-5-5".to_string();
+                ev.reviewer_reasoning_level = Some("high".to_string());
+                ("forbidden claude-opus-5-5 high", ev)
+            },
+            {
+                let mut ev = sample_passing_ui_audit();
                 ev.viewports.pop();
                 ("missing mobile viewport", ev)
             },
@@ -1198,7 +1218,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ui_visual_gate_passes_full_matrix_gemini_4_hydrogen_and_embeds_pr_evidence_card() {
+    async fn ui_visual_gate_passes_full_matrix_top_tier_reviewer_and_embeds_pr_evidence_card() {
         let tmp = tempdir().unwrap();
         let pub_mock = Arc::new(MockPrPublisher::default());
         let orch = SelfImproveOrchestrator::with_components(
@@ -1236,7 +1256,8 @@ mod tests {
         assert_eq!(prs.len(), 1);
         let card = &prs[0].evidence_card;
         assert!(card.contains("UI Visual Audit Gate (PASS)"));
-        assert!(card.contains("gemini-4-hydrogen"));
+        assert!(card.contains("gemini-4-neon"));
+        assert!(card.contains("**Reviewer Reasoning Level**: `xhigh`"));
         assert!(card.contains("1440x900, 1024x768, 390x844"));
         assert!(card.contains("dark, light"));
         assert!(card.contains("`2/3`"));

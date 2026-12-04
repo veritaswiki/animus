@@ -6,7 +6,9 @@
 //! - In v2 flagship audits ([`validate_ui_visual_audit_v2`]): bilingual locale coverage
 //!   (`"zh-CN"`, `"en"`), `break_ui_checked == true`, and `bundle_budget_passed == true`
 //! - Non-empty real screenshots, passing interactive checks, zero P0/P1 defects, an approved
-//!   non-retired reviewer model (e.g. `gemini-4-hydrogen` / `claude-opus-5-5`), and
+//!   top-tier reviewer model at its compliant maximum reasoning tier (`gemini-4-neon` at `xhigh`,
+//!   `gemini-4-carbon` at `high`, or `claude-opus-5-5` strictly at `medium` — never `high`),
+//!   explicit rejection of `gemini-4-hydrogen` and all low-tier/fast/retired models, and
 //!   `iteration_round` within `1..=3` (circuit breaker stops the loop after 3 rounds).
 
 use std::collections::BTreeSet;
@@ -25,11 +27,59 @@ pub const REQUIRED_UI_LOCALES: [&str; 2] = ["zh-CN", "en"];
 /// Maximum allowed self-iteration rounds before tripping the UI visual circuit breaker.
 pub const MAX_UI_VISUAL_AUDIT_ROUNDS: u8 = 3;
 
-/// Retired low-cost model identifiers explicitly forbidden as visual reviewers.
-const RETIRED_REVIEWER_MODEL_PATTERNS: [&str; 3] = [
+/// Approved top-tier aesthetic reviewer models paired with their sole compliant reasoning tier.
+///
+/// Global routing guardrail: `claude-opus-5-5` is strictly capped at `medium` (`high` is forbidden).
+pub const APPROVED_TOP_TIER_REVIEWER_MODELS: [(&str, &str); 3] = [
+    ("gemini-4-neon", "xhigh"),
+    ("gemini-4-carbon", "high"),
+    ("claude-opus-5-5", "medium"),
+];
+
+/// Known provider/router prefixes normalized away before evaluating the top-tier whitelist.
+const KNOWN_REVIEWER_PROVIDER_PREFIXES: [&str; 7] = [
+    "antigravity/",
+    "agy-tui/",
+    "agy-cli/",
+    "agy/",
+    "magpie/",
+    "google/",
+    "anthropic/",
+];
+
+/// Low-tier, fast, or retired model substrings explicitly forbidden as UI aesthetic reviewers.
+///
+/// Note: `"mini"` and `"hy"` are checked at token boundaries in [`find_forbidden_low_tier_pattern`]
+/// so valid `"gemini"` identifiers are never falsely matched by `"mini"`.
+const FORBIDDEN_REVIEWER_SUBSTRING_PATTERNS: [&str; 10] = [
+    "gemini-4-hydrogen",
+    "gemini_4_hydrogen",
+    "hydrogen",
+    "hy4",
     "deepseek-v4.1-flash",
     "deepseek_v4.1_flash",
     "deepseek-v4-flash",
+    "flash",
+    "lite",
+    "haiku",
+];
+
+/// Canonical reasoning-level suffixes recognized on `reviewer_model` (ordered longest-first).
+const REASONING_LEVEL_SUFFIXES: [(&str, &str); 14] = [
+    ("-xhigh", "xhigh"),
+    ("_xhigh", "xhigh"),
+    ("-high", "high"),
+    ("_high", "high"),
+    ("-medium", "medium"),
+    ("_medium", "medium"),
+    ("-low", "low"),
+    ("_low", "low"),
+    ("-minimal", "minimal"),
+    ("_minimal", "minimal"),
+    ("-none", "none"),
+    ("_none", "none"),
+    ("-max", "max"),
+    ("_max", "max"),
 ];
 
 /// Structured evidence of a multi-viewport × dual-theme × bilingual real screenshot,
@@ -37,8 +87,14 @@ const RETIRED_REVIEWER_MODEL_PATTERNS: [&str; 3] = [
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiVisualAuditEvidence {
-    /// Independent visual reviewer model (e.g. `"gemini-4-hydrogen"` or `"claude-opus-5-5"`).
+    /// Independent top-tier visual reviewer model (e.g. `"gemini-4-neon"`,
+    /// `"gemini-4-neon-xhigh"`, `"gemini-4-carbon-high"`, or `"agy-tui/claude-opus-5-5-medium"`).
     pub reviewer_model: String,
+    /// Optional explicit reasoning effort tier (`"xhigh"` for `gemini-4-neon`, `"high"` for
+    /// `gemini-4-carbon`, or `"medium"` for `claude-opus-5-5`). Optional when encoded as a
+    /// canonical suffix on `reviewer_model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_reasoning_level: Option<String>,
     /// Verified viewports (must cover `"1440x900"`, `"1024x768"`, `"390x844"`).
     #[serde(default)]
     pub viewports: Vec<String>,
@@ -112,6 +168,11 @@ pub fn extract_diff_changed_paths(unified_diff: &str) -> Vec<String> {
 
 /// Fail-closed validation of [`UiVisualAuditEvidence`] prior to opening a UI-touching PR.
 ///
+/// Enforces the permanent top-tier aesthetic reviewer model policy (`gemini-4-neon` at `xhigh`,
+/// `gemini-4-carbon` at `high`, or `claude-opus-5-5` strictly at `medium`) and rejects
+/// `gemini-4-hydrogen` plus all fast/low-tier/retired models (`flash`, `lite`, `mini`, `haiku`,
+/// `deepseek-v4.1-flash`, and unknown models).
+///
 /// Backwards-compatible with legacy v1 evidence where `locales` is empty; whenever `locales`
 /// is non-empty, both `"zh-CN"` and `"en"` must be covered. For flagship v2 audits enforcing
 /// mandatory bilingual coverage, `break-ui` stress checks, and frontend bundle budgets, use
@@ -123,22 +184,7 @@ pub fn validate_ui_visual_audit(evidence: Option<&UiVisualAuditEvidence>) -> Res
         );
     };
 
-    let model_norm = ev.reviewer_model.trim().to_ascii_lowercase();
-    if model_norm.is_empty() {
-        return Err(
-            "UI visual audit reviewer_model cannot be empty (recommended: gemini-4-hydrogen or claude-opus-5-5)"
-                .to_string(),
-        );
-    }
-    if RETIRED_REVIEWER_MODEL_PATTERNS
-        .iter()
-        .any(|retired| model_norm.contains(retired))
-    {
-        return Err(format!(
-            "retired reviewer model '{}' is forbidden; use gemini-4-hydrogen or claude-opus-5-5",
-            ev.reviewer_model.trim()
-        ));
-    }
+    validate_reviewer_model_and_tier(ev)?;
 
     if ev.iteration_round == 0 || ev.iteration_round > MAX_UI_VISUAL_AUDIT_ROUNDS {
         return Err(format!(
@@ -240,6 +286,133 @@ pub fn validate_ui_visual_audit_v2(evidence: Option<&UiVisualAuditEvidence>) -> 
     Ok(())
 }
 
+fn validate_reviewer_model_and_tier(ev: &UiVisualAuditEvidence) -> Result<(), String> {
+    let raw_model = ev.reviewer_model.trim();
+    let model_norm = raw_model.to_ascii_lowercase();
+    if model_norm.is_empty() {
+        return Err(
+            "UI visual audit reviewer_model cannot be empty; top-tier model required: gemini-4-neon (xhigh), gemini-4-carbon (high), or claude-opus-5-5 (medium)"
+                .to_string(),
+        );
+    }
+
+    if let Some(matched) = find_forbidden_low_tier_pattern(&model_norm) {
+        return Err(format!(
+            "forbidden low-tier/fast/retired UI visual reviewer model '{raw_model}' (matched '{matched}'): UI/UX visual & aesthetic review prohibits gemini-4-hydrogen and all fast/low-tier models (flash/lite/mini/haiku/deepseek-v4.1-flash); use top-tier gemini-4-neon (xhigh), gemini-4-carbon (high), or claude-opus-5-5 (medium)"
+        ));
+    }
+
+    let stripped = strip_provider_prefixes(&model_norm);
+    let (base_model, suffix_level) = split_model_and_reasoning_suffix(stripped);
+
+    let (canonical_model, required_level, is_opus_5_5) = match base_model {
+        "gemini-4-neon" | "gemini_4_neon" => ("gemini-4-neon", "xhigh", false),
+        "gemini-4-carbon" | "gemini_4_carbon" => ("gemini-4-carbon", "high", false),
+        "claude-opus-5-5" | "claude_opus_5_5" | "claude-opus-5.5" => {
+            ("claude-opus-5-5", "medium", true)
+        }
+        _ => {
+            return Err(format!(
+                "unapproved UI visual reviewer model '{raw_model}' (fail-closed whitelist): only top-tier models are permitted: gemini-4-neon (xhigh), gemini-4-carbon (high), or claude-opus-5-5 (medium)"
+            ));
+        }
+    };
+
+    let field_level = ev
+        .reviewer_reasoning_level
+        .as_deref()
+        .map(|lvl| lvl.trim().to_ascii_lowercase())
+        .filter(|lvl| !lvl.is_empty());
+
+    // Enforce global routing guardrail first: claude-opus-5-5 strictly forbids `high`/`xhigh`.
+    if is_opus_5_5
+        && (matches!(suffix_level, Some("high" | "xhigh" | "max"))
+            || matches!(field_level.as_deref(), Some("high" | "xhigh" | "max")))
+    {
+        return Err(format!(
+            "UI visual audit reviewer '{raw_model}' with high/xhigh reasoning is FORBIDDEN by global guardrail: claude-opus-5-5 strictly allows 'medium' only (high is prohibited)"
+        ));
+    }
+
+    if let (Some(suf), Some(fld)) = (suffix_level, field_level.as_deref()) {
+        if suf != fld {
+            return Err(format!(
+                "UI visual audit reasoning level mismatch for '{raw_model}': model suffix '{suf}' conflicts with reviewer_reasoning_level '{fld}'"
+            ));
+        }
+    }
+
+    let effective_level = field_level.as_deref().or(suffix_level);
+    match effective_level {
+        Some(lvl) if lvl == required_level => Ok(()),
+        Some(other) => Err(format!(
+            "UI visual audit reviewer '{raw_model}' ({canonical_model}) uses disallowed reasoning level '{other}'; required tier is '{required_level}'"
+        )),
+        None => Err(format!(
+            "UI visual audit reviewer '{raw_model}' ({canonical_model}) is missing required reasoning level '{required_level}'; pass '-{required_level}' suffix or set reviewer_reasoning_level=\"{required_level}\""
+        )),
+    }
+}
+
+fn find_forbidden_low_tier_pattern(model_norm: &str) -> Option<&'static str> {
+    for pattern in FORBIDDEN_REVIEWER_SUBSTRING_PATTERNS {
+        if model_norm.contains(pattern) {
+            return Some(pattern);
+        }
+    }
+    for token in model_norm.split(['/', ':', '-', '_', '.', ' ']) {
+        if token == "mini" || (token.ends_with("mini") && token != "gemini") {
+            return Some("mini");
+        }
+        if token == "hy" {
+            return Some("hy");
+        }
+    }
+    None
+}
+
+fn strip_provider_prefixes(mut slug: &str) -> &str {
+    loop {
+        let mut stripped = false;
+        for prefix in KNOWN_REVIEWER_PROVIDER_PREFIXES {
+            if let Some(rest) = slug.strip_prefix(prefix) {
+                slug = rest;
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            return slug;
+        }
+    }
+}
+
+fn split_model_and_reasoning_suffix(slug: &str) -> (&str, Option<&str>) {
+    for (suffix, level) in REASONING_LEVEL_SUFFIXES {
+        if let Some(base) = slug.strip_suffix(suffix) {
+            if !base.is_empty() {
+                return (base, Some(level));
+            }
+        }
+    }
+    (slug, None)
+}
+
+fn resolve_display_reasoning_level(ev: &UiVisualAuditEvidence) -> String {
+    if let Some(level) = ev
+        .reviewer_reasoning_level
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+    {
+        return level;
+    }
+    let model_norm = ev.reviewer_model.trim().to_ascii_lowercase();
+    let stripped = strip_provider_prefixes(&model_norm);
+    let (_, suffix_level) = split_model_and_reasoning_suffix(stripped);
+    suffix_level.unwrap_or("unspecified").to_string()
+}
+
 fn validate_required_locales(locales: &[String]) -> Result<(), String> {
     let normalized_locales: BTreeSet<String> = locales
         .iter()
@@ -267,9 +440,11 @@ pub fn format_ui_visual_audit_section(ev: &UiVisualAuditEvidence) -> String {
         .iter()
         .filter(|p| !p.trim().is_empty())
         .count();
+    let reasoning_level = resolve_display_reasoning_level(ev);
     let mut out = format!(
         "\n### UI Visual Audit Gate (PASS)\n\
          - **Reviewer Model**: `{}`\n\
+         - **Reviewer Reasoning Level**: `{reasoning_level}`\n\
          - **Viewport × Theme Matrix**: `[{}]` × `[{}]`\n\
          - **Screenshots Verified**: `{screenshots}`\n\
          - **Interactive Checks**: `{}`\n\
@@ -327,7 +502,8 @@ mod tests {
 
     fn sample_v2_evidence() -> UiVisualAuditEvidence {
         UiVisualAuditEvidence {
-            reviewer_model: "gemini-4-hydrogen".to_string(),
+            reviewer_model: "gemini-4-neon".to_string(),
+            reviewer_reasoning_level: Some("xhigh".to_string()),
             viewports: vec![
                 "1440x900".to_string(),
                 "1024x768".to_string(),
@@ -350,9 +526,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_v1_json_deserializes_with_defaults_and_passes_v1_but_fails_v2() {
-        let legacy_json = r#"{
-            "reviewerModel": "gemini-4-hydrogen",
+    fn legacy_v1_json_deserializes_with_defaults_and_enforces_top_tier_gate() {
+        let legacy_top_tier_json = r#"{
+            "reviewerModel": "gemini-4-neon-xhigh",
             "viewports": ["1440x900", "1024x768", "390x844"],
             "themes": ["dark", "light"],
             "screenshotPaths": ["artifacts/1440x900-dark.png"],
@@ -362,7 +538,8 @@ mod tests {
             "p2Count": 0,
             "iterationRound": 1
         }"#;
-        let ev: UiVisualAuditEvidence = serde_json::from_str(legacy_json).unwrap();
+        let ev: UiVisualAuditEvidence = serde_json::from_str(legacy_top_tier_json).unwrap();
+        assert!(ev.reviewer_reasoning_level.is_none());
         assert!(ev.locales.is_empty());
         assert!(!ev.break_ui_checked);
         assert!(!ev.bundle_budget_passed);
@@ -371,6 +548,202 @@ mod tests {
         let v2_err = validate_ui_visual_audit_v2(Some(&ev)).unwrap_err();
         assert!(v2_err.contains("zh-CN"));
         assert!(v2_err.contains("en"));
+
+        // Legacy JSON citing gemini-4-hydrogen MUST now fail closed in both v1 and v2.
+        let legacy_hydrogen_json =
+            legacy_top_tier_json.replace("gemini-4-neon-xhigh", "gemini-4-hydrogen");
+        let hy_ev: UiVisualAuditEvidence = serde_json::from_str(&legacy_hydrogen_json).unwrap();
+        let hy_err = validate_ui_visual_audit(Some(&hy_ev)).unwrap_err();
+        assert!(hy_err.contains("gemini-4-hydrogen"));
+        assert!(validate_ui_visual_audit_v2(Some(&hy_ev)).is_err());
+    }
+
+    #[test]
+    fn rejects_gemini_4_hydrogen_and_all_low_tier_fast_or_unknown_models_fail_closed() {
+        let forbidden_cases = [
+            ("gemini-4-hydrogen", None, "gemini-4-hydrogen"),
+            ("gemini-4-hydrogen-medium", None, "gemini-4-hydrogen"),
+            (
+                "antigravity/gemini-4-hydrogen-xhigh",
+                Some("xhigh"),
+                "gemini-4-hydrogen",
+            ),
+            ("Hydrogen", Some("xhigh"), "hydrogen"),
+            ("hy4", Some("high"), "hy4"),
+            ("magpie/HY4-medium", None, "hy4"),
+            ("antigravity/hy", Some("high"), "hy"),
+            ("deepseek-v4.1-flash", Some("high"), "deepseek-v4.1-flash"),
+            ("deepseek_v4.1_flash", None, "deepseek_v4.1_flash"),
+            ("deepseek-v4-flash", None, "deepseek-v4-flash"),
+            ("gemini-2.5-flash", Some("high"), "flash"),
+            ("flash", Some("xhigh"), "flash"),
+            ("gemini-2.5-flash-lite", Some("high"), "flash"),
+            ("gemini-2.0-lite", Some("high"), "lite"),
+            ("lite", Some("high"), "lite"),
+            ("gpt-4o-mini", Some("high"), "mini"),
+            ("o4-mini-high", None, "mini"),
+            ("mini", Some("xhigh"), "mini"),
+            ("claude-3-5-haiku", Some("medium"), "haiku"),
+            ("haiku", Some("medium"), "haiku"),
+            ("gpt-4o", Some("high"), "unapproved"),
+            ("claude-sonnet-4-5-medium", None, "unapproved"),
+            ("acme/mystery-model-xhigh", Some("xhigh"), "unapproved"),
+        ];
+
+        for (model, level, expected_hint) in forbidden_cases {
+            let mut ev = sample_v2_evidence();
+            ev.reviewer_model = model.to_string();
+            ev.reviewer_reasoning_level = level.map(str::to_string);
+
+            let Err(v1_err) = validate_ui_visual_audit(Some(&ev)) else {
+                panic!("v1 must reject forbidden model '{model}'");
+            };
+            assert!(
+                v1_err.to_ascii_lowercase().contains(expected_hint),
+                "v1 error for '{model}' should mention '{expected_hint}', got: {v1_err}"
+            );
+
+            let Err(v2_err) = validate_ui_visual_audit_v2(Some(&ev)) else {
+                panic!("v2 must reject forbidden model '{model}'");
+            };
+            assert!(
+                v2_err.to_ascii_lowercase().contains(expected_hint),
+                "v2 error for '{model}' should mention '{expected_hint}', got: {v2_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_sub_max_reasoning_tiers_for_neon_and_carbon_and_conflicting_levels() {
+        let bad_tier_cases = [
+            ("gemini-4-neon", None, "xhigh"),
+            ("gemini-4-neon", Some("low"), "xhigh"),
+            ("gemini-4-neon", Some("medium"), "xhigh"),
+            ("gemini-4-neon", Some("high"), "xhigh"),
+            ("gemini-4-neon-low", None, "xhigh"),
+            ("gemini-4-neon-medium", None, "xhigh"),
+            ("gemini-4-neon-high", None, "xhigh"),
+            ("gemini-4-neon-xhigh", Some("medium"), "conflicts"),
+            ("gemini-4-carbon", None, "high"),
+            ("gemini-4-carbon", Some("low"), "high"),
+            ("gemini-4-carbon", Some("medium"), "high"),
+            ("gemini-4-carbon", Some("xhigh"), "high"),
+            ("gemini-4-carbon-low", None, "high"),
+            ("gemini-4-carbon-medium", None, "high"),
+            ("gemini-4-carbon-high", Some("low"), "conflicts"),
+        ];
+
+        for (model, level, expected_hint) in bad_tier_cases {
+            let mut ev = sample_v2_evidence();
+            ev.reviewer_model = model.to_string();
+            ev.reviewer_reasoning_level = level.map(str::to_string);
+
+            let Err(v1_err) = validate_ui_visual_audit(Some(&ev)) else {
+                panic!("v1 must reject '{model}' with level {level:?}");
+            };
+            assert!(
+                v1_err.contains(expected_hint),
+                "v1 error for '{model}' ({level:?}) should mention '{expected_hint}', got: {v1_err}"
+            );
+            assert!(validate_ui_visual_audit_v2(Some(&ev)).is_err());
+        }
+    }
+
+    #[test]
+    fn claude_opus_5_5_forbids_high_and_allows_medium_only() {
+        let forbidden_opus_cases = [
+            ("claude-opus-5-5", Some("high"), "FORBIDDEN"),
+            ("claude-opus-5-5-high", None, "FORBIDDEN"),
+            ("agy-tui/claude-opus-5-5-high", None, "FORBIDDEN"),
+            ("magpie/claude-opus-5-5-high", Some("medium"), "FORBIDDEN"),
+            ("claude-opus-5-5-medium", Some("high"), "FORBIDDEN"),
+            ("claude-opus-5-5", Some("xhigh"), "FORBIDDEN"),
+            ("claude-opus-5-5-xhigh", None, "FORBIDDEN"),
+            ("claude-opus-5-5", Some("low"), "medium"),
+            ("claude-opus-5-5-low", None, "medium"),
+            ("claude-opus-5-5", None, "medium"),
+        ];
+
+        for (model, level, expected_hint) in forbidden_opus_cases {
+            let mut ev = sample_v2_evidence();
+            ev.reviewer_model = model.to_string();
+            ev.reviewer_reasoning_level = level.map(str::to_string);
+
+            let Err(v1_err) = validate_ui_visual_audit(Some(&ev)) else {
+                panic!("v1 must reject claude-opus-5-5 case '{model}' ({level:?})");
+            };
+            assert!(
+                v1_err.contains(expected_hint),
+                "expected '{expected_hint}' in error for '{model}' ({level:?}), got: {v1_err}"
+            );
+            assert!(validate_ui_visual_audit_v2(Some(&ev)).is_err());
+        }
+
+        // Compliant claude-opus-5-5 @ medium passes both v1 and v2.
+        for (model, level) in [
+            ("claude-opus-5-5", Some("medium")),
+            ("agy-tui/claude-opus-5-5-medium", None),
+            ("magpie/claude-opus-5-5-medium", Some("medium")),
+            ("antigravity/claude-opus-5-5", Some("MEDIUM")),
+        ] {
+            let mut ev = sample_v2_evidence();
+            ev.reviewer_model = model.to_string();
+            ev.reviewer_reasoning_level = level.map(str::to_string);
+            assert!(
+                validate_ui_visual_audit(Some(&ev)).is_ok(),
+                "v1 must accept '{model}' ({level:?})"
+            );
+            assert!(
+                validate_ui_visual_audit_v2(Some(&ev)).is_ok(),
+                "v2 must accept '{model}' ({level:?})"
+            );
+            let card = format_ui_visual_audit_section(&ev);
+            assert!(card.contains(model));
+            assert!(card.contains("**Reviewer Reasoning Level**: `medium`"));
+        }
+    }
+
+    #[test]
+    fn approves_top_tier_neon_xhigh_carbon_high_and_opus_medium_and_renders_evidence_card() {
+        let valid_cases = [
+            ("gemini-4-neon", Some("xhigh"), "xhigh"),
+            ("gemini-4-neon-xhigh", None, "xhigh"),
+            ("antigravity/gemini-4-neon-xhigh", Some("xhigh"), "xhigh"),
+            ("magpie/gemini-4-neon", Some("XHIGH"), "xhigh"),
+            ("gemini-4-carbon", Some("high"), "high"),
+            ("gemini-4-carbon-high", None, "high"),
+            ("antigravity/gemini-4-carbon-high", Some("high"), "high"),
+            ("claude-opus-5-5", Some("medium"), "medium"),
+            ("agy-tui/claude-opus-5-5-medium", None, "medium"),
+        ];
+
+        for (model, level, expected_rendered_level) in valid_cases {
+            let mut ev = sample_v2_evidence();
+            ev.reviewer_model = model.to_string();
+            ev.reviewer_reasoning_level = level.map(str::to_string);
+
+            assert!(
+                validate_ui_visual_audit(Some(&ev)).is_ok(),
+                "v1 must approve '{model}' ({level:?})"
+            );
+            assert!(
+                validate_ui_visual_audit_v2(Some(&ev)).is_ok(),
+                "v2 must approve '{model}' ({level:?})"
+            );
+
+            let rendered = format_ui_visual_audit_section(&ev);
+            assert!(rendered.contains(&format!("**Reviewer Model**: `{model}`")));
+            assert!(rendered.contains(&format!(
+                "**Reviewer Reasoning Level**: `{expected_rendered_level}`"
+            )));
+        }
+
+        // Verify JSON camelCase round-trip with reviewerReasoningLevel.
+        let ev = sample_v2_evidence();
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.contains("\"reviewerReasoningLevel\":\"xhigh\""));
+        let decoded: UiVisualAuditEvidence = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, ev);
     }
 
     #[test]
@@ -406,6 +779,10 @@ mod tests {
         assert!(validate_ui_visual_audit_v2(Some(&case_variant_locales)).is_ok());
 
         let rendered = format_ui_visual_audit_section(&ok);
+        assert!(rendered.contains("Reviewer Model"));
+        assert!(rendered.contains("gemini-4-neon"));
+        assert!(rendered.contains("Reviewer Reasoning Level"));
+        assert!(rendered.contains("`xhigh`"));
         assert!(rendered.contains("Locales"));
         assert!(rendered.contains("zh-CN, en"));
         assert!(rendered.contains("Break-UI Stress Check"));
