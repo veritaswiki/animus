@@ -68,15 +68,21 @@ dependencies = [
  "animus-protocol",
  "async-trait",
  "base64 0.22.1",
+ "chacha20poly1305",
  "chrono",
+ "ed25519-dalek",
+ "hkdf",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",
  "toml",
  "url",
+ "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]

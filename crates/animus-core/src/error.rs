@@ -137,4 +137,16 @@ pub enum CoreError {
     /// HTTP transport error.
     #[error("HTTP error: {0}")]
     HttpError(String),
+
+    /// NOEMA cryptographic identity, key derivation, or keystore error.
+    #[error("NOEMA crypto error: {0}")]
+    NoemaCrypto(String),
+
+    /// NOEMA offline lineage delegation, capability attenuation, revocation, or lease error.
+    #[error("NOEMA lineage error: {0}")]
+    NoemaLineage(String),
+
+    /// NOEMA-CIPHER v1 (NSRP) handshake, replay, epoch, prefix binding, or AEAD rejection.
+    #[error("NOEMA cipher rejection: {0}")]
+    NoemaCipherRejected(String),
 }

@@ -439,6 +439,16 @@ pub fn artifacts_dir_for(spec: &ChannelSpec) -> PathBuf {
     spec.profile_dir.join("artifacts")
 }
 
+/// Returns `<profile_dir>/noema`.
+pub fn noema_dir_for(spec: &ChannelSpec) -> PathBuf {
+    spec.profile_dir.join("noema")
+}
+
+/// Returns `<profile_dir>/noema/root-identity.json`.
+pub fn noema_root_identity_file_for(spec: &ChannelSpec) -> PathBuf {
+    noema_dir_for(spec).join("root-identity.json")
+}
+
 /// Returns `<profile_dir>/trusted_dirs.json`.
 pub fn trusted_dirs_file_for(spec: &ChannelSpec) -> PathBuf {
     spec.profile_dir.join("trusted_dirs.json")

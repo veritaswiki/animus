@@ -18,6 +18,8 @@
 //!   compiler, Episodic Causal Graph, Progressive L0/L1/L2 Skill Index, Federated Gated Bridge)
 //! - [`self_improve`]: Autonomous self-critique scanner, isolated worktree patching, 4-layer
 //!   verification gates, self-PR publication, and post-reload watchdog auto-revert
+//! - [`noema`]: Project NOEMA Field Root identity, offline recursive lineage delegation,
+//!   NOEMA-CIPHER v1 (NSRP) double-ratchet E2EE, and encrypted cognitive checkpoints
 
 pub mod ai_memory;
 pub mod context;
@@ -28,6 +30,7 @@ pub mod fs_util;
 pub mod gene_store;
 pub mod mcp_gateway;
 pub mod memory;
+pub mod noema;
 pub mod profile;
 pub mod secret_proxy;
 pub mod self_improve;
@@ -463,6 +466,49 @@ impl CoreRuntime {
                 delta,
                 self.spec.channel.as_str(),
             )
+    }
+
+    /// Opens or initializes this profile's out-of-repo `0600` NOEMA Field Root keystore
+    /// (`<profile_dir>/noema/root-identity.json`).
+    pub fn noema_root_keystore(&self) -> Result<noema::FieldRootKeystore, CoreError> {
+        noema::FieldRootKeystore::open_or_create(&self.spec.profile_dir)
+    }
+
+    /// Exports a validated [`noema::NoemaCognitiveCheckpoint`] capturing this locus's compiled
+    /// [`AiMemoryFrame`], Layer 2 causal edges, Layer 3 skill index, autonomous [`SelfPrRun`]
+    /// history, `fencing_epoch`, and active session IDs for encrypted Living Mitosis transfer.
+    pub fn export_cognitive_checkpoint(
+        &self,
+        source_locus_id: &str,
+        fencing_epoch: u64,
+        active_session_ids: Vec<String>,
+    ) -> Result<noema::NoemaCognitiveCheckpoint, CoreError> {
+        let root_store = self.noema_root_keystore()?;
+        let memory_frame = self.compile_ai_memory_frame(None, None, None)?;
+        let causal_edges = self.list_causal_edges()?;
+        let skill_index = self.list_skill_index()?;
+        let self_pr_runs = self.list_self_improve_runs()?;
+        noema::NoemaCognitiveCheckpoint::build(
+            source_locus_id,
+            root_store.field_root_id(),
+            fencing_epoch,
+            noema::CheckpointPayload {
+                memory_frame,
+                causal_edges,
+                skill_index,
+                self_pr_runs,
+                active_session_ids,
+            },
+        )
+    }
+
+    /// Atomically verifies and imports a [`noema::NoemaCognitiveCheckpoint`] into this profile,
+    /// deduplicating causal edges while preserving higher `utility_score` entries.
+    pub fn import_cognitive_checkpoint(
+        &self,
+        checkpoint: &noema::NoemaCognitiveCheckpoint,
+    ) -> Result<noema::CheckpointMergeReport, CoreError> {
+        noema::merge_checkpoint_into_runtime(self, checkpoint)
     }
 }
 

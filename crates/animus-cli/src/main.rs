@@ -16,6 +16,7 @@ use cmd::hot_reload::HotReloadArgs;
 use cmd::mcp::McpCommand;
 use cmd::memory::MemoryCommand;
 use cmd::mesh::MeshCommand;
+use cmd::noema::NoemaCommand;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -90,6 +91,12 @@ enum Commands {
     Mesh {
         #[command(subcommand)]
         action: MeshCommand,
+    },
+
+    /// Project NOEMA polycentric field governance, Living Mitosis upgrades, and NSRP cipher self-test.
+    Noema {
+        #[command(subcommand)]
+        action: NoemaCommand,
     },
 
     /// Trigger zero-downtime daemon hot reload for config, Harness² genes, and memory indexes.
@@ -189,6 +196,14 @@ async fn main() -> Result<()> {
             build_daemon_args_from_cli(cli.channel.as_deref(), cli.profile_dir.as_deref(), args);
         return animus_daemon::run_daemon_cli_args(daemon_args).await;
     }
+    if matches!(
+        cli.command,
+        Commands::Noema {
+            action: NoemaCommand::CipherSelftest
+        }
+    ) {
+        return cmd::noema::run_local_cipher_selftest();
+    }
 
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -215,6 +230,7 @@ async fn main() -> Result<()> {
         Commands::Evolve { action } => cmd::evolve::run(&spec, action, cli.json).await,
         Commands::Memory { action } => cmd::memory::run(&spec, action, cli.json),
         Commands::Mesh { action } => cmd::mesh::run(&spec, action, cli.json).await,
+        Commands::Noema { action } => cmd::noema::run(&spec, action, cli.json).await,
         Commands::HotReload(args) => cmd::hot_reload::run(&spec, args, cli.json).await,
         Commands::Context { action } => cmd::context::run(&spec, action, cli.json),
         Commands::Rollback {
@@ -337,6 +353,90 @@ mod tests {
             Cli::try_parse_from(["animus", "--channel", "dev", "daemon", "--print-spec"]).unwrap();
         assert_eq!(daemon_cmd.channel.as_deref(), Some("dev"));
         assert!(matches!(daemon_cmd.command, Commands::Daemon { .. }));
+
+        let noema_topo = Cli::try_parse_from(["animus", "--json", "noema", "topology"]).unwrap();
+        assert!(noema_topo.json);
+        assert!(matches!(
+            noema_topo.command,
+            Commands::Noema {
+                action: NoemaCommand::Topology
+            }
+        ));
+
+        let noema_spawn = Cli::try_parse_from([
+            "animus",
+            "noema",
+            "spawn",
+            "--count",
+            "8",
+            "--role",
+            "shadow",
+            "--host",
+            "shadow-01.example.com",
+            "--os-process",
+        ])
+        .unwrap();
+        assert!(matches!(
+            noema_spawn.command,
+            Commands::Noema {
+                action: NoemaCommand::Spawn(ref args)
+            } if args.count == 8
+                && args.role == "shadow"
+                && args.host.as_deref() == Some("shadow-01.example.com")
+                && args.os_process
+        ));
+
+        let noema_promote = Cli::try_parse_from([
+            "animus",
+            "noema",
+            "promote",
+            "locus-shadow-01",
+            "--reason",
+            "Planned failover",
+        ])
+        .unwrap();
+        assert!(matches!(
+            noema_promote.command,
+            Commands::Noema {
+                action: NoemaCommand::Promote {
+                    ref locus_id,
+                    ref reason,
+                }
+            } if locus_id == "locus-shadow-01" && reason.as_deref() == Some("Planned failover")
+        ));
+
+        let noema_retire =
+            Cli::try_parse_from(["animus", "noema", "retire", "locus-fork-01"]).unwrap();
+        assert!(matches!(
+            noema_retire.command,
+            Commands::Noema {
+                action: NoemaCommand::Retire { ref locus_id, .. }
+            } if locus_id == "locus-fork-01"
+        ));
+
+        let noema_mitosis = Cli::try_parse_from([
+            "animus",
+            "noema",
+            "mitosis",
+            "--target-version",
+            "0.3.0",
+            "--simulate-failure",
+        ])
+        .unwrap();
+        assert!(matches!(
+            noema_mitosis.command,
+            Commands::Noema {
+                action: NoemaCommand::Mitosis(ref args)
+            } if args.target_version.as_deref() == Some("0.3.0") && args.simulate_failure
+        ));
+
+        let noema_selftest = Cli::try_parse_from(["animus", "noema", "cipher-selftest"]).unwrap();
+        assert!(matches!(
+            noema_selftest.command,
+            Commands::Noema {
+                action: NoemaCommand::CipherSelftest
+            }
+        ));
     }
 
     #[test]
