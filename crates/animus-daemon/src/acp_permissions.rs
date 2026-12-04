@@ -123,8 +123,8 @@ pub fn parse_permission_request(params: &serde_json::Value) -> ParsedPermissionR
         .map(ToString::to_string);
 
     let tool_call = params.get("toolCall").or_else(|| params.get("tool_call"));
-    let tool_name = extract_str_from(tool_call, &["name", "toolName", "title"])
-        .or_else(|| extract_str_from(Some(params), &["toolName", "name", "title"]))
+    let tool_name = extract_str_from(tool_call, &["name", "toolName", "tool_name", "title"])
+        .or_else(|| extract_str_from(Some(params), &["toolName", "tool_name", "name", "title"]))
         .unwrap_or_else(|| "unknown_tool".to_string());
     let tool_kind = extract_str_from(tool_call, &["kind", "type"])
         .or_else(|| extract_str_from(Some(params), &["kind", "type"]))
@@ -132,8 +132,13 @@ pub fn parse_permission_request(params: &serde_json::Value) -> ParsedPermissionR
         .to_ascii_lowercase();
 
     let raw_input = tool_call
-        .and_then(|tc| tc.get("rawInput").or_else(|| tc.get("input")))
+        .and_then(|tc| {
+            tc.get("rawInput")
+                .or_else(|| tc.get("raw_input"))
+                .or_else(|| tc.get("input"))
+        })
         .or_else(|| params.get("rawInput"))
+        .or_else(|| params.get("raw_input"))
         .or_else(|| params.get("input"));
 
     let mut target_paths = Vec::new();

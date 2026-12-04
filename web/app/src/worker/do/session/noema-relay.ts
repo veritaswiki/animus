@@ -230,7 +230,7 @@ function mergeControlResultIntoSnapshot(
   now: number,
 ): NoemaHostSnapshot | null {
   if (result.topology && typeof result.topology === "object") {
-    return normalizeNoemaHostSnapshot(hostId, result.topology, "0.4.0", now);
+    return normalizeNoemaHostSnapshot(hostId, result.topology, "0.4.1", now);
   }
   const base: NoemaHostSnapshot = existing ?? {
     entityName: NOEMA_ENTITY_SPECIES,

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Animus Daemon Control, Animus Polycentric Field, MCP, Mesh, Memory, Self-Improve & A2A v1.0.1 API
-  version: 0.4.0
+  version: 0.4.1
   license:
     name: MIT OR Apache-2.0
   description: >
