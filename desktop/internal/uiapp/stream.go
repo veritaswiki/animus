@@ -161,6 +161,12 @@ func (s *Studio) syncConnectedDaemonMetadata(ctx context.Context) {
 			s.selfImproveRuns = runs.Runs
 		})
 	}
+	if topo, err := s.client.GetNoemaTopology(ctx); err == nil && topo != nil {
+		s.RunOnUI(func() {
+			s.noemaLive = true
+			s.applyNoemaTopology(topo)
+		})
+	}
 	s.syncPendingApprovals(ctx)
 }
 

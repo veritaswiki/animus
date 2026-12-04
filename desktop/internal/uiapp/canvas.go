@@ -50,6 +50,19 @@ func (s *Studio) renderTitleBar(c *ui.Context) {
 			renderChannelBadge(c, "top-ch-badge", s.spec)
 			renderBadge(c, "top-ver-badge", "v"+s.version, ToneMuted)
 			renderBadge(c, "top-conn-badge", connLabel, connTone)
+			ui.ButtonBase(c.Key("top-noema-pill")).
+				Padding(SpaceXXS, SpaceMD).
+				Radius(RadiusSM).
+				Background(t.Success.Alpha(AlphaTint)).
+				Border(1, t.Success.Alpha(AlphaBorder)).
+				OnClick(func() {
+					s.showInspector = true
+					s.inspectorTab = InspectorTabNoema
+				}).
+				Children(func() {
+					ui.Text(c, s.noemaStatusSummary()).
+						Font("monospace").FontSize(FontMicro).TextColor(t.Success).SingleLine()
+				})
 
 			ui.Spacer(c)
 

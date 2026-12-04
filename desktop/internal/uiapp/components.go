@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/veritaswiki/animus/desktop/internal/channel"
+	"github.com/veritaswiki/animus/desktop/internal/protocol"
 )
 
 // statusNotice represents a structured user-visible status or error banner with optional retry.
@@ -103,6 +104,18 @@ func renderChannelBadge(c *ui.Context, key string, spec channel.Spec) {
 		return
 	}
 	ui.Badge(c, spec.BadgeText).Background(bg).TextColor(fg)
+}
+
+// renderNoemaRoleBadge renders a color-coded badge for a NOEMA locus sovereignty role.
+func renderNoemaRoleBadge(c *ui.Context, key string, role protocol.LocusRole) {
+	t := c.Theme()
+	bg, fg := noemaRoleBadgeColors(t, role)
+	lbl := role.DisplayLabel()
+	if key != "" {
+		ui.Badge(c.Key(key), lbl).Font("monospace").Background(bg).TextColor(fg)
+		return
+	}
+	ui.Badge(c, lbl).Font("monospace").Background(bg).TextColor(fg)
 }
 
 // renderSelectableCard renders a unified selectable list row (Fleet targets, Sessions, Proposals).

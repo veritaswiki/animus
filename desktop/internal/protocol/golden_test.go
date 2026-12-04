@@ -796,3 +796,280 @@ func TestGoldenV02MeshMemoryEvolve(t *testing.T) {
 	var improveResp SelfImproveResponse
 	roundtrip("selfImproveResponse", fixture.SelfImproveResponse, &improveResp)
 }
+
+func TestGoldenV03NoemaFieldCipher(t *testing.T) {
+	raw := readGoldenFile(t, "v03-noema-field-cipher.json")
+	var fixture struct {
+		SchemaVersion string `json:"schemaVersion"`
+		Constants     struct {
+			CipherProtocol         string `json:"cipherProtocol"`
+			EntitySpecies          string `json:"entitySpecies"`
+			LineageCertDomain      string `json:"lineageCertDomain"`
+			HandshakeInitDomain    string `json:"handshakeInitDomain"`
+			HandshakeAckDomain     string `json:"handshakeAckDomain"`
+			SovereigntyLeaseDomain string `json:"sovereigntyLeaseDomain"`
+			EnvelopeAADDomain      string `json:"envelopeAadDomain"`
+			AEADNonceBytes         int    `json:"aeadNonceBytes"`
+		} `json:"constants"`
+		LocusRoles        []LocusRole    `json:"locusRoles"`
+		MitosisStages     []MitosisStage `json:"mitosisStages"`
+		CapabilityPresets struct {
+			SovereignFull LocusCapabilityMask `json:"sovereignFull"`
+			ShadowStandby LocusCapabilityMask `json:"shadowStandby"`
+		} `json:"capabilityPresets"`
+		LineageCertChain             []json.RawMessage `json:"lineageCertChain"`
+		InvalidLineageEscalationCert json.RawMessage   `json:"invalidLineageEscalationCert"`
+		HandshakeInit                json.RawMessage   `json:"handshakeInit"`
+		HandshakeAck                 json.RawMessage   `json:"handshakeAck"`
+		SealedEnvelope               json.RawMessage   `json:"sealedEnvelope"`
+		SealedEnvelopeAADCanonical   string            `json:"sealedEnvelopeAadCanonical"`
+		InvalidSealedEnvelopes       []json.RawMessage `json:"invalidSealedEnvelopes"`
+		EnvelopeAck                  json.RawMessage   `json:"envelopeAck"`
+		SovereigntyLeases            struct {
+			ShadowActing     json.RawMessage `json:"shadowActing"`
+			PrimaryReclaimed json.RawMessage `json:"primaryReclaimed"`
+		} `json:"sovereigntyLeases"`
+		MitosisUpgradeRequest json.RawMessage   `json:"mitosisUpgradeRequest"`
+		MitosisUpgradeRun     json.RawMessage   `json:"mitosisUpgradeRun"`
+		MitosisRollbackRun    json.RawMessage   `json:"mitosisRollbackRun"`
+		InvalidMitosisRuns    []json.RawMessage `json:"invalidMitosisRuns"`
+		LocusSpawnRequest     json.RawMessage   `json:"locusSpawnRequest"`
+		LocusSpawnResponse    json.RawMessage   `json:"locusSpawnResponse"`
+		LocusPromoteRequest   json.RawMessage   `json:"locusPromoteRequest"`
+		LocusPromoteResponse  json.RawMessage   `json:"locusPromoteResponse"`
+		LocusRetireRequest    json.RawMessage   `json:"locusRetireRequest"`
+		LocusRetireResponse   json.RawMessage   `json:"locusRetireResponse"`
+		NoemaTopologyResponse json.RawMessage   `json:"noemaTopologyResponse"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("unmarshal v03-noema-field-cipher.json: %v", err)
+	}
+
+	// 1. Canonical constants parity.
+	c := fixture.Constants
+	constChecks := map[string][2]any{
+		"cipherProtocol":         {NoemaCipherProtocol, c.CipherProtocol},
+		"entitySpecies":          {NoemaEntitySpecies, c.EntitySpecies},
+		"lineageCertDomain":      {NoemaLineageCertDomain, c.LineageCertDomain},
+		"handshakeInitDomain":    {NoemaHandshakeInitDomain, c.HandshakeInitDomain},
+		"handshakeAckDomain":     {NoemaHandshakeAckDomain, c.HandshakeAckDomain},
+		"sovereigntyLeaseDomain": {NoemaSovereigntyLeaseDomain, c.SovereigntyLeaseDomain},
+		"envelopeAadDomain":      {NoemaEnvelopeAADDomain, c.EnvelopeAADDomain},
+		"aeadNonceBytes":         {NoemaAEADNonceBytes, c.AEADNonceBytes},
+	}
+	for k, pair := range constChecks {
+		if pair[0] != pair[1] {
+			t.Errorf("NOEMA constant %s = %v, want %v", k, pair[0], pair[1])
+		}
+	}
+
+	// 2. All 7 LocusRole variants & 10 MitosisStage variants.
+	if !reflect.DeepEqual(fixture.LocusRoles, AllLocusRoles()) {
+		t.Fatalf("locusRoles = %v, want %v", fixture.LocusRoles, AllLocusRoles())
+	}
+	for _, role := range fixture.LocusRoles {
+		parsed, err := ParseLocusRole(string(role))
+		if err != nil || parsed != role {
+			t.Errorf("ParseLocusRole(%q) = (%q, %v), want %q", role, parsed, err, role)
+		}
+	}
+	if _, err := ParseLocusRole("master"); err == nil {
+		t.Error("ParseLocusRole(\"master\") expected error, got nil")
+	}
+	if !reflect.DeepEqual(fixture.MitosisStages, AllMitosisStages()) {
+		t.Fatalf("mitosisStages = %v, want %v", fixture.MitosisStages, AllMitosisStages())
+	}
+
+	// 3. Capability presets & monotonic non-amplification invariants.
+	if fixture.CapabilityPresets.SovereignFull != SovereignFullCapabilities() {
+		t.Fatalf("sovereignFull preset mismatch: %+v", fixture.CapabilityPresets.SovereignFull)
+	}
+	if fixture.CapabilityPresets.ShadowStandby != ShadowStandbyCapabilities() {
+		t.Fatalf("shadowStandby preset mismatch: %+v", fixture.CapabilityPresets.ShadowStandby)
+	}
+	if !ShadowStandbyCapabilities().IsSubsetOf(SovereignFullCapabilities()) {
+		t.Fatal("shadowStandby must be subset of sovereignFull")
+	}
+	if SovereignFullCapabilities().IsSubsetOf(ShadowStandbyCapabilities()) {
+		t.Fatal("sovereignFull must NOT be subset of shadowStandby")
+	}
+
+	roundtrip := func(name string, in json.RawMessage, target any) {
+		t.Helper()
+		if err := json.Unmarshal(in, target); err != nil {
+			t.Fatalf("unmarshal %s: %v", name, err)
+		}
+		out, err := json.Marshal(target)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", name, err)
+		}
+		assertJSONSemanticallyEqual(t, name, in, out)
+	}
+
+	// 4. Lineage cert chain round-trip, monotonic attenuation, and Ed25519 signature verification.
+	if len(fixture.LineageCertChain) != 3 {
+		t.Fatalf("lineageCertChain len = %d, want 3", len(fixture.LineageCertChain))
+	}
+	certs := make([]LocusLineageCert, len(fixture.LineageCertChain))
+	for i, rawCert := range fixture.LineageCertChain {
+		roundtrip("lineageCertChain", rawCert, &certs[i])
+	}
+	if err := certs[1].ValidateDelegationFrom(certs[0]); err != nil {
+		t.Fatalf("shadow cert delegation from root failed: %v", err)
+	}
+	if err := certs[2].ValidateDelegationFrom(certs[0]); err != nil {
+		t.Fatalf("fork cert delegation from root failed: %v", err)
+	}
+	for _, cert := range certs {
+		if err := cert.VerifySignature(certs[0].Ed25519PublicKeyB64); err != nil {
+			t.Fatalf("lineage cert %q Ed25519 signature verification failed: %v", cert.CertID, err)
+		}
+	}
+
+	var escalatedCert LocusLineageCert
+	roundtrip("invalidLineageEscalationCert", fixture.InvalidLineageEscalationCert, &escalatedCert)
+	if escalatedCert.Capabilities.IsSubsetOf(certs[1].Capabilities) {
+		t.Fatal("escalated child cert must NOT pass IsSubsetOf against shadow parent")
+	}
+	if err := escalatedCert.ValidateDelegationFrom(certs[1]); err == nil {
+		t.Fatal("escalated child cert must fail ValidateDelegationFrom against shadow parent")
+	}
+
+	// 5. Mutual NSRP Handshake Init & Ack round-trip, header validation & Ed25519 verification.
+	var hsInit NoemaHandshakeInit
+	roundtrip("handshakeInit", fixture.HandshakeInit, &hsInit)
+	if err := hsInit.ValidateHeader(); err != nil {
+		t.Fatalf("handshakeInit.ValidateHeader(): %v", err)
+	}
+	if hsInit.HybridPqKemSlot == nil || *hsInit.HybridPqKemSlot == "" {
+		t.Fatal("handshakeInit expected reserved hybridPqKemSlot")
+	}
+	if err := hsInit.VerifySignature(certs[0].Ed25519PublicKeyB64); err != nil {
+		t.Fatalf("handshakeInit.VerifySignature(): %v", err)
+	}
+
+	var hsAck NoemaHandshakeAck
+	roundtrip("handshakeAck", fixture.HandshakeAck, &hsAck)
+	if err := hsAck.ValidateHeader(); err != nil {
+		t.Fatalf("handshakeAck.ValidateHeader(): %v", err)
+	}
+	if err := hsAck.VerifySignature(certs[1].Ed25519PublicKeyB64); err != nil {
+		t.Fatalf("handshakeAck.VerifySignature(): %v", err)
+	}
+
+	// 6. Relay-blind NoemaSealedEnvelope round-trip, AAD canonical parity, header validation & negative vectors.
+	var sealed NoemaSealedEnvelope
+	roundtrip("sealedEnvelope", fixture.SealedEnvelope, &sealed)
+	if err := sealed.ValidateHeader(); err != nil {
+		t.Fatalf("sealedEnvelope.ValidateHeader(): %v", err)
+	}
+	gotAAD, err := sealed.ComputeAADCanonical()
+	if err != nil {
+		t.Fatalf("ComputeAADCanonical: %v", err)
+	}
+	if gotAAD != fixture.SealedEnvelopeAADCanonical {
+		t.Fatalf("ComputeAADCanonical mismatch:\ngot:  %s\nwant: %s", gotAAD, fixture.SealedEnvelopeAADCanonical)
+	}
+	gotAADDigest, err := sealed.ComputeAADDigestHex()
+	if err != nil {
+		t.Fatalf("ComputeAADDigestHex: %v", err)
+	}
+	if gotAADDigest != sealed.AADDigestHex {
+		t.Fatalf("ComputeAADDigestHex = %q, want %q", gotAADDigest, sealed.AADDigestHex)
+	}
+	if len(fixture.InvalidSealedEnvelopes) != 3 {
+		t.Fatalf("expected 3 invalidSealedEnvelopes, got %d", len(fixture.InvalidSealedEnvelopes))
+	}
+	for i, rawBad := range fixture.InvalidSealedEnvelopes {
+		var bad NoemaSealedEnvelope
+		if err := json.Unmarshal(rawBad, &bad); err != nil {
+			t.Fatalf("unmarshal invalidSealedEnvelopes[%d]: %v", i, err)
+		}
+		if err := bad.ValidateHeader(); err == nil {
+			t.Errorf("invalidSealedEnvelopes[%d] (%s) unexpectedly passed ValidateHeader()", i, bad.EnvelopeID)
+		}
+	}
+
+	var envAck NoemaEnvelopeAck
+	roundtrip("envelopeAck", fixture.EnvelopeAck, &envAck)
+	if !envAck.Accepted || !envAck.RelayBlind {
+		t.Fatalf("envelopeAck expected accepted=true relayBlind=true, got %+v", envAck)
+	}
+
+	// 7. Monotonic Fencing Epoch SovereigntyLease supersession & Ed25519 signatures.
+	var shadowLease, reclaimedLease SovereigntyLease
+	roundtrip("sovereigntyLeases.shadowActing", fixture.SovereigntyLeases.ShadowActing, &shadowLease)
+	roundtrip("sovereigntyLeases.primaryReclaimed", fixture.SovereigntyLeases.PrimaryReclaimed, &reclaimedLease)
+	if !reclaimedLease.Supersedes(shadowLease) || shadowLease.Supersedes(reclaimedLease) {
+		t.Fatalf("unexpected SovereigntyLease supersession: shadow=%d reclaimed=%d", shadowLease.FencingEpoch, reclaimedLease.FencingEpoch)
+	}
+	if err := shadowLease.VerifySignature(certs[0].Ed25519PublicKeyB64); err != nil {
+		t.Fatalf("shadowLease.VerifySignature(): %v", err)
+	}
+	if err := reclaimedLease.VerifySignature(certs[1].Ed25519PublicKeyB64); err != nil {
+		t.Fatalf("reclaimedLease.VerifySignature(): %v", err)
+	}
+
+	// 8. Living Mitosis zero-downtime invariants (positive & negative).
+	var mitosisReq MitosisUpgradeRequest
+	roundtrip("mitosisUpgradeRequest", fixture.MitosisUpgradeRequest, &mitosisReq)
+
+	var mitosisRun MitosisUpgradeRun
+	roundtrip("mitosisUpgradeRun", fixture.MitosisUpgradeRun, &mitosisRun)
+	if !mitosisRun.IsZeroDowntime() || len(mitosisRun.Steps) != 8 {
+		t.Fatalf("valid mitosisUpgradeRun failed IsZeroDowntime or step count: %+v", mitosisRun)
+	}
+
+	var rollbackRun MitosisUpgradeRun
+	roundtrip("mitosisRollbackRun", fixture.MitosisRollbackRun, &rollbackRun)
+	if !rollbackRun.IsZeroDowntime() || !rollbackRun.RolledBack {
+		t.Fatalf("valid mitosisRollbackRun failed IsZeroDowntime/RolledBack: %+v", rollbackRun)
+	}
+
+	if len(fixture.InvalidMitosisRuns) != 2 {
+		t.Fatalf("expected 2 invalidMitosisRuns, got %d", len(fixture.InvalidMitosisRuns))
+	}
+	for i, rawBad := range fixture.InvalidMitosisRuns {
+		var badRun MitosisUpgradeRun
+		if err := json.Unmarshal(rawBad, &badRun); err != nil {
+			t.Fatalf("unmarshal invalidMitosisRuns[%d]: %v", i, err)
+		}
+		if badRun.IsZeroDowntime() {
+			t.Errorf("invalidMitosisRuns[%d] (%s) unexpectedly passed IsZeroDowntime()", i, badRun.RunID)
+		}
+	}
+
+	// 9. Spawn, Promote, Retire & Topology API envelopes.
+	var spawnReq LocusSpawnRequest
+	roundtrip("locusSpawnRequest", fixture.LocusSpawnRequest, &spawnReq)
+	if err := spawnReq.Validate(); err != nil || spawnReq.Count != 16 {
+		t.Fatalf("locusSpawnRequest invalid or unexpected count: %+v err=%v", spawnReq, err)
+	}
+	if err := (LocusSpawnRequest{Count: 0, Role: LocusRoleFork}).Validate(); err == nil {
+		t.Error("LocusSpawnRequest{Count: 0} expected validation error")
+	}
+
+	var spawnResp LocusSpawnResponse
+	roundtrip("locusSpawnResponse", fixture.LocusSpawnResponse, &spawnResp)
+
+	var promoteReq LocusPromoteRequest
+	roundtrip("locusPromoteRequest", fixture.LocusPromoteRequest, &promoteReq)
+
+	var promoteResp LocusPromoteResponse
+	roundtrip("locusPromoteResponse", fixture.LocusPromoteResponse, &promoteResp)
+
+	var retireReq LocusRetireRequest
+	roundtrip("locusRetireRequest", fixture.LocusRetireRequest, &retireReq)
+
+	var retireResp LocusRetireResponse
+	roundtrip("locusRetireResponse", fixture.LocusRetireResponse, &retireResp)
+	if retireResp.Retired.Role != LocusRoleRetired {
+		t.Fatalf("retireResp.Retired.Role = %q, want retired", retireResp.Retired.Role)
+	}
+
+	var topo NoemaTopologyResponse
+	roundtrip("noemaTopologyResponse", fixture.NoemaTopologyResponse, &topo)
+	if topo.EntityName != NoemaEntitySpecies || topo.Protocol != NoemaCipherProtocol || len(topo.Loci) != 3 {
+		t.Fatalf("unexpected NoemaTopologyResponse: %+v", topo)
+	}
+}

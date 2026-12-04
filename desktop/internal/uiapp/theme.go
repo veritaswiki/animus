@@ -312,3 +312,41 @@ func memorySlotTone(kind protocol.MemorySlotKind, stable bool) Tone {
 		return ToneMuted
 	}
 }
+
+func noemaRoleBadgeColors(t *ui.Theme, role protocol.LocusRole) (bg, fg ui.Color) {
+	switch role {
+	case protocol.LocusRolePrime:
+		return t.Accent.Alpha(AlphaBadge), t.Accent
+	case protocol.LocusRoleActingPrime:
+		return t.Success.Alpha(AlphaBadge), t.Success
+	case protocol.LocusRoleShadow:
+		if t.Dark {
+			return ui.Hex("#312e81"), ui.Hex("#c7d2fe")
+		}
+		return ui.Hex("#e0e7ff"), ui.Hex("#3730a3")
+	case protocol.LocusRoleFork:
+		if t.Dark {
+			return ui.Hex("#134e4a"), ui.Hex("#99f6e4")
+		}
+		return ui.Hex("#ccfbf1"), ui.Hex("#115e59")
+	case protocol.LocusRoleDraining:
+		return t.Warning.Alpha(AlphaBadge), t.Warning
+	case protocol.LocusRoleStandby:
+		return t.SurfaceHover, t.Text
+	default:
+		return t.Surface, t.TextMuted
+	}
+}
+
+func mitosisStageTone(stage protocol.MitosisStage) Tone {
+	switch stage {
+	case protocol.MitosisStagePrimaryReclaimed:
+		return ToneSuccess
+	case protocol.MitosisStageRolledBackToShadow, protocol.MitosisStageShadowActingPrime, protocol.MitosisStagePrimaryUpgrading:
+		return ToneWarning
+	case protocol.MitosisStageAborted:
+		return ToneDanger
+	default:
+		return ToneAccent
+	}
+}

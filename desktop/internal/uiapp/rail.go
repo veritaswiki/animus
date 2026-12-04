@@ -39,6 +39,29 @@ func (s *Studio) renderLeftRail(c *ui.Context) {
 					Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
 			})
 
+			// 1b. Compact Project NOEMA Field Sovereignty Status Card
+			renderSelectableCard(c, "noema-rail-card", s.showInspector && s.inspectorTab == InspectorTabNoema, func() {
+				s.showInspector = true
+				s.inspectorTab = InspectorTabNoema
+			}, func() {
+				ui.Column(c).FillWidth().Gap(SpaceXXS).Children(func() {
+					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+						ui.Text(c, "NOEMA Field").Bold().FontSize(FontBody).SingleLine()
+						renderBadge(c, "rail-noema-e2ee", "NSRP E2EE", ToneSuccess)
+					})
+					epoch := uint64(0)
+					primeID := "none"
+					if s.noemaTopology != nil {
+						epoch = s.noemaTopology.CurrentFencingEpoch
+						if s.noemaTopology.PrimeLocusID != "" {
+							primeID = s.noemaTopology.PrimeLocusID
+						}
+					}
+					ui.Textf(c, "Epoch #%d · %d Loci · %s", epoch, s.noemaActiveLocusCount(), primeID).
+						Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
+				})
+			})
+
 			// 2. Multi-Host & Multi-ACP Agent Mesh Topology
 			s.renderMeshRailSection(c)
 

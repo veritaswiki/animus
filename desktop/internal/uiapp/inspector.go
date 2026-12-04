@@ -7,8 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// renderInspector renders the collapsible 5-tab right inspector:
-// Context & Meter | AI Memory | Self-Evolution & Self-PR | A2A Fleet | Terminal.
+// renderInspector renders the collapsible 6-tab right inspector:
+// Context & Meter | NOEMA Field | AI Memory | Self-Evolution & Self-PR | A2A Fleet | Terminal.
 // Pure view function: zero goroutines or network I/O.
 func (s *Studio) renderInspector(c *ui.Context) {
 	t := c.Theme()
@@ -30,20 +30,60 @@ func (s *Studio) renderInspector(c *ui.Context) {
 					renderChannelBadge(c, "insp-ch-badge", s.spec)
 				})
 
-			ui.Box(c).FillWidth().Padding(SpaceSM, SpaceMD).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-				ui.Tabs(c.Key("inspector-tabs"), &s.inspectorTab,
-					"Context",
-					"AI Memory",
-					"Self-Evolution",
-					"A2A Fleet",
-					"Terminal",
-				).FillWidth()
-			})
+			ui.Row(c.Key("inspector-tabs")).
+				FillWidth().
+				Padding(SpaceSM, SpaceMD).
+				Gap(SpaceXS).
+				AlignItems(ui.Center).
+				BorderWidth(0, 0, 1, 0).
+				BorderColor(t.Border).
+				Wrap().
+				Children(func() {
+					tabs := []struct {
+						idx   int
+						label string
+					}{
+						{InspectorTabContext, "Context"},
+						{InspectorTabNoema, "NOEMA"},
+						{InspectorTabMemory, "AI Memory"},
+						{InspectorTabEvolution, "Self-Evolution"},
+						{InspectorTabFleet, "A2A Fleet"},
+						{InspectorTabTerminal, "Terminal"},
+					}
+					for _, tab := range tabs {
+						tabIdx := tab.idx
+						active := s.inspectorTab == tabIdx
+						bg := ui.Transparent
+						border := ui.Transparent
+						fg := t.TextMuted
+						if active {
+							bg = t.Accent.Alpha(AlphaTint)
+							border = t.Accent.Alpha(AlphaBorder)
+							fg = t.Accent
+						}
+						ui.ButtonBase(c.Key(fmt.Sprintf("insp-tab-%d", tabIdx))).
+							Padding(SpaceXS, SpaceMD).
+							Radius(RadiusSM).
+							Background(bg).
+							Border(1, border).
+							OnClick(func() {
+								s.inspectorTab = tabIdx
+							}).
+							Children(func() {
+								el := ui.Text(c, tab.label).FontSize(FontCaption).TextColor(fg).SingleLine()
+								if active {
+									el.Bold()
+								}
+							})
+					}
+				})
 
 			ui.Scroll(c.Key("inspector-scroll")).Grow(1).FillWidth().Padding(SpaceLG).Gap(SpaceLG).Children(func() {
 				switch s.inspectorTab {
 				case InspectorTabContext:
 					s.renderContextMeterTab(c)
+				case InspectorTabNoema:
+					s.renderNoemaTab(c)
 				case InspectorTabMemory:
 					s.renderMemoryTab(c)
 				case InspectorTabEvolution:
