@@ -86,7 +86,7 @@ export function createNoemaActions({
           ed25519PublicKeyB64: "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
           x25519PublicKeyB64: "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ",
           bindAddr: `127.0.0.1:${17450 + (demoLocusCounter % 400)}`,
-          version: "0.2.0",
+          version: "0.3.0",
           cognitivePrefixHash: DEMO_PREFIX_HASH,
           ratchetStep: topo.currentFencingEpoch + 1,
           activeSessions: 0,

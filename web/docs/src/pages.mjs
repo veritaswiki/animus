@@ -13,7 +13,7 @@ function readWorkspaceVersion() {
   } catch {
     // Fallback if built outside workspace
   }
-  return "0.2.0";
+  return "0.3.0";
 }
 
 export const WORKSPACE_VERSION = readWorkspaceVersion();
@@ -178,7 +178,7 @@ export const PAGES = [
     isDocsPage: false,
     content: `
       <section class="hero">
-        <span class="hero-kicker">Open Source · MIT OR Apache-2.0 · v0.2.0 Multi-ACP Mesh &amp; A2A v1.0.1</span>
+        <span class="hero-kicker">Open Source · MIT OR Apache-2.0 · ${RELEASE_TAG} Project NOEMA, Multi-ACP Mesh &amp; A2A v1.0.1</span>
         <h1>Self-Evolving Generative UI &amp; Cross-Host Multi-Agent Mesh Runtime</h1>
         <p class="hero-lead">
           Animus combines a memory-safe <code class="nowrap">#![forbid(unsafe_code)]</code> <strong>Rust</strong> control daemon,
@@ -526,7 +526,7 @@ methods = ["GET", "POST"]`)}
       <p>Personal profiles, traces, and credentials stay strictly outside the git tree (<code>ANIMUS_PROFILE_DIR</code>) and are enforced by <code>.gitignore</code>, <code>.githooks/pre-commit</code>, CI running <code>./scripts/privacy-scan.sh --all</code>, and 11 enforceable architecture gates in <code>./scripts/arch-check.sh</code>:</p>
       <ul>
         <li><strong>Memory Safety (Gate 9)</strong>: every Rust crate library and binary entrypoint mandates <code>#![forbid(unsafe_code)]</code> with zero <code>unsafe</code> blocks or functions.</li>
-        <li><strong>Contract Integrity (Gate 10)</strong>: validates <code>contracts/openapi/animus-daemon.openapi.yaml</code>, all <code>contracts/schemas/*.schema.json</code> files, and v0.2.0 golden fixtures on every PR.</li>
+        <li><strong>Contract Integrity (Gate 10)</strong>: validates <code>contracts/openapi/animus-daemon.openapi.yaml</code>, all <code>contracts/schemas/*.schema.json</code> files, and cross-language v0.2.0 / v0.3.0 golden fixtures on every PR.</li>
         <li><strong>GitHub Actions SHA Pinning (Gate 11)</strong>: every external <code>uses:</code> in <code>.github/workflows/*.yml</code> is pinned to a verified 40-character hexadecimal commit SHA to prevent mutable tag hijacking, and every Release publishes a CycloneDX JSON SBOM covered by <code>SHA256SUMS</code>.</li>
       </ul>
     `,

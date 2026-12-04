@@ -19,7 +19,7 @@ export function createDemoFixtures(origin = location.origin) {
         acpPoolReady: true,
         activeTasks: 2,
         revertRate: 0.04,
-        daemonVersion: "0.2.0-dev",
+        daemonVersion: "0.3.0-dev",
         contextUtilization: 0.34,
         cacheHitRatio: 0.88,
       },
@@ -29,7 +29,7 @@ export function createDemoFixtures(origin = location.origin) {
           hostId: "cloud-dev",
           provider: "antigravity",
           displayName: "Antigravity ACP",
-          version: "0.2.0",
+          version: "0.3.0",
           available: true,
           status: "ready",
           activeSessions: 2,
@@ -123,7 +123,7 @@ export function createDemoFixtures(origin = location.origin) {
       agentCard: {
         name: "Animus Harness (cloud-dev)",
         description: "Self-evolving ACP + GenUI harness behind NAT (channel=dev).",
-        version: "0.2.0",
+        version: "0.3.0",
         supportedInterfaces: [
           { url: `${origin}/a2a/cloud-dev`, protocolBinding: "JSONRPC", protocolVersion: "1.0", tenant: "cloud-dev" },
           { url: `${origin}/a2a/cloud-dev`, protocolBinding: "HTTP+JSON", protocolVersion: "1.0", tenant: "cloud-dev" },
@@ -159,7 +159,7 @@ export function createDemoFixtures(origin = location.origin) {
         acpPoolReady: true,
         activeTasks: 0,
         revertRate: 0.01,
-        daemonVersion: "0.2.0",
+        daemonVersion: "0.3.0",
         contextUtilization: 0.16,
         cacheHitRatio: 0.93,
       },
@@ -169,7 +169,7 @@ export function createDemoFixtures(origin = location.origin) {
           hostId: "macbook-stable",
           provider: "antigravity",
           displayName: "Antigravity ACP",
-          version: "0.2.0",
+          version: "0.3.0",
           available: true,
           status: "ready",
           activeSessions: 1,
@@ -225,7 +225,7 @@ export function createDemoFixtures(origin = location.origin) {
       agentCard: {
         name: "Animus Harness (macbook-stable)",
         description: "Daily-driver stable Animus harness behind NAT.",
-        version: "0.2.0",
+        version: "0.3.0",
         supportedInterfaces: [
           { url: `${origin}/a2a/macbook-stable`, protocolBinding: "JSONRPC", protocolVersion: "1.0", tenant: "macbook-stable" },
           { url: `${origin}/a2a/macbook-stable`, protocolBinding: "HTTP+JSON", protocolVersion: "1.0", tenant: "macbook-stable" },

@@ -10,21 +10,25 @@
 
 ## Architectural Highlights
 
-1. **Route A Multicall Pure Rust Core (`animus` / `animus-daemon`) + Standalone `<2ms` Hook Client (`animus-hook`)**
+1. **Project `NOEMA` — Polycentric Autonomous Intelligence Field, Living Mitosis & `NOEMA-CIPHER v1` (NSRP)**
+   - First-principles polycentric intelligence architecture ([`docs/architecture/NOEMA_MANIFESTO.md`](docs/architecture/NOEMA_MANIFESTO.md)): one continuous cryptographic Field Root Identity projecting across **unbounded parallel Loci** (both millisecond real-port loci and isolated real OS child processes) with **fluid sovereignty** (`Prime ↔ ActingPrime ↔ Shadow ↔ Fork ↔ Draining ↔ Standby ↔ Retired`) governed by strictly monotonic Ed25519 `SovereigntyLease` Fencing Epochs and offline monotonically attenuated `LocusLineageCert` chains.
+   - **Living Mitosis Zero-Downtime Hot Upgrade**: 7-stage shadow handover (`Preparing` → `ShadowSpawning` → `CheckpointStreaming` → `ShadowVerifying` → `ShadowActingPrime` → `PrimaryUpgrading` → `DeltaSyncBack` → `PrimaryReclaimed`) with fail-closed `RolledBackToShadow` auto-rollback guaranteeing `droppedRequests == 0`.
+   - **`NOEMA-CIPHER v1` (`noema-cipher/v1`) Relay-Blind E2EE**: mutual ephemeral X25519 + Ed25519 handshake, `ChaCha20-Poly1305` Double Ratchet with automatic X25519 DH rekey rotations, RFC 8785 JCS cognitive AAD binding (`cognitive_prefix_hash`, `fencing_epoch`, `ratchet_step`, `task_lineage_hash`), post-quantum `hybrid_pq_kem_slot` reservation, and strictly relay-blind Cloudflare forwarding (`relayBlind: true`).
+2. **Route A Multicall Pure Rust Core (`animus` / `animus-daemon`) + Standalone `<2ms` Hook Client (`animus-hook`)**
    - Ships a single Route A Multicall binary (`animus`, with `animus daemon ...` and `argv[0]` symlink `animus-daemon -> animus` auto-dispatch) plus an ultra-fast zero-async standalone `animus-hook` (`<2ms` cold start, `#![forbid(unsafe_code)]`, 0 `.unwrap()`/`.expect()` across all Rust production code).
    - **Multi-ACP Agent Mesh & Zero-Restart Hot Reload**: discovers and orchestrates local and cross-host ACP providers (`antigravity`, `claude-code`, `codex`, `pi`, `opencode`, `custom`) with interactive verbs (`prompt`, `steer`, `interrupt`, `fork`, `attach`, `cancel`), hard `--agent` prohibition for Antigravity, live `POST /api/v1/hot-reload`, `0600` UDS `peer_cred()` authentication, per-boot Bearer token, and DNS-rebinding/CSRF guards.
    - **AI-Native 4-Layer Cognitive Memory Fabric**: KV-cache-stable `<= 3 KB` Hot Working Attention Frame (`prefixHash`), persistent `0600` Episodic Causal Graph with exponential half-life decay & invariant protection, Progressive L0/L1/L2 Skill Index, and Federated Gated Writeback (`AttributionVerdict::Attributed` + 3-field `LearningEdge`).
    - **Autonomous Self-Critique & Self-PR Loop**: diagnoses transcript/revert/`IMPOSSIBLE.md`/arch defects, patches in isolated git worktrees, enforces 4-layer verification gates (`PrivacyScan`, `ArchCheck`, `UnitAndContractTests`, `ShadowReplay`), a **permanent fail-closed UI/UX Visual Audit Gate** ([`docs/architecture/UI_VISUAL_GATE.md`](docs/architecture/UI_VISUAL_GATE.md)), and post-reload watchdog auto-revert.
    - **Dual-Plane MCP & FreeHand Four-Track Context**: Control Plane HTTP MCP (`<= 2` tools, `< 900` tokens), Data-Plane `0600` UDS `animus mcp` CLI (zero schema tax), externalized `.animus/working_context.md`, isolated CAS traces, append-only `journal.jsonl`, `[animus-meter]`, and `context_rollover`.
-2. **MyGo Zero-CGO Native GPU Desktop Shell (`desktop/`)**
-   - Native GPU shell with embedded untrusted `ui.WebView` for Tier 2 interactive micro-apps, cross-compiled cleanly from Linux to macOS Apple Silicon `.app`.
+3. **MyGo Zero-CGO Native GPU Desktop Shell (`desktop/`)**
+   - Native GPU shell featuring the **Project NOEMA Polycentric Field & Living Mitosis Workbench**, Multi-ACP Mesh Workbench, AI Memory Dashboard, Self-PR Evidence Center, and embedded untrusted `ui.WebView` for Tier 2 interactive micro-apps, cross-compiled cleanly from Linux to macOS Apple Silicon `.app`.
    - Connects over local UDS or remote HTTPS/SSE / Cloudflare A2A Relay without tying the daemon lifecycle to the desktop window.
-3. **Always-On Tiered Generative UI (`strict_genui` / `compact` / `plain`)**
+4. **Always-On Tiered Generative UI (`strict_genui` / `compact` / `plain`)**
    - **Tier 1 (~80–85%)**: typed declarative `CardSchema` JSON (`Summary`, `KpiRow`, `CompareTable`, `DiffApproval`, `DagStatus`, `CodeBlock`, `ActionBar`) with zero XSS and low token cost.
    - **Tier 2 (~15–20%)**: pre-packaged `ui://` templates and sandboxed self-contained HTML widgets whose raw HTML is stored out-of-band (`UiArtifactRef` stores only `{ui_artifact_id, summary}` in trajectories).
-4. **Google A2A Multi-Harness Interop & Outbound Relay**
-   - Exposes standard A2A `AgentCard`, JSON-RPC 2.0 `Task` / `Message` / `Part` / `Artifact` contracts, and authenticated outbound relay frames to `app.animus.wiki` without exposing public inbound ports on personal hosts.
-5. **Strict Public-vs-Personal Decoupling & `dev` / `stable` Channel Isolation**
+5. **Google A2A Multi-Harness Interop & Relay-Blind Outbound Relay**
+   - Exposes standard A2A `AgentCard`, JSON-RPC 2.0 `Task` / `Message` / `Part` / `Artifact` contracts, and authenticated outbound relay frames + relay-blind NOEMA E2EE envelope routing to `app.animus.wiki` without exposing public inbound ports on personal hosts.
+6. **Strict Public-vs-Personal Decoupling & `dev` / `stable` Channel Isolation**
    - Zero personal profiles, credentials, private hosts, or local absolute paths exist in this repository.
    - All personal runtime configs, memory providers, CAS snapshots, and plugins load out-of-repo from `ANIMUS_PROFILE_DIR` (`~/.animus/` for `stable`, `~/.animus-dev/` for `dev`).
 
@@ -102,7 +106,8 @@ Copy `config.example.toml` into `~/.animus/config.toml` (for `stable`) or `~/.an
 
 ## Architecture, Contributing & Security
 
-- Read [docs/architecture/ARCHITECTURE_MAP.md](docs/architecture/ARCHITECTURE_MAP.md) for the v0.2.0 subsystem topology, 11 machine-enforced architecture gates (`scripts/arch-check.sh`), and ADRs.
+- Read [docs/architecture/NOEMA_MANIFESTO.md](docs/architecture/NOEMA_MANIFESTO.md) for the first-principles Project NOEMA manifesto (polycentric autonomous intelligence field, fluid sovereignty, Living Mitosis zero-downtime hot upgrades, and `NOEMA-CIPHER v1` relay-blind E2EE).
+- Read [docs/architecture/ARCHITECTURE_MAP.md](docs/architecture/ARCHITECTURE_MAP.md) for the v0.3.0 subsystem topology, 7 cross-language Golden Contracts, 11 machine-enforced architecture gates (`scripts/arch-check.sh`), and ADRs.
 - Read [docs/architecture/UI_VISUAL_GATE.md](docs/architecture/UI_VISUAL_GATE.md) for the permanent fail-closed multi-viewport × dual-theme independent UI/UX visual audit gate.
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) for the `Git + PR` workflow and one-way release promotion process.
 - Read [SECURITY.md](SECURITY.md) for the Varlock placeholder proxy, sandboxing guarantees, and disclosure policy.

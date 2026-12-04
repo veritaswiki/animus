@@ -1,15 +1,16 @@
 openapi: 3.1.0
 info:
-  title: Animus Daemon Control, MCP, Mesh, Memory, Self-Improve & A2A v1.0.1 API
-  version: 0.2.0
+  title: Animus Daemon Control, NOEMA Polycentric Field, MCP, Mesh, Memory, Self-Improve & A2A v1.0.1 API
+  version: 0.3.0
   license:
     name: MIT OR Apache-2.0
   description: >
     Authoritative OpenAPI 3.1 contract for `animus-daemon` (dual-channel isolated
     `0600` UDS + localhost TCP HTTP with DNS-rebinding & CSRF guards, RFC 9457
-    Problem Details errors, W3C Trace Context `traceparent` propagation, and
-    v0.2.0 multi-ACP Agent Mesh, AI cognitive memory fabric, autonomous
-    self-improvement, and zero-downtime hot-reload control endpoints).
+    Problem Details errors, W3C Trace Context `traceparent` propagation, v0.2.0
+    multi-ACP Agent Mesh, AI cognitive memory fabric, autonomous self-improvement,
+    zero-downtime hot-reload, and v0.3.0 Project NOEMA polycentric field, Living
+    Mitosis hot-upgrade, and relay-blind NOEMA-CIPHER v1 NSRP control endpoints).
 servers:
   - url: http://127.0.0.1:17420
     description: Stable channel loopback daemon

@@ -429,7 +429,7 @@ export function validateLocusSpawnRequest(
 export function normalizeNoemaHostSnapshot(
   hostId: string,
   raw: unknown,
-  fallbackVersion = "0.2.0",
+  fallbackVersion = "0.3.0",
   now = Date.now(),
 ): NoemaHostSnapshot | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;

@@ -174,11 +174,9 @@ where
         "animus-daemon started"
     );
 
-    tokio::signal::ctrl_c()
-        .await
-        .context("failed to listen for shutdown signal")?;
+    let signal_name = wait_for_shutdown_signal().await?;
 
-    tracing::info!("shutting down animus-daemon");
+    tracing::info!(signal = signal_name, "shutting down animus-daemon");
     let _ = relay_shutdown_tx.send(true);
     if let Some(task) = relay_task {
         let _ = task.await;
@@ -187,4 +185,27 @@ where
     acp_pool.shutdown().await;
     running.shutdown().await;
     Ok(())
+}
+
+async fn wait_for_shutdown_signal() -> anyhow::Result<&'static str> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm =
+            signal(SignalKind::terminate()).context("failed to register SIGTERM handler")?;
+        tokio::select! {
+            res = tokio::signal::ctrl_c() => {
+                res.context("failed to listen for SIGINT/ctrl_c signal")?;
+                Ok("SIGINT")
+            }
+            _ = sigterm.recv() => Ok("SIGTERM"),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c()
+            .await
+            .context("failed to listen for shutdown signal")?;
+        Ok("SIGINT")
+    }
 }
