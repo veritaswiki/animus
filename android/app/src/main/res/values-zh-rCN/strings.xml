@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Navigation & App Chrome -->
+    <string name="nav_chat">对话</string>
+    <string name="nav_field">多中心场</string>
+    <string name="nav_context">上下文</string>
+    <string name="nav_settings">设置</string>
+    <string name="badge_demo">演示</string>
+    <string name="badge_channel_stable">正式版</string>
+    <string name="badge_channel_dev">开发版</string>
+    <string name="status_connected">已连接</string>
+    <string name="status_connecting">同步中</string>
+    <string name="status_offline">离线</string>
+
+    <!-- Chat Screen -->
+    <string name="chat_jump_bottom">回到底部</string>
+    <string name="chat_role_you">你</string>
+    <string name="chat_role_animus">Animus</string>
+    <string name="chat_thinking_label">思考过程</string>
+    <string name="chat_thinking_duration">%1$d 毫秒</string>
+    <string name="chat_thinking_show">展开思考</string>
+    <string name="chat_thinking_hide">收起思考</string>
+    <string name="chat_tools_count">%1$d/%2$d 步</string>
+    <string name="chat_tool_exit_code">退出码 %1$d</string>
+    <string name="chat_composer_placeholder">向 Animus 提问，或引导正在执行的任务…</string>
+    <string name="chat_composer_send">发送</string>
+    <string name="chat_action_prompt">提问</string>
+    <string name="chat_action_steer">引导</string>
+    <string name="chat_action_interrupt">中断</string>
+    <string name="chat_action_fork">分叉</string>
+    <string name="chat_card_approve">批准</string>
+    <string name="chat_card_reject">拒绝</string>
+    <string name="chat_card_rework_rounds">返工轮次：%1$d</string>
+
+    <!-- Field Screen (Polycentric Animus Field & Multi-Host ACP Fleet) -->
+    <string name="field_section_topology">Animus 多中心场拓扑</string>
+    <string name="field_section_mitosis">活体有丝分裂热更新</string>
+    <string name="field_section_loci">并发节点实例</string>
+    <string name="field_section_fleet">多机多引擎舰队</string>
+    <string name="field_metric_epoch">主权纪元</string>
+    <string name="field_metric_loci">活跃节点</string>
+    <string name="field_metric_depth">谱系深度</string>
+    <string name="field_cipher_e2ee">中继盲视端到端加密 · %1$s</string>
+    <string name="field_spawn_title">一键并行裂变</string>
+    <string name="field_spawn_plus_1">+1 节点</string>
+    <string name="field_spawn_plus_5">+5 节点</string>
+    <string name="field_spawn_plus_10">+10 节点</string>
+    <string name="field_promote_prime">晋升主权 → Prime</string>
+    <string name="field_retire_locus">退役</string>
+    <string name="field_mitosis_upgrade">零停机热更新</string>
+    <string name="field_mitosis_rollback_demo">故障自动回滚演示</string>
+    <string name="field_mitosis_zero_downtime">零停机已验证 · 丢包 %1$d · 切换 %2$d 毫秒</string>
+    <string name="field_mitosis_epochs">纪元 %1$d → %2$d</string>
+    <string name="field_locus_meta">主机 %1$s · 深度 %2$d · 会话 %3$d · 棘轮 #%4$d</string>
+    <string name="field_role_prime">主权节点</string>
+    <string name="field_role_acting_prime">代理主权</string>
+    <string name="field_role_shadow">热备影子</string>
+    <string name="field_role_fork">并行分叉</string>
+    <string name="field_role_draining">排空中</string>
+    <string name="field_role_standby">待命</string>
+    <string name="field_role_retired">已退役</string>
+    <string name="field_host_summary">%1$s · %2$s/%3$s · %4$d 个引擎</string>
+    <string name="field_agent_sessions">%1$d 个活跃会话</string>
+
+    <!-- Context Screen (Approvals, Self-PR, Context Pulse, Memory Fabric) -->
+    <string name="context_section_approvals">待审批提案</string>
+    <string name="context_section_self_pr">自主进化 4 层门禁</string>
+    <string name="context_section_pulse">上下文脉冲</string>
+    <string name="context_section_memory">AI 四层记忆帧</string>
+    <string name="context_section_causal">因果记忆图谱</string>
+    <string name="context_no_pending_approvals">当前没有待审批项。</string>
+    <string name="context_approval_approve">批准</string>
+    <string name="context_approval_reject">拒绝</string>
+    <string name="context_approval_goal">目标：%1$s</string>
+    <string name="context_approval_meta">回滚率 %1$s · 评审截止 %2$s</string>
+    <string name="context_self_pr_gates_pass">4/4 验证门禁全部通过</string>
+    <string name="context_self_pr_gates_fail">门禁验证未完成</string>
+    <string name="context_hot_reload">热重载</string>
+    <string name="context_hot_reload_gen">第 #%1$d 代</string>
+    <string name="context_window_usage">窗口占用</string>
+    <string name="context_kv_cache_hit">缓存命中率</string>
+    <string name="context_turn_count">第 %1$d 轮</string>
+    <string name="context_rollover_action">会话平滑换页</string>
+    <string name="context_rollover_healthy">状态充裕</string>
+    <string name="context_rollover_recommended">建议换页</string>
+    <string name="context_memory_budget">%1$d / %2$d B</string>
+    <string name="context_memory_budget_ok">预算与前缀有序</string>
+    <string name="context_memory_budget_bad">超出预算或前缀乱序</string>
+    <string name="context_memory_prefix_hash">前缀哈希 %1$s</string>
+    <string name="context_slot_stable">稳定前缀</string>
+    <string name="context_slot_dynamic">动态槽位</string>
+    <string name="context_causal_utility">效用 %1$s · 拦截故障 %2$d 次</string>
+    <string name="context_causal_federated">已联邦共享</string>
+    <string name="context_decay_action">评估记忆衰减</string>
+
+    <!-- Settings Screen (5 Calm Sections, Zero Front-Facing Jargon) -->
+    <string name="settings_search_placeholder">搜索设置…</string>
+    <string name="settings_empty_search">未找到匹配的设置项。</string>
+    <string name="settings_sec_appearance">外观与语言</string>
+    <string name="settings_sec_output">输出与思考</string>
+    <string name="settings_sec_connection">连接与通道</string>
+    <string name="settings_sec_safety">安全与审批</string>
+    <string name="settings_sec_diagnostics">高级诊断</string>
+    <string name="settings_theme_label">主题外观</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_lang_label">显示语言</string>
+    <string name="settings_lang_system">跟随系统</string>
+    <string name="settings_lang_zh">简体中文</string>
+    <string name="settings_lang_en">English</string>
+    <string name="settings_thinking_label">思考过程显示</string>
+    <string name="settings_thinking_auto">自动折叠</string>
+    <string name="settings_thinking_hide">始终隐藏</string>
+    <string name="settings_thinking_expand">始终展开</string>
+    <string name="settings_thinking_desc">控制对话中推理与思考步骤的展示方式。</string>
+    <string name="settings_demo_title">离线演示模式</string>
+    <string name="settings_demo_desc">尚未配对服务器时，即可离线体验完整对话、多中心场与审批交互。</string>
+    <string name="settings_channel_label">发布通道</string>
+    <string name="settings_endpoint_label">服务端地址</string>
+    <string name="settings_endpoint_hint">https://app.animus.wiki</string>
+    <string name="settings_token_label">访问令牌（可选）</string>
+    <string name="settings_token_hint">用于直连服务器的访问凭证</string>
+    <string name="settings_cookie_label">访问会话凭证（可选）</string>
+    <string name="settings_cookie_hint">接入受保护站点时填写</string>
+    <string name="settings_sync_now">保存并连接</string>
+    <string name="settings_safety_title">高风险变更人工确认</string>
+    <string name="settings_safety_desc">关键配置与代码改动将先暂停并等待你确认后再生效或热重载。</string>
+    <string name="settings_safety_tls">外部连接强制加密传输，仅本地回环允许调试明文连接。</string>
+    <string name="settings_diag_expand">展开技术详情</string>
+    <string name="settings_diag_collapse">收起技术详情</string>
+    <string name="settings_diag_package">应用包名</string>
+    <string name="settings_diag_version">当前版本</string>
+    <string name="settings_diag_protocol">加密协议</string>
+    <string name="settings_diag_epoch">当前纪元</string>
+</resources>

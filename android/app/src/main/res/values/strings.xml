@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Navigation & App Chrome -->
+    <string name="nav_chat">Chat</string>
+    <string name="nav_field">Field</string>
+    <string name="nav_context">Context</string>
+    <string name="nav_settings">Settings</string>
+    <string name="badge_demo">Demo</string>
+    <string name="badge_channel_stable">Stable</string>
+    <string name="badge_channel_dev">Dev</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_connecting">Syncing</string>
+    <string name="status_offline">Offline</string>
+
+    <!-- Chat Screen -->
+    <string name="chat_jump_bottom">Jump to bottom</string>
+    <string name="chat_role_you">You</string>
+    <string name="chat_role_animus">Animus</string>
+    <string name="chat_thinking_label">Thinking</string>
+    <string name="chat_thinking_duration">%1$d ms</string>
+    <string name="chat_thinking_show">Show reasoning</string>
+    <string name="chat_thinking_hide">Hide reasoning</string>
+    <string name="chat_tools_count">%1$d/%2$d steps</string>
+    <string name="chat_tool_exit_code">exit %1$d</string>
+    <string name="chat_composer_placeholder">Ask Animus or steer an active task…</string>
+    <string name="chat_composer_send">Send</string>
+    <string name="chat_action_prompt">Prompt</string>
+    <string name="chat_action_steer">Steer</string>
+    <string name="chat_action_interrupt">Interrupt</string>
+    <string name="chat_action_fork">Fork</string>
+    <string name="chat_card_approve">Approve</string>
+    <string name="chat_card_reject">Reject</string>
+    <string name="chat_card_rework_rounds">Rework rounds: %1$d</string>
+
+    <!-- Field Screen (Polycentric Animus Field & Multi-Host ACP Fleet) -->
+    <string name="field_section_topology">Polycentric Animus Field</string>
+    <string name="field_section_mitosis">Living Mitosis Hot Upgrade</string>
+    <string name="field_section_loci">Active Loci</string>
+    <string name="field_section_fleet">Connected Hosts &amp; Agents</string>
+    <string name="field_metric_epoch">Fencing Epoch</string>
+    <string name="field_metric_loci">Active Loci</string>
+    <string name="field_metric_depth">Lineage Depth</string>
+    <string name="field_cipher_e2ee">Relay-Blind E2EE · %1$s</string>
+    <string name="field_spawn_title">Parallel Fission</string>
+    <string name="field_spawn_plus_1">+1 Locus</string>
+    <string name="field_spawn_plus_5">+5 Loci</string>
+    <string name="field_spawn_plus_10">+10 Loci</string>
+    <string name="field_promote_prime">Promote → Prime</string>
+    <string name="field_retire_locus">Retire</string>
+    <string name="field_mitosis_upgrade">Zero-Downtime Upgrade</string>
+    <string name="field_mitosis_rollback_demo">Simulate Rollback</string>
+    <string name="field_mitosis_zero_downtime">Zero-Downtime Verified · %1$d dropped · %2$d ms handover</string>
+    <string name="field_mitosis_epochs">Epoch %1$d → %2$d</string>
+    <string name="field_locus_meta">Host %1$s · Depth %2$d · Sessions %3$d · Ratchet #%4$d</string>
+    <string name="field_role_prime">Prime</string>
+    <string name="field_role_acting_prime">Acting Prime</string>
+    <string name="field_role_shadow">Shadow</string>
+    <string name="field_role_fork">Fork</string>
+    <string name="field_role_draining">Draining</string>
+    <string name="field_role_standby">Standby</string>
+    <string name="field_role_retired">Retired</string>
+    <string name="field_host_summary">%1$s · %2$s/%3$s · %4$d agents</string>
+    <string name="field_agent_sessions">%1$d active</string>
+
+    <!-- Context Screen (Approvals, Self-PR, Context Pulse, Memory Fabric) -->
+    <string name="context_section_approvals">Pending Approvals</string>
+    <string name="context_section_self_pr">Autonomous Self-PR Gates</string>
+    <string name="context_section_pulse">Context Pulse</string>
+    <string name="context_section_memory">AI 4-Layer Memory Frame</string>
+    <string name="context_section_causal">Causal Memory Graph</string>
+    <string name="context_no_pending_approvals">All guarded reviews are clear.</string>
+    <string name="context_approval_approve">Approve</string>
+    <string name="context_approval_reject">Reject</string>
+    <string name="context_approval_goal">Goal: %1$s</string>
+    <string name="context_approval_meta">Revert rate %1$s · Kill date %2$s</string>
+    <string name="context_self_pr_gates_pass">4/4 Verification Gates Passed</string>
+    <string name="context_self_pr_gates_fail">Gate Check Incomplete</string>
+    <string name="context_hot_reload">Hot Reload</string>
+    <string name="context_hot_reload_gen">Generation #%1$d</string>
+    <string name="context_window_usage">Context Window</string>
+    <string name="context_kv_cache_hit">KV Cache Hit</string>
+    <string name="context_turn_count">Turn %1$d</string>
+    <string name="context_rollover_action">Session Rollover</string>
+    <string name="context_rollover_healthy">Healthy</string>
+    <string name="context_rollover_recommended">Rollover Recommended</string>
+    <string name="context_memory_budget">%1$d / %2$d B</string>
+    <string name="context_memory_budget_ok">Budget &amp; Prefix Valid</string>
+    <string name="context_memory_budget_bad">Budget Violation</string>
+    <string name="context_memory_prefix_hash">Prefix %1$s</string>
+    <string name="context_slot_stable">Stable Prefix</string>
+    <string name="context_slot_dynamic">Dynamic</string>
+    <string name="context_causal_utility">Utility %1$s · Prevented %2$d</string>
+    <string name="context_causal_federated">Federated</string>
+    <string name="context_decay_action">Evaluate Decay</string>
+
+    <!-- Settings Screen (5 Calm Sections, Zero Front-Facing Jargon) -->
+    <string name="settings_search_placeholder">Search settings…</string>
+    <string name="settings_empty_search">No matching settings found.</string>
+    <string name="settings_sec_appearance">Appearance &amp; Language</string>
+    <string name="settings_sec_output">Output &amp; Thinking</string>
+    <string name="settings_sec_connection">Connection &amp; Channel</string>
+    <string name="settings_sec_safety">Safety &amp; Approvals</string>
+    <string name="settings_sec_diagnostics">Advanced Diagnostics</string>
+    <string name="settings_theme_label">Theme</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_lang_label">Language</string>
+    <string name="settings_lang_system">Follow System</string>
+    <string name="settings_lang_zh">简体中文</string>
+    <string name="settings_lang_en">English</string>
+    <string name="settings_thinking_label">Reasoning visibility</string>
+    <string name="settings_thinking_auto">Auto Collapse</string>
+    <string name="settings_thinking_hide">Always Hide</string>
+    <string name="settings_thinking_expand">Always Expand</string>
+    <string name="settings_thinking_desc">Controls how step-by-step reasoning appears in conversations.</string>
+    <string name="settings_demo_title">Interactive Demo Mode</string>
+    <string name="settings_demo_desc">Explore full chat, field topology, and approvals offline before pairing a server.</string>
+    <string name="settings_channel_label">Release Channel</string>
+    <string name="settings_endpoint_label">Server Address</string>
+    <string name="settings_endpoint_hint">https://app.animus.wiki</string>
+    <string name="settings_token_label">Access Token (Optional)</string>
+    <string name="settings_token_hint">Paste bearer token for direct server access</string>
+    <string name="settings_cookie_label">Access Session Cookie (Optional)</string>
+    <string name="settings_cookie_hint">Cloudflare Access token if protected</string>
+    <string name="settings_sync_now">Save &amp; Connect</string>
+    <string name="settings_safety_title">Explicit Confirmation for Code Changes</string>
+    <string name="settings_safety_desc">High-impact proposals pause for your review before applying or hot reloading.</string>
+    <string name="settings_safety_tls">HTTPS is enforced for all external endpoints; plain HTTP is restricted to local loopback.</string>
+    <string name="settings_diag_expand">Show technical details</string>
+    <string name="settings_diag_collapse">Hide technical details</string>
+    <string name="settings_diag_package">Package ID</string>
+    <string name="settings_diag_version">Version</string>
+    <string name="settings_diag_protocol">Cipher Protocol</string>
+    <string name="settings_diag_epoch">Active Epoch</string>
+</resources>
