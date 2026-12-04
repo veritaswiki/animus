@@ -438,10 +438,14 @@
   flex-shrink: 0;
 }
 .settings-search-wrap input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
   border: none;
   background: transparent;
   padding: 4px 0;
   font-size: 13.5px;
+  color: var(--text);
 }
 .settings-search-wrap input:focus { outline: none; }
 .settings-group { display: flex; flex-direction: column; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
@@ -653,9 +657,11 @@
   .composer-dock { flex-wrap: wrap; gap: 5px; }
   .composer-controls { display: contents; }
   .composer-controls .btn-sm { min-height: 32px; padding: 4px 8px; font-size: 12px; }
-  .dock-select-wrap { flex: 1 1 calc(50% - 4px); }
-  .dock-select, #mesh-agent-select {
+  .dock-select-wrap { flex: 1 1 calc(44% - 4px); min-width: 0; max-width: none; }
+  .dock-host-wrap { flex: 1 1 calc(56% - 4px); min-width: 148px; max-width: none; }
+  .dock-select, #mesh-host-select, #mesh-agent-select {
     max-width: none;
+    min-width: 0;
     min-height: 32px;
     font-size: 13px;
   }

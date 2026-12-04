@@ -125,12 +125,28 @@ test("Incremental Streaming Markdown parser auto-closes unfinished fences and re
   assert.equal(blocks[2]?.closed, false);
   assert.ok(blocks[2]?.code?.includes("pub fn hello()"));
 
-  // Table parsing
+  // Table parsing & .md-table-wrap wrapper
   const withTable = "| A | B |\n|---|---|\n| 1 | 2 |";
   const tblBlocks = mdMod.parseStreamingMarkdownBlocks(withTable);
   assert.equal(tblBlocks[0]?.type, "table");
   assert.deepEqual(tblBlocks[0]?.headers, ["A", "B"]);
   assert.deepEqual(tblBlocks[0]?.rows, [["1", "2"]]);
+
+  const mdSrc = readFileSync(resolve(REPO_ROOT, "web/app/public/views/markdown-stream.js"), "utf8");
+  assert.ok(mdSrc.includes("md-table-wrap"), "markdown-stream.js MUST wrap tables in .md-table-wrap");
+  const streamCss = readFileSync(resolve(REPO_ROOT, "web/app/public/stream.css"), "utf8");
+  assert.ok(streamCss.includes(".md-table-wrap th { white-space: nowrap; }"));
+  assert.ok(streamCss.includes(".md-table-wrap td { overflow-wrap: break-word;"));
+  const wbCss = readFileSync(resolve(REPO_ROOT, "web/app/public/workbench.css"), "utf8");
+  assert.ok(
+    /\.settings-search-wrap input\s*\{[^}]*flex:\s*1;[^}]*width:\s*100%;/s.test(wbCss),
+    "workbench.css MUST stretch #settings-search to full width so clear button right-aligns",
+  );
+  const meshSrc = readFileSync(resolve(REPO_ROOT, "web/app/public/views/mesh.js"), "utf8");
+  assert.ok(
+    meshSrc.includes("`${h.channel} · ${hostLabel}`"),
+    "mesh.js MUST prefix channel before host name in #mesh-host-select so channel is never truncated",
+  );
 
   // 3-Mode Thinking visibility
   assert.deepEqual(streamMod.resolveThinkingVisibility({ status: "summarized" }, "auto_collapse"), {

@@ -242,7 +242,7 @@ function buildBlockNode(block, onOpenArtifact) {
     }
     case "table": {
       const wrap = document.createElement("div");
-      wrap.className = "table-wrap";
+      wrap.className = "table-wrap md-table-wrap";
       const table = document.createElement("table");
       table.className = "genui-table";
       const thead = document.createElement("thead");

@@ -67,14 +67,21 @@ export function renderComposerDock({ onSelectHost, onSelectAgent }) {
       for (const h of state.harnesses) {
         const opt = document.createElement("option");
         opt.value = h.harnessId;
-        opt.textContent = `${h.displayName || h.harnessId} · ${h.channel}`;
+        const hostLabel = h.displayName || h.harnessId;
+        opt.textContent = h.channel ? `${h.channel} · ${hostLabel}` : hostLabel;
         hostSelect.appendChild(opt);
       }
       if (state.selectedHarnessId) {
         hostSelect.value = state.selectedHarnessId;
       }
     }
+    const syncHostTitle = () => {
+      const opt = hostSelect.options?.[hostSelect.selectedIndex];
+      hostSelect.title = opt ? opt.textContent : "";
+    };
+    syncHostTitle();
     hostSelect.onchange = () => {
+      syncHostTitle();
       if (hostSelect.value) onSelectHost?.(hostSelect.value);
     };
   }
