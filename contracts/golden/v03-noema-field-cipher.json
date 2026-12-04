@@ -458,7 +458,7 @@
       "role": "prime",
       "spawnedAt": "2026-06-01T12:00:00Z",
       "udsPath": "/tmp/animus-golden-home/.animus-dev/run/noema-prime-01.sock",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "x25519PublicKeyB64": "_y7kVgHsG2cxDHeQQEWFrmlzMe7hwfjPJBlzHB__Pms"
     },
     "previousPrime": {
@@ -487,7 +487,7 @@
       "role": "standby",
       "spawnedAt": "2026-06-01T12:00:05Z",
       "udsPath": "/tmp/animus-golden-home/.animus-dev/run/noema-shadow-01.sock",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "x25519PublicKeyB64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc"
     }
   },
@@ -521,7 +521,7 @@
       "ratchetStep": 1,
       "role": "retired",
       "spawnedAt": "2026-06-01T12:00:10Z",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "x25519PublicKeyB64": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ"
     }
   },
@@ -575,7 +575,7 @@
         "ratchetStep": 1,
         "role": "fork",
         "spawnedAt": "2026-06-01T12:00:10Z",
-        "version": "0.2.0",
+        "version": "0.3.0",
         "x25519PublicKeyB64": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ"
       }
     ],
@@ -744,7 +744,7 @@
         "role": "prime",
         "spawnedAt": "2026-06-01T12:00:00Z",
         "udsPath": "/tmp/animus-golden-home/.animus-dev/run/noema-prime-01.sock",
-        "version": "0.2.0",
+        "version": "0.3.0",
         "x25519PublicKeyB64": "_y7kVgHsG2cxDHeQQEWFrmlzMe7hwfjPJBlzHB__Pms"
       },
       {
@@ -773,7 +773,7 @@
         "role": "standby",
         "spawnedAt": "2026-06-01T12:00:05Z",
         "udsPath": "/tmp/animus-golden-home/.animus-dev/run/noema-shadow-01.sock",
-        "version": "0.2.0",
+        "version": "0.3.0",
         "x25519PublicKeyB64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc"
       },
       {
@@ -799,7 +799,7 @@
         "ratchetStep": 1,
         "role": "fork",
         "spawnedAt": "2026-06-01T12:00:10Z",
-        "version": "0.2.0",
+        "version": "0.3.0",
         "x25519PublicKeyB64": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ"
       }
     ],

@@ -1151,6 +1151,157 @@ async fn verify_relay_noema_bridge(
     relay_server.abort();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn scenario_7_daemon_sigterm_gracefully_reaps_spawned_os_child_locus() {
+    let dir = tempfile::Builder::new()
+        .prefix("av3t-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let profile_dir = dir.path().join(".animus-dev");
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bind_addr = probe.local_addr().unwrap();
+    drop(probe);
+
+    let bin = env!("CARGO_BIN_EXE_animus-daemon");
+    let mut daemon = tokio::process::Command::new(bin)
+        .arg("--channel")
+        .arg("dev")
+        .arg("--profile-dir")
+        .arg(&profile_dir)
+        .arg("--bind-addr")
+        .arg(bind_addr.to_string())
+        .env("ANIMUS_CHANNEL", "dev")
+        .env("ANIMUS_LOCAL_AUTH_REQUIRED", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn animus-daemon");
+    let daemon_pid = daemon.id().expect("daemon pid");
+
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let token_path = profile_dir.join("run").join("daemon.token");
+    let uds_path = profile_dir.join("run").join("animus-daemon.sock");
+
+    let mut ready = false;
+    for _ in 0..80 {
+        if token_path.is_file()
+            && uds_path.exists()
+            && http
+                .get(format!("http://{bind_addr}/healthz"))
+                .send()
+                .await
+                .is_ok_and(|r| r.status() == 200)
+        {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ready, "animus-daemon did not become ready on {bind_addr}");
+
+    let token = std::fs::read_to_string(&token_path)
+        .unwrap()
+        .trim()
+        .to_string();
+    let spawn_resp: LocusSpawnResponse = http
+        .post(format!("http://{bind_addr}/api/v1/noema/loci/spawn"))
+        .bearer_auth(&token)
+        .json(&LocusSpawnRequest {
+            count: 1,
+            role: LocusRole::Shadow,
+            target_host_id: None,
+            parent_locus_id: None,
+            spawn_os_process: true,
+            capabilities: None,
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(spawn_resp.spawned.len(), 1);
+    let child_locus = &spawn_resp.spawned[0];
+    let child_pid = child_locus.pid.expect("child OS pid");
+    assert_ne!(child_pid, daemon_pid);
+    let child_addr = child_locus.bind_addr.as_deref().expect("child bindAddr");
+
+    let mut child_ready = false;
+    for _ in 0..80 {
+        if http
+            .get(format!("http://{child_addr}/healthz"))
+            .send()
+            .await
+            .is_ok_and(|r| r.status() == 200)
+        {
+            child_ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        child_ready,
+        "OS child locus {child_pid} did not answer /healthz on {child_addr}"
+    );
+
+    // Send SIGTERM to parent daemon and verify graceful shutdown reaps child OS locus & run files.
+    let term_status = tokio::process::Command::new("kill")
+        .arg("-TERM")
+        .arg(daemon_pid.to_string())
+        .status()
+        .await
+        .expect("send SIGTERM to daemon");
+    assert!(term_status.success());
+
+    let daemon_exit = tokio::time::timeout(Duration::from_secs(5), daemon.wait())
+        .await
+        .expect("daemon should exit gracefully within 5s on SIGTERM")
+        .expect("wait on daemon");
+    assert!(
+        daemon_exit.success(),
+        "expected clean exit code 0 on SIGTERM, got {daemon_exit}"
+    );
+
+    let mut child_reaped = false;
+    for _ in 0..40 {
+        let alive = tokio::process::Command::new("kill")
+            .arg("-0")
+            .arg(child_pid.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|s| s.success());
+        if !alive {
+            child_reaped = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        child_reaped,
+        "OS child locus pid={child_pid} survived parent SIGTERM"
+    );
+    assert!(
+        !uds_path.exists(),
+        "UDS socket should be removed on graceful SIGTERM shutdown"
+    );
+    assert!(
+        !token_path.exists(),
+        "daemon.token should be removed on graceful SIGTERM shutdown"
+    );
+}
+
 async fn mock_cf_noema_do(
     socket: WebSocket,
     seen_tx: mpsc::UnboundedSender<serde_json::Value>,

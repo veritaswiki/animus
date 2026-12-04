@@ -20,7 +20,7 @@ import (
 	"github.com/veritaswiki/animus/desktop/internal/widget"
 )
 
-const defaultVersion = "0.2.0"
+const defaultVersion = "0.3.0"
 
 var (
 	version = defaultVersion

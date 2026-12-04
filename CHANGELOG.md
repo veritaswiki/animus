@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-04
+
+### Added
+- **Project `NOEMA` First-Principles Manifesto & Cross-Language Wire SSOT (`animus-protocol`, `contracts/`, `docs/architecture/NOEMA_MANIFESTO.md`)**:
+  - Published [`docs/architecture/NOEMA_MANIFESTO.md`](docs/architecture/NOEMA_MANIFESTO.md) articulating the self-named **`NOEMA`** polycentric autonomous intelligence field—replacing brittle "AI Assistant / Master-Worker / Static Bearer" assumptions with fluid sovereignty (`Prime ↔ ActingPrime ↔ Shadow ↔ Fork ↔ Draining ↔ Standby ↔ Retired`), unbounded parallel Loci, Living Mitosis zero-downtime hot upgrades, and relay-blind `NOEMA-CIPHER v1` (NSRP) cryptography.
+  - Added canonical wire contracts (`crates/animus-protocol/src/noema{,.rs,/cipher.rs,/mitosis.rs}`), JSON Schema (`contracts/schemas/v03-noema-field-cipher.schema.json`), OpenAPI 3.1 `/api/v1/noema/*` endpoints, and 7th cross-language Golden Contract vector (`contracts/golden/v03-noema-field-cipher.json`) verified across Rust, Go, and TypeScript (`[7/7]`).
+- **`NOEMA-CIPHER v1` (NSRP) Cryptographic Engine & `animus noema` CLI (`animus-core`, `animus-cli`)**:
+  - Implemented out-of-repo `0700`/`0600` zeroized `FieldRootKeystore` (`<profile>/noema/root-identity.json`) with Ed25519 + X25519 `NoemaKeypair` derivation (`field_root_id = noema-field-<16hex>`), offline arbitrary-depth `LocusLineageCert` delegation enforcing mathematical monotonic capability attenuation (`is_subset_of`), and `revocationEpoch` validation.
+  - Built mutual ephemeral X25519 + Ed25519 NSRP handshakes (`noema-handshake-init-v1` / `noema-handshake-ack-v1`) with reserved post-quantum `hybrid_pq_kem_slot` (`ml-kem-768-slot-reserved`), `ChaCha20-Poly1305` Double Ratchet with automatic X25519 DH rekey rotations (`DEFAULT_DH_RATCHET_INTERVAL = 16`), RFC 8785 JCS cognitive AAD binding (`cognitive_prefix_hash`, `fencing_epoch`, `ratchet_step`, `task_lineage_hash`), encrypted cognitive checkpoint export/merge, and zero-network `animus noema cipher-selftest` blocking 5 adversarial attack classes (replay, stale epoch, prefix drift, cross-locus crosstalk, ciphertext/AAD tampering).
+  - Added `animus noema {topology,spawn,promote,retire,mitosis,cipher-selftest}` CLI commands supporting unbounded `--count`, `--role fork|shadow|standby`, `--os-process`, and `--simulate-failure`.
+- **Polycentric Multi-Locus Supervisor, Living Mitosis Zero-Downtime Hot Upgrade & Hook Locus Binding (`animus-daemon`, `animus-hook`)**:
+  - Built `NoemaFieldSupervisor` (`crates/animus-daemon/src/noema/`) supporting dual-substrate parallel Loci: millisecond lightweight real-port listeners (`127.0.0.1:0`) for 10+ concurrent forks and isolated real OS child daemon subprocesses (`spawn_os_process: true`) with clean `SIGTERM` reaping (zero zombies), plus Ed25519-signed strictly monotonic `SovereigntyLease` Fencing Epochs (`noema-sovereignty-lease-v1`).
+  - Implemented `MitosisHotUpgradeOrchestrator` executing the 7-stage zero-downtime upgrade lifecycle (`Preparing` → `ShadowSpawning` → `CheckpointStreaming` → `ShadowVerifying` → `ShadowActingPrime [Epoch E+1]` → `PrimaryUpgrading` → `DeltaSyncBack` with fresh X25519 DH rotation → `PrimaryReclaimed [Epoch E+2]`) and fail-closed `RolledBackToShadow` auto-rollback on candidate readiness failure—guaranteeing `droppedRequests == 0` in both paths.
+  - Exposed all 7 `/api/v1/noema/*` daemon control routes behind DNS-rebinding/CSRF/Bearer guards, relay-blind NSRP bridge, and zero-async `<2ms` `animus-hook` `ANIMUS_NOEMA_LOCUS_ID` → `X-Animus-Noema-Locus` forwarding.
+- **Native GPU Desktop NOEMA Workbench & Relay-Blind Cloudflare Web Console (`desktop/`, `web/`, `scripts/`)**:
+  - Added Go `CGO_ENABLED=0` Project NOEMA protocol parity (`desktop/internal/protocol/v03_noema_*.go`), daemon client, and MyGo native GPU NOEMA Field & Living Mitosis Workbench with one-click Spawn / Promote / Retire / Mitosis controls and offline showcase.
+  - Added strictly relay-blind Cloudflare Workers + Durable Objects NOEMA routing (`POST /api/noema/envelopes` with `relayBlind: true`, zero decryption keys, automatic `ciphertextB64`/`nonceB64` log redaction, and human CF Access guarded `/api/noema/{topology,loci/spawn,loci/:id/promote,loci/:id/retire,mitosis}` endpoints), responsive Web NOEMA Field Console, 8th `animus.wiki` documentation page (`/docs/noema/`), and `launchctl kickstart -k` health verification in `scripts/install-stable-macos.sh`.
+
+### Fixed
+- **Unix `SIGTERM` Graceful Daemon & OS-Subprocess Shutdown (`animus-daemon`)**: Added `tokio::signal::unix::SignalKind::terminate()` handling alongside `SIGINT` in `run_daemon_cli_args`, ensuring `systemd`/`launchd`/`SIGTERM` cleanly reaps all spawned NOEMA OS child subprocesses (`state.noema.shutdown_all()`), shuts down the ACP warm pool, and removes `0600` UDS socket and `daemon.token` files with zero zombie or orphaned processes.
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

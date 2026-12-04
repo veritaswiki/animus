@@ -248,8 +248,8 @@ async function triggerOpsControl(harness, op) {
   let releaseTag;
   if (op === "ops.deploy" && harness.channel === "stable") {
     releaseTag = window.prompt(
-      "Stable channel requires a signed GitHub Release SemVer tag (e.g. v0.2.0):",
-      "v0.2.0",
+      "Stable channel requires a signed GitHub Release SemVer tag (e.g. v0.3.0):",
+      "v0.3.0",
     );
     if (!releaseTag) return;
   } else if (op !== "ops.status") {
