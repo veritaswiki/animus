@@ -114,27 +114,35 @@ export function validateTier2Widget(widget, maxInlineHeightPx = DEFAULT_MAX_INLI
 }
 
 /**
- * Wraps validated Tier 2 HTML inside an isolated `srcdoc` document carrying strict CSP
- * and a safe `window.animusEmitAction(actionId, payload)` postMessage bridge.
+ * Wraps validated Tier 2 HTML inside an isolated `srcdoc` document carrying strict CSP,
+ * theme-adaptive high-contrast tokens, auto-height reporting, and a safe
+ * `window.animusEmitAction(actionId, payload)` postMessage bridge.
  */
-export function buildSandboxedTier2Srcdoc(html, widgetId = "") {
+export function buildSandboxedTier2Srcdoc(html, widgetId = "", options = {}) {
   const check = validateTier2Html(html);
   if (!check.ok) {
     throw new Error(`Unsafe Tier 2 HTML rejected: ${check.reason}`);
   }
   const safeWidgetId = escapeInlineScriptJson(String(widgetId || ""));
+  const theme = options?.theme === "light" || options?.theme === "dark" ? options.theme : "";
+  const themeAttr = theme ? ` data-theme="${theme}"` : "";
   return [
     "<!doctype html>",
-    '<html lang="en">',
+    `<html lang="en"${themeAttr}>`,
     "<head>",
     '<meta charset="utf-8" />',
     `<meta http-equiv="Content-Security-Policy" content="${TIER2_SRCDOC_CSP}" />`,
     "<style>",
-    ":root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif;}",
-    "html,body{margin:0;padding:12px;background:transparent;overflow-x:auto;}",
+    ':root{color-scheme:light dark;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;--t2-fg:light-dark(#14151a,#f1f3f6);--t2-muted:light-dark(#525763,#949eae);--t2-accent:light-dark(#0369a1,#38bdf8);--t2-border:light-dark(rgba(20,21,26,0.16),rgba(241,243,246,0.18));--t2-surface:light-dark(#f7f6f3,#171a22);}',
+    ':root[data-theme="light"]{color-scheme:light;}',
+    ':root[data-theme="dark"]{color-scheme:dark;}',
+    "*{box-sizing:border-box;scrollbar-width:thin;}",
+    "html{margin:0;padding:0;background:transparent;}",
+    "body{margin:0;padding:12px;background:transparent;color:var(--t2-fg);overflow-x:auto;}",
     "</style>",
     "<script>",
     `window.animusEmitAction=function(actionId,payload){window.parent.postMessage({type:'animus.action',widgetId:${safeWidgetId},actionId:String(actionId||''),payload:payload??null},'*');};`,
+    `(function(){var id=${safeWidgetId};function report(){var b=document.body;var h=b?Math.ceil(b.getBoundingClientRect().height):0;if(h>0){window.parent.postMessage({type:'animus.resize',widgetId:id,height:h+2},'*');}}window.addEventListener('message',function(e){if(e&&e.data&&e.data.type==='animus.theme'){if(e.data.theme==='light'||e.data.theme==='dark')document.documentElement.setAttribute('data-theme',e.data.theme);else document.documentElement.removeAttribute('data-theme');}});window.addEventListener('load',report);window.addEventListener('resize',report);if(typeof ResizeObserver==='function'){window.addEventListener('DOMContentLoaded',function(){if(document.body)new ResizeObserver(report).observe(document.body);report();});}else{window.addEventListener('DOMContentLoaded',report);}})();`,
     "</script>",
     "</head>",
     `<body>${html}</body>`,

@@ -9,6 +9,7 @@
  */
 
 import { t } from "../i18n/index.js";
+import { el } from "../store.js";
 import { copyTextWithFallback } from "./feedback.js";
 
 function appendText(parent, text) {
@@ -268,41 +269,28 @@ function buildBlockNode(block, onOpenArtifact) {
       return wrap;
     }
     case "code": {
-      const box = document.createElement("div");
-      box.className = "code-block";
-      const head = document.createElement("div");
-      head.className = "code-head";
-      const langLabel = document.createElement("span");
-      langLabel.className = "truncate";
-      langLabel.textContent = block.lang || "code";
-
-      const pre = document.createElement("pre");
-      pre.className = "code-pre";
-      const codeEl = document.createElement("code");
-      codeEl.textContent = block.code;
+      const box = el("div", "code-block");
+      const head = el("div", "code-head");
+      const pre = el("pre", "code-pre");
+      const codeEl = el("code", "", block.code);
       pre.appendChild(codeEl);
 
-      const acts = document.createElement("div");
-      acts.className = "code-head-actions";
+      const acts = el("div", "code-head-actions");
       if (onOpenArtifact) {
-        const previewBtn = document.createElement("button");
+        const previewBtn = el("button", "code-head-btn", t("chat.previewArtifact"));
         previewBtn.type = "button";
-        previewBtn.className = "code-head-btn";
-        previewBtn.textContent = t("chat.previewArtifact");
         previewBtn.addEventListener("click", () =>
           onOpenArtifact({
             kind: "code",
-            title: `${block.lang || "code"} snippet`,
+            title: t("artifact.codeSnippet", { lang: block.lang || "code" }),
             language: block.lang || "text",
             code: block.code,
           }),
         );
         acts.appendChild(previewBtn);
       }
-      const copyBtn = document.createElement("button");
+      const copyBtn = el("button", "code-head-btn", t("chat.copy"));
       copyBtn.type = "button";
-      copyBtn.className = "code-head-btn";
-      copyBtn.textContent = t("chat.copy");
       copyBtn.addEventListener("click", async () => {
         const outcome = await copyTextWithFallback(block.code, codeEl);
         if (outcome === "empty") return;
@@ -312,7 +300,7 @@ function buildBlockNode(block, onOpenArtifact) {
         }, outcome === "copied" ? 1400 : 2200);
       });
       acts.appendChild(copyBtn);
-      head.append(langLabel, acts);
+      head.append(el("span", "truncate", block.lang || "code"), acts);
       box.append(head, pre);
       return box;
     }

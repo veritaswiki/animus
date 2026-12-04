@@ -10,7 +10,7 @@
 import { A2A_CLIENT_CONSTANTS } from "../api.js";
 import { disposeTier2WidgetsIn, renderCardSchema, renderTier2Widget } from "../genui.js";
 import { formatTaskState, t } from "../i18n/index.js";
-import { $, resolveMessageKey, state, upsertMessage } from "../store.js";
+import { $, el, resolveMessageKey, state, upsertMessage } from "../store.js";
 import { patchStreamingMarkdown } from "./markdown-stream.js";
 import { renderSelfPrCompactCard } from "./self-pr.js";
 import {
@@ -64,6 +64,15 @@ function formatMessageMeta(msg) {
   return timeStr;
 }
 
+function resolveTurnDotClass(msg) {
+  if (msg.streaming || msg.state === "TASK_STATE_WORKING" || msg.state === "TASK_STATE_SUBMITTED") {
+    return "running";
+  }
+  if (msg.state === "TASK_STATE_INPUT_REQUIRED") return "approval";
+  if (msg.state === "TASK_STATE_FAILED" || msg.state === "TASK_STATE_REJECTED") return "danger";
+  return "ok";
+}
+
 function buildChatTurn(msg, onGenUiAction) {
   const isUser = msg.role === "ROLE_USER";
   const turn = document.createElement("article");
@@ -72,21 +81,13 @@ function buildChatTurn(msg, onGenUiAction) {
   turn.setAttribute("data-animus-role", isUser ? "user" : "assistant");
 
   if (!isUser) {
-    const header = document.createElement("div");
-    header.className = "msg-header";
-    const author = document.createElement("div");
-    author.className = "msg-author";
-    const dot = document.createElement("span");
-    dot.className = `status-dot ${msg.streaming ? "running" : "ok"}`;
-    const who = document.createElement("span");
-    who.className = "truncate";
-    who.textContent = msg.authorLabel || msg.harnessId || t("chat.assistant");
-    author.append(dot, who);
-
-    const metaRight = document.createElement("span");
-    metaRight.className = "msg-meta-right tabular";
-    metaRight.textContent = formatMessageMeta(msg);
-    header.append(author, metaRight);
+    const header = el("div", "msg-header");
+    const author = el("div", "msg-author");
+    author.append(
+      el("span", `status-dot ${resolveTurnDotClass(msg)}`),
+      el("span", "truncate", msg.authorLabel || msg.harnessId || t("chat.assistant")),
+    );
+    header.append(author, el("span", "msg-meta-right tabular", formatMessageMeta(msg)));
     turn.appendChild(header);
   }
 
@@ -97,19 +98,23 @@ function buildChatTurn(msg, onGenUiAction) {
     turn.appendChild(thinkEl);
   }
 
-  // Layer 2 & 3: Grouped tool activity timelines
+  // Layer 2 & 3: Grouped tool activity timelines (tracked in Map for idempotent incremental patching)
   if (Array.isArray(msg.toolGroups) && msg.toolGroups.length > 0) {
     const groupsWrap = document.createElement("div");
     groupsWrap.className = "tool-groups-wrap";
+    const groupMap = new Map();
+    const inspectCb = (step, parentGroup) =>
+      onGenUiAction?.({
+        actionId: "tool.inspect",
+        payload: { step, group: parentGroup },
+      });
     for (const grp of msg.toolGroups) {
-      const grpEl = renderToolActivityGroup(grp, (step, parentGroup) =>
-        onGenUiAction?.({
-          actionId: "tool.inspect",
-          payload: { step, group: parentGroup },
-        }),
-      );
+      const gKey = String(grp.group_id || grp.groupId || "default");
+      const grpEl = renderToolActivityGroup(grp, inspectCb);
+      groupMap.set(gKey, grpEl);
       groupsWrap.appendChild(grpEl);
     }
+    groupsWrap.__groupNodes = groupMap;
     turn.appendChild(groupsWrap);
   }
 
@@ -149,7 +154,7 @@ function updateChatTurnInPlace(turn, msg, onGenUiAction) {
 
   const authorDot = turn.querySelector?.(".status-dot");
   if (authorDot && msg.role !== "ROLE_USER") {
-    authorDot.className = `status-dot ${msg.streaming ? "running" : "ok"}`;
+    authorDot.className = `status-dot ${resolveTurnDotClass(msg)}`;
   }
 
   if (msg.thinking) {
@@ -172,17 +177,25 @@ function updateChatTurnInPlace(turn, msg, onGenUiAction) {
     const inspectCb = (step, parentGroup) =>
       onGenUiAction?.({ actionId: "tool.inspect", payload: { step, group: parentGroup } });
 
-    const existingMap = groupsWrap.__groupNodes || new Map();
+    const existingMap = groupsWrap.__groupNodes instanceof Map ? groupsWrap.__groupNodes : new Map();
     for (const grp of msg.toolGroups) {
-      const gKey = grp.group_id || grp.groupId || "default";
+      const gKey = String(grp.group_id || grp.groupId || "default");
       let gEl = existingMap.get(gKey);
       if (!gEl || gEl.parentNode !== groupsWrap) {
+        const candidates = groupsWrap.querySelectorAll?.(".tool-group") || groupsWrap.children || [];
+        gEl = Array.from(candidates).find(
+          (node) =>
+            (node.getAttribute?.("data-animus-tool-group") ||
+              node.attributes?.get?.("data-animus-tool-group")) === gKey,
+        );
+      }
+      if (!gEl || gEl.parentNode !== groupsWrap) {
         gEl = renderToolActivityGroup(grp, inspectCb);
-        existingMap.set(gKey, gEl);
         groupsWrap.appendChild(gEl);
       } else {
         patchToolActivityGroup(gEl, grp, inspectCb);
       }
+      existingMap.set(gKey, gEl);
     }
     groupsWrap.__groupNodes = existingMap;
   }
@@ -202,7 +215,7 @@ function updateChatTurnInPlace(turn, msg, onGenUiAction) {
   }
 }
 
-export function renderChatStream(onGenUiAction, container = $("chat-stream")) {
+export function renderChatStream(onGenUiAction, container = $("chat-stream"), options = {}) {
   if (!container) return;
   if (state.messages.length === 0) {
     disposeTier2WidgetsIn(container);
@@ -210,31 +223,20 @@ export function renderChatStream(onGenUiAction, container = $("chat-stream")) {
     container.textContent = "";
 
     const col = ensureColumn(container);
-    const empty = document.createElement("div");
-    empty.className = "chat-empty chat-empty-state";
-    const h2 = document.createElement("h2");
-    h2.textContent = t("chat.emptyTitle");
-    const p = document.createElement("p");
-    p.textContent = t("chat.emptyBody");
-    const acts = document.createElement("div");
-    acts.className = "chat-empty-actions";
-
-    const demoBtn = document.createElement("button");
+    const empty = el("div", "chat-empty chat-empty-state");
+    const acts = el("div", "chat-empty-actions");
+    const demoBtn = el("button", "btn btn-primary", t("chat.emptyActionDemo"));
     demoBtn.type = "button";
-    demoBtn.className = "btn btn-primary";
-    demoBtn.textContent = t("chat.emptyActionDemo");
     demoBtn.addEventListener("click", () =>
       onGenUiAction?.({ actionId: "app.openDemo", payload: null }),
     );
-    const pairBtn = document.createElement("button");
+    const pairBtn = el("button", "btn", t("chat.emptyActionPair"));
     pairBtn.type = "button";
-    pairBtn.className = "btn";
-    pairBtn.textContent = t("chat.emptyActionPair");
     pairBtn.addEventListener("click", () =>
       onGenUiAction?.({ actionId: "app.openPair", payload: null }),
     );
     acts.append(demoBtn, pairBtn);
-    empty.append(h2, p, acts);
+    empty.append(el("h2", "", t("chat.emptyTitle")), el("p", "", t("chat.emptyBody")), acts);
     col.appendChild(empty);
     return;
   }
@@ -266,10 +268,12 @@ export function renderChatStream(onGenUiAction, container = $("chat-stream")) {
     }
   }
 
-  if (stickyScroll) {
-    stickyScroll.onStreamContentUpdated();
-  } else {
-    container.scrollTop = container.scrollHeight;
+  if (!options.skipScroll) {
+    if (stickyScroll) {
+      stickyScroll.onStreamContentUpdated();
+    } else {
+      container.scrollTop = container.scrollHeight;
+    }
   }
 }
 
@@ -285,7 +289,7 @@ export function clearChatStream(onGenUiAction, container = $("chat-stream")) {
   }
   renderedNodes.clear();
   state.messages = [];
-  renderChatStream(onGenUiAction, container);
+  renderChatStream(onGenUiAction, container, { skipScroll: true });
 }
 
 export function rebuildChatForLocale(onGenUiAction, container = $("chat-stream")) {
@@ -293,7 +297,12 @@ export function rebuildChatForLocale(onGenUiAction, container = $("chat-stream")
   disposeTier2WidgetsIn(container);
   renderedNodes.clear();
   container.textContent = "";
-  renderChatStream(onGenUiAction, container);
+  renderChatStream(onGenUiAction, container, { skipScroll: true });
+  if (stickyScroll?.resetToTop) {
+    stickyScroll.resetToTop();
+  } else {
+    container.scrollTop = 0;
+  }
 }
 
 export function appendSseLog(text) {

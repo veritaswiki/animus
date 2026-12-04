@@ -309,16 +309,16 @@ export function createDemoFixtures(origin = location.origin, locale = "en") {
     kind: "html_widget",
     title: isZh ? "中继延迟曲线（毫秒）" : "Relay Latency Sparkline (ms)",
     summary: isZh ? "离线 SVG 交互图表" : "Self-contained interactive SVG chart",
-    max_height_px: 176,
-    html: `<div style="display:flex;flex-direction:column;gap:8px;font-size:13px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong>Round-Trip Latency (ms)</strong>
-        <button onclick="window.animusEmitAction('tier2.refresh_rtt',{sample:14})" style="padding:4px 10px;border-radius:6px;border:1px solid #38bdf8;background:transparent;color:inherit;cursor:pointer;">Refresh Sample</button>
+    max_height_px: 152,
+    html: `<div style="display:flex;flex-direction:column;gap:8px;font-size:13px;color:var(--t2-fg,inherit);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <strong>${isZh ? "往返延迟 (ms)" : "Round-Trip Latency (ms)"}</strong>
+        <button onclick="window.animusEmitAction('tier2.refresh_rtt',{sample:14})" style="padding:4px 10px;border-radius:6px;border:1px solid var(--t2-accent,#0369a1);background:transparent;color:var(--t2-accent,#0369a1);font-weight:500;cursor:pointer;">${isZh ? "刷新采样" : "Refresh Sample"}</button>
       </div>
-      <svg viewBox="0 0 300 68" style="width:100%;height:68px;">
-        <polyline fill="none" stroke="#38bdf8" stroke-width="2.4" points="0,46 42,38 84,42 126,24 168,28 210,16 252,20 300,13"/>
+      <svg viewBox="0 0 300 68" style="width:100%;height:68px;display:block;">
+        <polyline fill="none" stroke="var(--t2-accent,#0369a1)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="0,46 42,38 84,42 126,24 168,28 210,16 252,20 300,13"/>
       </svg>
-      <div style="opacity:0.72;font-size:11px;font-variant-numeric:tabular-nums;">p50 14ms · p95 22ms · 0 dropped frames</div>
+      <div style="color:var(--t2-muted,inherit);font-size:11.5px;font-variant-numeric:tabular-nums;">${isZh ? "p50 14ms · p95 22ms · 0 丢帧" : "p50 14ms · p95 22ms · 0 dropped frames"}</div>
     </div>`,
   };
 
@@ -614,5 +614,48 @@ export async function loadLocaleCatalog(locale) {
     contextMeter,
     tier2Widget,
     noemaTopology: createDemoNoemaTopology(),
+  };
+}
+
+export function buildDemoHotReloadMessage(hostId, t) {
+  return {
+    role: "ROLE_AGENT",
+    authorLabel: hostId,
+    state: "TASK_STATE_COMPLETED",
+    card: {
+      schema_version: "1.0",
+      title: t("demo.hotReloadTitle"),
+      subtitle: t("demo.hotReloadSubtitle", { host: hostId }),
+      blocks: [
+        {
+          type: "summary",
+          headline: t("demo.hotReloadTitle"),
+          body: t("demo.hotReloadBody"),
+          severity: "success",
+          badges: t("demo.hotReloadBadges").split(" · "),
+        },
+      ],
+    },
+    ts: Date.now(),
+  };
+}
+
+export function buildDemoMeshReply({ action, hostId, agentLabel, trimmedPrompt, t }) {
+  return {
+    role: "ROLE_AGENT",
+    authorLabel: `${agentLabel} · ${hostId}`,
+    state: "TASK_STATE_COMPLETED",
+    thinking: {
+      status: "summarized",
+      summary: trimmedPrompt
+        ? t("demo.replySummaryPrompt", { agent: agentLabel, host: hostId })
+        : t("demo.replySummaryAction", { action, host: hostId }),
+      durationMs: 620,
+      text: t("demo.replyThinking", { host: hostId, agent: agentLabel }),
+    },
+    text: trimmedPrompt
+      ? t("demo.replyBody", { agent: agentLabel, host: hostId, prompt: trimmedPrompt })
+      : t("demo.actionAck", { action, target: `${hostId} · ${agentLabel}` }),
+    ts: Date.now(),
   };
 }

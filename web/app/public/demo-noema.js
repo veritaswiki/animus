@@ -185,3 +185,160 @@ export function createDemoNoemaTopology() {
     maxLineageDepth: 2,
   };
 }
+
+let demoLocusCounter = 11;
+let demoMitosisCounter = 2;
+
+function recomputeDemoSummary(topo) {
+  const active = topo.loci.filter((l) => l.role !== "retired");
+  topo.totalParallelLoci = active.length;
+  topo.maxLineageDepth = active.reduce((acc, l) => Math.max(acc, l.lineageDepth ?? 0), 0);
+}
+
+export function demoSpawnLoci(topo, count = 1, role = "fork") {
+  const hosts = ["cloud-dev", "macbook-stable", "edge-runner"];
+  const nowIso = new Date().toISOString();
+  const created = [];
+  for (let i = 0; i < count; i++) {
+    const seq = String(demoLocusCounter++).padStart(2, "0");
+    created.push({
+      locusId: `unit-${role}-${seq}`,
+      fieldRootId: topo.fieldRootId,
+      entityName: "NOEMA",
+      hostId: hosts[i % hosts.length],
+      role,
+      fencingEpoch: topo.currentFencingEpoch,
+      lineageDepth: role === "shadow" ? 1 : 2,
+      parentLocusId: topo.primeLocusId || "locus-prime-01",
+      ed25519PublicKeyB64: "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
+      x25519PublicKeyB64: "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ",
+      bindAddr: `127.0.0.1:${17450 + (demoLocusCounter % 400)}`,
+      version: "0.3.0",
+      cognitivePrefixHash: DEMO_PREFIX_HASH,
+      ratchetStep: topo.currentFencingEpoch + 1,
+      activeSessions: 0,
+      healthy: true,
+      capabilities: {
+        canSpawn: false,
+        canPromotePrime: true,
+        canReadMemory: true,
+        canMutateCode: role === "fork",
+        canHotUpgrade: false,
+      },
+      spawnedAt: nowIso,
+      lastHeartbeatAt: nowIso,
+    });
+  }
+  const insertIdx = topo.loci.findIndex((l) => l.role !== "prime" && l.role !== "acting_prime");
+  if (insertIdx >= 0) topo.loci.splice(insertIdx, 0, ...created);
+  else topo.loci.push(...created);
+  recomputeDemoSummary(topo);
+  return topo.totalParallelLoci;
+}
+
+export function demoPromoteLocus(topo, locusId) {
+  const nextEpoch = Number(topo.currentFencingEpoch ?? 1) + 1;
+  for (const item of topo.loci) {
+    if (item.role === "prime" || item.role === "acting_prime") {
+      item.role = "standby";
+      item.fencingEpoch = nextEpoch;
+    }
+    if (item.locusId === locusId) {
+      item.role = "prime";
+      item.fencingEpoch = nextEpoch;
+    }
+  }
+  topo.currentFencingEpoch = nextEpoch;
+  topo.primeLocusId = locusId;
+  topo.loci.sort((a, b) => (a.role === "prime" ? -1 : b.role === "prime" ? 1 : 0));
+  recomputeDemoSummary(topo);
+  return nextEpoch;
+}
+
+export function demoRetireLocus(topo, locusId) {
+  const target = topo.loci.find((l) => l.locusId === locusId);
+  if (target) {
+    target.role = "retired";
+    target.activeSessions = 0;
+  }
+  recomputeDemoSummary(topo);
+  return topo.totalParallelLoci;
+}
+
+export function demoRunMitosis(topo, simulateCandidateFailure, formatSummary) {
+  const startEpoch = Number(topo.currentFencingEpoch ?? 9);
+  const endEpoch = simulateCandidateFailure ? startEpoch + 1 : startEpoch + 2;
+  const nowIso = new Date().toISOString();
+  const shadow = topo.loci.find((l) => l.role === "shadow" || l.role === "standby");
+  const shadowId = shadow?.locusId || "locus-shadow-01";
+  const primaryId = topo.primeLocusId || "locus-prime-01";
+  const runId = `upgrade-demo-${String(demoMitosisCounter++).padStart(3, "0")}`;
+
+  const run = simulateCandidateFailure
+    ? {
+        runId,
+        fieldRootId: topo.fieldRootId,
+        stage: "rolled_back_to_shadow",
+        primaryLocusId: primaryId,
+        shadowLocusId: shadowId,
+        activeSovereignLocusId: shadowId,
+        startEpoch,
+        currentEpoch: endEpoch,
+        droppedRequests: 0,
+        handoverLatencyMs: 11,
+        rolledBack: true,
+        steps: [
+          { stage: "shadow_spawning", timestamp: nowIso, detail: "Standby ready", fencingEpoch: startEpoch, durationMs: 4 },
+          { stage: "checkpoint_streaming", timestamp: nowIso, detail: "State synced", fencingEpoch: startEpoch, durationMs: 6 },
+          { stage: "shadow_acting_prime", timestamp: nowIso, detail: "Standby took over", fencingEpoch: endEpoch, durationMs: 5 },
+          { stage: "rolled_back_to_shadow", timestamp: nowIso, detail: "Auto-rollback preserved zero downtime", fencingEpoch: endEpoch, durationMs: 11 },
+        ],
+        startedAt: nowIso,
+        updatedAt: nowIso,
+        summary: formatSummary(true, { unit: shadowId, epoch: endEpoch }),
+      }
+    : {
+        runId,
+        fieldRootId: topo.fieldRootId,
+        stage: "primary_reclaimed",
+        primaryLocusId: primaryId,
+        shadowLocusId: shadowId,
+        activeSovereignLocusId: primaryId,
+        startEpoch,
+        currentEpoch: endEpoch,
+        droppedRequests: 0,
+        handoverLatencyMs: 15,
+        rolledBack: false,
+        steps: [
+          { stage: "shadow_spawning", timestamp: nowIso, detail: "Standby ready", fencingEpoch: startEpoch, durationMs: 5 },
+          { stage: "checkpoint_streaming", timestamp: nowIso, detail: "State synced", fencingEpoch: startEpoch, durationMs: 7 },
+          { stage: "shadow_acting_prime", timestamp: nowIso, detail: "Standby active", fencingEpoch: startEpoch + 1, durationMs: 6 },
+          { stage: "primary_upgrading", timestamp: nowIso, detail: "Primary upgraded", fencingEpoch: startEpoch + 1, durationMs: 310 },
+          { stage: "delta_sync_back", timestamp: nowIso, detail: "Delta merged", fencingEpoch: startEpoch + 1, durationMs: 6 },
+          { stage: "primary_reclaimed", timestamp: nowIso, detail: "Primary restored", fencingEpoch: endEpoch, durationMs: 5 },
+        ],
+        startedAt: nowIso,
+        updatedAt: nowIso,
+        summary: formatSummary(false, { unit: primaryId, from: startEpoch, to: endEpoch }),
+      };
+
+  topo.currentFencingEpoch = endEpoch;
+  if (simulateCandidateFailure && shadow) {
+    for (const l of topo.loci) {
+      if (l.locusId === primaryId) l.role = "standby";
+      if (l.locusId === shadowId) l.role = "acting_prime";
+      l.fencingEpoch = endEpoch;
+    }
+    topo.primeLocusId = shadowId;
+  } else {
+    for (const l of topo.loci) {
+      if (l.locusId === primaryId) l.role = "prime";
+      else if (l.role === "acting_prime") l.role = "shadow";
+      l.fencingEpoch = endEpoch;
+    }
+    topo.primeLocusId = primaryId;
+  }
+  topo.mitosisRuns = [run, ...(topo.mitosisRuns || [])].slice(0, 6);
+  recomputeDemoSummary(topo);
+  return run;
+}

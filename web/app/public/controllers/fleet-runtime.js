@@ -14,7 +14,14 @@ import {
   postOpsControl,
 } from "../api.js";
 import { getLocale, t } from "../i18n/index.js";
-import { $, getActiveSession, state, syncActiveSessionSnapshot, upsertMessage } from "../store.js";
+import {
+  $,
+  createEmptyContextMeter,
+  getActiveSession,
+  state,
+  syncActiveSessionSnapshot,
+  upsertMessage,
+} from "../store.js";
 import {
   appendSseLog,
   clearChatStream,
@@ -239,6 +246,7 @@ export function createFleetRuntime({
     state.aclRules = [];
     state.touchedFiles = [];
     state.memoryItems = [];
+    state.contextMeter = createEmptyContextMeter();
     state.selectedToolStep = null;
     state.noemaTopology = null;
     state.noemaShowAllLoci = false;
@@ -277,6 +285,7 @@ export function createFleetRuntime({
       updateDemoButtons();
       state.harnesses = result.harnesses;
       state.hostAgents = {};
+      state.contextMeter = createEmptyContextMeter();
       state.sessions = result.harnesses.map((h) => {
         if (Array.isArray(h.agents)) state.hostAgents[h.harnessId] = h.agents;
         return {
@@ -290,7 +299,7 @@ export function createFleetRuntime({
           messages: [],
           touchedFiles: [],
           memoryItems: [],
-          contextMeter: { ...state.contextMeter },
+          contextMeter: createEmptyContextMeter(),
         };
       });
       state.aclRules = result.aclRules;
@@ -320,9 +329,34 @@ export function createFleetRuntime({
     }
   }
 
+  function syncDemoUrlParam(on, stress) {
+    if (
+      typeof history === "undefined" ||
+      typeof history.replaceState !== "function" ||
+      typeof location === "undefined"
+    ) {
+      return;
+    }
+    try {
+      const url = new URL(location.href);
+      if (on) {
+        url.searchParams.set("demo", "1");
+        if (stress) url.searchParams.set("break_ui", "1");
+        else url.searchParams.delete("break_ui");
+      } else {
+        url.searchParams.delete("demo");
+        url.searchParams.delete("break_ui");
+      }
+      history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // Ignore non-standard location environments
+    }
+  }
+
   async function enableDemoMode(on, { stress = state.stressMode } = {}) {
     state.demoMode = on;
     state.stressMode = on ? Boolean(stress) : false;
+    syncDemoUrlParam(state.demoMode, state.stressMode);
     updateDemoButtons();
     if (on) {
       hideAppBanner();
@@ -369,7 +403,10 @@ export function createFleetRuntime({
     }
     const { runDemoStreamShowcase } = await import("../demo-stream.js");
     await runDemoStreamShowcase({
-      onStart: () => getStickyScroll()?.setStreaming(true),
+      onStart: () => {
+        getStickyScroll()?.pinAndScroll({ smooth: false });
+        getStickyScroll()?.setStreaming(true);
+      },
       onEvent: (frame) => handleStreamPayload(state.selectedHarnessId || "cloud-dev", frame),
       onComplete: (turnId) => {
         getStickyScroll()?.setStreaming(false);
@@ -386,6 +423,7 @@ export function createFleetRuntime({
   }
 
   function handleContextRollover() {
+    if (!state.demoMode && state.harnesses.length === 0) return;
     const cur = getActiveSession();
     const nextId = `sess-rollover-${Date.now().toString(36)}`;
     state.contextMeter = {

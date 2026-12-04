@@ -52,8 +52,9 @@
             data-i18n-aria="nav.commandPaletteAria"
             aria-label="Open command palette"
           >
+            <span id="cmd-open-icon" class="show-mobile-inline" aria-hidden="true"></span>
             <span class="hide-mobile" data-i18n="nav.commandPalette">Commands</span>
-            <span class="kbd-hint">⌘K</span>
+            <span class="kbd-hint hide-mobile">⌘K</span>
           </button>
           <button
             id="workbench-toggle-btn"
@@ -111,6 +112,7 @@
           <div class="composer-wrap">
             <button id="jump-latest-btn" type="button" class="jump-latest-btn hidden">
               <span id="jump-latest-dot" class="status-dot running hidden" aria-hidden="true"></span>
+              <span id="jump-latest-icon" aria-hidden="true"></span>
               <span data-i18n="chat.jumpLatest">Jump to latest</span>
             </button>
             <form id="chat-form" class="composer">
@@ -122,8 +124,14 @@
               ></textarea>
               <div class="composer-dock">
                 <div class="composer-controls">
-                  <select id="mesh-host-select" class="dock-select" data-i18n-aria="composer.hostAria" aria-label="Select target host"></select>
-                  <select id="mesh-agent-select" class="dock-select" data-i18n-aria="composer.agentAria" aria-label="Select assistant runtime"></select>
+                  <span class="dock-select-wrap">
+                    <select id="mesh-host-select" class="dock-select" data-i18n-aria="composer.hostAria" aria-label="Select target host"></select>
+                    <span id="mesh-host-chev" class="dock-select-chev" aria-hidden="true"></span>
+                  </span>
+                  <span class="dock-select-wrap">
+                    <select id="mesh-agent-select" class="dock-select" data-i18n-aria="composer.agentAria" aria-label="Select assistant runtime"></select>
+                    <span id="mesh-agent-chev" class="dock-select-chev" aria-hidden="true"></span>
+                  </span>
                   <div class="dock-seg" role="group" aria-label="Message mode">
                     <button id="mesh-action-prompt" type="button" class="dock-seg-btn active" data-mesh-mode="prompt" aria-pressed="true" data-i18n="composer.modePrompt">Prompt</button>
                     <button id="mesh-action-steer" type="button" class="dock-seg-btn" data-mesh-mode="steer" aria-pressed="false" data-i18n="composer.modeSteer">Steer</button>
@@ -156,6 +164,13 @@
               <span data-i18n="workbench.tabApprovals">Approvals</span>
               <span id="approval-count" class="wb-tab-count hidden">0</span>
             </button>
+            <button
+              id="workbench-close-btn"
+              type="button"
+              class="btn btn-ghost btn-icon wb-close-btn"
+              data-i18n-aria="workbench.closeAria"
+              aria-label="Close context workbench"
+            ></button>
           </div>
           <div id="panel-pulse" class="wb-scroll" role="tabpanel" data-panel-body="pulse"></div>
           <div id="panel-changes" class="wb-scroll hidden" role="tabpanel" data-panel-body="changes"></div>
@@ -171,6 +186,7 @@
       <div class="artifact-head">
         <div class="tier2-bar-left">
           <strong id="artifact-drawer-title" class="truncate" data-i18n="artifact.title">Preview</strong>
+          <span id="artifact-drawer-badge" class="sandbox-note hidden"></span>
         </div>
         <div class="tier2-bar-actions">
           <button id="artifact-close-btn" type="button" class="btn btn-ghost btn-sm" data-i18n="artifact.close">Close</button>
@@ -231,13 +247,17 @@
         </div>
         <div class="modal-body">
           <div class="muted" data-i18n="pair.desc">Create a 5-minute single-use enrollment token. Your local daemon connects outbound securely with zero open ports.</div>
-          <label class="muted" for="pair-channel" data-i18n="pair.channelLabel">Isolation Channel</label>
-          <select id="pair-channel" class="select">
-            <option value="dev">dev (~/.animus-dev · 127.0.0.1:17421)</option>
-            <option value="stable">stable (~/.animus · 127.0.0.1:17420)</option>
-          </select>
-          <label class="muted" for="pair-suggested-id" data-i18n="pair.hostIdLabel">Device name (optional)</label>
-          <input id="pair-suggested-id" class="input" data-i18n-placeholder="pair.hostIdPlaceholder" placeholder="e.g. studio-dev or laptop-stable" />
+          <div class="form-field">
+            <label class="muted" for="pair-channel" data-i18n="pair.channelLabel">Isolation Channel</label>
+            <select id="pair-channel" class="select">
+              <option value="dev">dev (~/.animus-dev · 127.0.0.1:17421)</option>
+              <option value="stable">stable (~/.animus · 127.0.0.1:17420)</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label class="muted" for="pair-suggested-id" data-i18n="pair.hostIdLabel">Device name (optional)</label>
+            <input id="pair-suggested-id" class="input" data-i18n-placeholder="pair.hostIdPlaceholder" placeholder="e.g. studio-dev or laptop-stable" />
+          </div>
           <button id="pair-generate-btn" type="button" class="btn btn-primary" data-i18n="pair.generate">Generate 5-Min Token</button>
           <div id="pair-result" class="hidden">
             <div class="code-block">

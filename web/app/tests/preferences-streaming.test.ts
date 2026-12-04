@@ -161,4 +161,152 @@ test("Incremental Streaming Markdown parser auto-closes unfinished fences and re
     appSrc.includes("getLocalPreferencesTimestamp"),
     "boot() MUST guard against stale server defaults overwriting newer local preferences",
   );
+  assert.equal(
+    appSrc.includes("window.prompt("),
+    false,
+    "app.js MUST use inline session rename rather than native window.prompt()",
+  );
+});
+
+test("P0-2 & P1/P2 Regressions: zeroed default contextMeter, offline Pulse empty state, approval dedup & basename path truncation", async () => {
+  const storeMod = (await import(resolve(REPO_ROOT, "web/app/public/store.js"))) as {
+    createEmptyContextMeter: () => Record<string, unknown>;
+    state: {
+      demoMode: boolean;
+      harnesses: unknown[];
+      approvals: Array<{ approvalId: string; status: string }>;
+      selfPrRuns: Array<{ runId: string; stage: string; approvalChallengeId?: string }>;
+      contextMeter: Record<string, unknown>;
+    };
+  };
+  const streamMod = (await import(resolve(REPO_ROOT, "web/app/public/views/streaming.js"))) as {
+    formatTargetPath: (raw: string) => string;
+  };
+
+  // P0-2: Default initial state.contextMeter MUST be zeroed (never fake Demo numbers!)
+  const emptyMeter = storeMod.createEmptyContextMeter();
+  assert.equal(emptyMeter.inputTokens, 0);
+  assert.equal(emptyMeter.outputTokens, 0);
+  assert.equal(emptyMeter.cacheReadTokens, 0);
+  assert.equal(emptyMeter.memoryFrameBytes, 0);
+  assert.equal(emptyMeter.avgLatencyMs, 0);
+  assert.equal(emptyMeter.turn, 0);
+  assert.equal(emptyMeter.rolloverRecommended, false);
+  assert.equal(storeMod.state.contextMeter.inputTokens, 0);
+  assert.equal(storeMod.state.contextMeter.memoryFrameBytes, 0);
+
+  // Verify fleet-runtime resets contextMeter via createEmptyContextMeter() on 401/offline & live load
+  const runtimeSrc = readFileSync(
+    resolve(REPO_ROOT, "web/app/public/controllers/fleet-runtime.js"),
+    "utf8",
+  );
+  assert.ok(
+    runtimeSrc.includes("state.contextMeter = createEmptyContextMeter()"),
+    "fleet-runtime.js MUST zero state.contextMeter on resetLiveState() and loadLiveFleet()",
+  );
+  assert.equal(
+    runtimeSrc.includes("contextMeter: { ...state.contextMeter }"),
+    false,
+    "loadLiveFleet() MUST NOT shallow-copy stale state.contextMeter into new live sessions",
+  );
+
+  // P2-3: Basename-preserving target path truncation
+  assert.equal(
+    streamMod.formatTargetPath("web/app/public/views/streaming.js"),
+    "…/views/streaming.js",
+  );
+  assert.equal(streamMod.formatTargetPath("web/shared/tokens.css"), "web/shared/tokens.css");
+
+  // P0-2 & P1-11: Verify Pulse empty state (disabled Rollover, zero fake metrics) and Approval dedup
+  const distWbPath = resolve(REPO_ROOT, "web/app/dist/views/workbench.js");
+  const { existsSync } = await import("node:fs");
+  if (!existsSync(distWbPath)) {
+    const { execFileSync } = await import("node:child_process");
+    execFileSync(process.execPath, [resolve(REPO_ROOT, "web/app/scripts/build.mjs")], {
+      cwd: resolve(REPO_ROOT, "web/app"),
+      stdio: "pipe",
+    });
+  }
+
+  class MiniNode {
+    tagName: string;
+    className = "";
+    disabled = false;
+    title = "";
+    type = "";
+    style: Record<string, string> = {};
+    children: MiniNode[] = [];
+    private _text = "";
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get textContent(): string {
+      return this._text + this.children.map((c) => c.textContent).join(" ");
+    }
+    set textContent(v: string) {
+      this._text = v;
+      if (v === "") this.children = [];
+    }
+    appendChild(c: MiniNode): MiniNode {
+      this.children.push(c);
+      return c;
+    }
+    append(...nodes: MiniNode[]): void {
+      for (const n of nodes) this.children.push(n);
+    }
+    addEventListener(): void {}
+    setAttribute(): void {}
+    findButtons(): MiniNode[] {
+      const out: MiniNode[] = [];
+      if (this.tagName === "BUTTON") out.push(this);
+      for (const c of this.children) out.push(...c.findButtons());
+      return out;
+    }
+  }
+
+  const pulseEl = new MiniNode("div");
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevDoc = g.document;
+  g.document = {
+    createElement: (tag: string) => new MiniNode(tag),
+    getElementById: (id: string) => (id === "panel-pulse" ? pulseEl : null),
+  };
+
+  try {
+    const distStore = (await import(resolve(REPO_ROOT, "web/app/dist/store.js"))) as typeof storeMod;
+    const wbMod = (await import(distWbPath)) as {
+      renderPulsePanel: () => void;
+      getPendingApprovalCount: () => number;
+    };
+
+    // Offline / 401 state -> Pulse shows empty explanation & Rollover disabled & zero fake numbers
+    distStore.state.demoMode = false;
+    distStore.state.harnesses = [];
+    distStore.state.contextMeter = distStore.createEmptyContextMeter();
+    wbMod.renderPulsePanel();
+    assert.equal(pulseEl.textContent.includes("41%"), false, "Offline Pulse MUST NOT show fake 41%");
+    assert.equal(pulseEl.textContent.includes("91.4%"), false, "Offline Pulse MUST NOT show fake 91.4%");
+    const buttons = pulseEl.findButtons();
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0]?.disabled, true, "Offline Pulse MUST disable Rollover button");
+
+    // Connected 0-turn session -> cache hit rate and latency show "—"
+    distStore.state.harnesses = [{ harnessId: "h1", channel: "dev" }];
+    wbMod.renderPulsePanel();
+    assert.ok(pulseEl.textContent.includes("—"), "0-turn session MUST display '—' for latency/cache hit");
+
+    // P1-11: Self-PR linked to approvalChallengeId counts ONCE, not twice
+    distStore.state.selfPrRuns = [
+      { runId: "selfpr-1", stage: "awaiting_approval", approvalChallengeId: "appr-1" },
+    ];
+    distStore.state.approvals = [{ approvalId: "appr-1", status: "pending" }];
+    assert.equal(
+      wbMod.getPendingApprovalCount(),
+      1,
+      "Self-PR + linked approvalChallengeId MUST deduplicate to 1 pending item",
+    );
+  } finally {
+    if (prevDoc === undefined) delete g.document;
+    else g.document = prevDoc;
+  }
 });

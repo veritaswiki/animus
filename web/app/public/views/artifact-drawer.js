@@ -44,6 +44,7 @@ export function closeArtifactDrawer() {
 export function openArtifactDrawer(payload, onAction) {
   const drawer = $("artifact-drawer");
   const titleEl = $("artifact-drawer-title");
+  const badgeEl = $("artifact-drawer-badge");
   const body = $("artifact-drawer-body");
   if (!drawer || !body || !payload) return;
 
@@ -55,15 +56,26 @@ export function openArtifactDrawer(payload, onAction) {
   currentArtifact = payload;
   disposeTier2WidgetsIn(body);
   body.textContent = "";
+  if (badgeEl) {
+    badgeEl.textContent = "";
+    badgeEl.classList?.add("hidden");
+  }
 
   if (payload.kind === "widget" && payload.widget) {
     if (titleEl) titleEl.textContent = payload.widget.title || t("artifact.title");
+    if (badgeEl) {
+      badgeEl.append(createIcon("shield", 13), el("span", "", t("artifact.isolatedBadge")));
+      badgeEl.classList?.remove("hidden");
+    }
     body.appendChild(renderTier2Widget(payload.widget, onAction, { inDrawer: true }));
 
     const details = el("details", "tech-details");
     const summary = el("summary", "");
-    summary.appendChild(createIcon("shield", 13));
-    summary.appendChild(el("span", "", ` ${t("artifact.detailsToggle")}`));
+    summary.append(
+      createIcon("chevronRight", 13, "ui-icon tech-details-chev"),
+      createIcon("shield", 13),
+      el("span", "", t("artifact.detailsToggle")),
+    );
     details.appendChild(summary);
     const dBody = el("div", "tech-details-body");
     dBody.appendChild(el("div", "muted", t("artifact.detailsBody")));
