@@ -337,17 +337,57 @@ if (menuBtn && navLinks) {
   });
 }
 
-/* On-This-Page TOC Scrollspy */
+/* Deterministic On-This-Page TOC Scrollspy + Mobile Horizontal Reveal */
 const tocHeadings = Array.from(document.querySelectorAll(".article h2[id]"));
 const tocLinks = Array.from(document.querySelectorAll("[data-toc-id]"));
 if (tocHeadings.length > 0 && tocLinks.length > 0) {
+  let currentTocId = "";
+  const mobileTocList = document.querySelector(".mobile-toc-list");
+
   const setActiveToc = (activeId) => {
+    if (!activeId || activeId === currentTocId) return;
+    currentTocId = activeId;
     for (const link of tocLinks) {
       const isMatch = link.getAttribute("data-toc-id") === activeId;
       link.classList.toggle("active", isMatch);
-      if (isMatch) link.setAttribute("aria-current", "location");
-      else link.removeAttribute("aria-current");
+      if (isMatch) {
+        link.setAttribute("aria-current", "location");
+        if (mobileTocList && link.classList.contains("mobile-toc-link")) {
+          const relLeft = link.offsetLeft - mobileTocList.offsetLeft;
+          const targetLeft = link === mobileTocList.firstElementChild ? 0 : Math.max(0, relLeft - 8);
+          mobileTocList.scrollTo({ left: targetLeft, behavior: "smooth" });
+        }
+      } else {
+        link.removeAttribute("aria-current");
+      }
     }
+  };
+
+  const computeActiveToc = () => {
+    if (window.scrollY < 40) return tocHeadings[0].id;
+    const doc = document.documentElement;
+    if (window.scrollY + window.innerHeight >= doc.scrollHeight - 4) {
+      return tocHeadings[tocHeadings.length - 1].id;
+    }
+    let active = tocHeadings[0].id;
+    for (const h of tocHeadings) {
+      if (h.getBoundingClientRect().top <= 116) {
+        active = h.id;
+      } else {
+        break;
+      }
+    }
+    return active;
+  };
+
+  let tocRafPending = false;
+  const syncTocOnScroll = () => {
+    if (tocRafPending) return;
+    tocRafPending = true;
+    requestAnimationFrame(() => {
+      tocRafPending = false;
+      setActiveToc(computeActiveToc());
+    });
   };
 
   for (const link of tocLinks) {
@@ -357,28 +397,23 @@ if (tocHeadings.length > 0 && tocLinks.length > 0) {
     });
   }
 
-  if (typeof IntersectionObserver === "function") {
-    const visible = new Set();
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          const id = entry.target.getAttribute("id");
-          if (!id) continue;
-          if (entry.isIntersecting) visible.add(id);
-          else visible.delete(id);
-        }
-        if (visible.size > 0) {
-          const first = tocHeadings.find((h) => visible.has(h.id));
-          if (first) setActiveToc(first.id);
-        }
-      },
-      { rootMargin: "-84px 0px -62% 0px", threshold: 0 },
-    );
-    for (const h of tocHeadings) observer.observe(h);
-  }
+  window.addEventListener("scroll", syncTocOnScroll, { passive: true });
+  window.addEventListener("resize", syncTocOnScroll, { passive: true });
+  window.addEventListener("hashchange", () => {
+    const hashId = window.location.hash ? window.location.hash.slice(1) : "";
+    if (hashId && tocHeadings.some((h) => h.id === hashId)) {
+      setActiveToc(hashId);
+    } else {
+      syncTocOnScroll();
+    }
+  });
 
   const hashId = window.location.hash ? window.location.hash.slice(1) : "";
-  if (hashId && tocHeadings.some((h) => h.id === hashId)) setActiveToc(hashId);
+  if (hashId && tocHeadings.some((h) => h.id === hashId)) {
+    setActiveToc(hashId);
+  } else {
+    setActiveToc(computeActiveToc());
+  }
 }
 
 /* Code Block Copy Buttons */

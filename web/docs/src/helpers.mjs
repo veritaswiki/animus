@@ -62,10 +62,9 @@ export function extractTocItems(content) {
 export function tbChapterHeader({ kickerKey, kickerEn, titleKey, titleEn, leadKey, leadEn, meta = [] }) {
   const metaHtml = meta.length
     ? `<div class="tb-meta">${meta
-        .map((m, idx) => {
-          const sep = idx > 0 ? `<span class="spec-sep" aria-hidden="true">·</span>` : "";
+        .map((m) => {
           const attr = m.key ? ` data-docs-i18n="${escapeHtml(m.key)}"` : "";
-          return `${sep}<span${attr}>${m.html}</span>`;
+          return `<span class="tb-meta-item"${attr}>${m.html}</span>`;
         })
         .join("")}</div>`
     : "";

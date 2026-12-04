@@ -93,11 +93,13 @@ export function createCh08Page() {
       ${tbFormula(
         "tb.ch08.f1.lbl",
         "EQUATION 8.1 — LOCALHOST ACCEPTANCE PREDICATE (ZERO UNSAFE)",
-        `AcceptLocal(req)  <==>  LoopbackHost(req.Host)
-                        AND SafeOriginAndFetchSite(req)
-                        AND ( UdsPeerCredUidMatches(req)
-                              OR ConstantTimeEq(req.Bearer, boot_token_0600)
-                              OR req.path in { "/healthz", "/.well-known/agent-card.json" } )`,
+        `AcceptLocal(req) <==>
+  LoopbackHost(req.Host)
+  AND SafeOriginAndFetchSite(req)
+  AND ( UdsPeerCredUidMatches(req)
+        OR ConstantTimeEq(req.Bearer, boot_token_0600)
+        OR req.path in { "/healthz",
+                         "/.well-known/agent-card.json" } )`,
       )}
 
       <h2 id="atomic-rollback" data-docs-i18n="tb.ch08.h2.rollback">8.4 N-1 Atomic Rollback &amp; LaunchAgent Recovery</h2>
@@ -121,14 +123,15 @@ export function createCh08Page() {
         </ol>`,
       )}
 
-      ${codeBlock("bash (verify release checksums, rollback macOS stable, and restart LaunchAgent)", `# 1. Verify downloaded artifacts against published SHA256SUMS:
+      ${codeBlock("bash (verify release checksums, rollback macOS stable, and restart LaunchAgent)", `# 1. Verify downloaded artifacts against SHA256SUMS:
 shasum -a 256 -c SHA256SUMS --ignore-missing
 
-# 2. One-command N-1 atomic rollback on macOS stable channel:
+# 2. One-command N-1 atomic rollback on macOS stable:
 ./install-stable-macos.sh --rollback
 
-# 3. Deterministic LaunchAgent restart on macOS stable (never touches .dev plist):
-launchctl kickstart -k "gui/$(id -u)/wiki.veritas.animus.daemon"`, "codebar.tbCh08Ops")}
+# 3. Deterministic LaunchAgent restart (stable only):
+launchctl kickstart -k \\
+  "gui/$(id -u)/wiki.veritas.animus.daemon"`, "codebar.tbCh08Ops")}
 
       ${tbTakeaways([
         { key: "tb.ch08.tk1", html: "Physical <code>dev</code>/<code>stable</code> separation eliminates accidental cross-channel contamination across macOS, Android, and Linux." },

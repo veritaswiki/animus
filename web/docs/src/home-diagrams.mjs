@@ -9,7 +9,7 @@ export const TOPOLOGY_SVG = `<div class="diagram-box" role="img" aria-label="Ani
       <path d="M1 1.5L9 5L1 8.5Z" fill="var(--accent)"/>
     </marker>
     <marker id="topo-arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M1 1.5L9 5L1 8.5Z" fill="var(--border-strong)"/>
+      <path d="M1 1.5L9 5L1 8.5Z" fill="var(--text-subtle)"/>
     </marker>
     <marker id="topo-arrow-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M1 1.5L9 5L1 8.5Z" fill="var(--warn-fg)"/>
@@ -62,7 +62,7 @@ export const TOPOLOGY_SVG = `<div class="diagram-box" role="img" aria-label="Ani
   <text x="674" y="261" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="topo.stable.l2">Signed vX.Y.Z · Living Mitosis</text>
   <text x="674" y="281" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="topo.stable.l3">0 Public Ports · Outbound WSS Only</text>
 
-  <path d="M238 79H270" stroke="var(--border-strong)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#topo-arrow-muted)"/>
+  <path d="M238 79H270" stroke="var(--text-subtle)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#topo-arrow-muted)"/>
   <path d="M242 230H270" stroke="var(--accent)" stroke-width="1.9" stroke-dasharray="4 3" marker-start="url(#topo-arrow-accent)" marker-end="url(#topo-arrow-accent)"/>
   <path d="M658 82H624" stroke="var(--warn-fg)" stroke-width="1.9" marker-end="url(#topo-arrow-warn)"/>
   <text x="639" y="72" fill="var(--warn-fg)" font-size="10" font-weight="700" font-family="var(--mono)" text-anchor="middle">WSS</text>

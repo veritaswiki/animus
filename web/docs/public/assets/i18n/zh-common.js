@@ -47,7 +47,7 @@ export const zhCommon = Object.freeze({
   "tb.sidebar.kicker": "ANIMUS 原理全书",
   "tb.sidebar.filterPlaceholder": "搜索章节目录（按 / 聚焦）",
   "tb.sidebar.refs": "专题规范",
-  "tb.mobile.allChapters": "展开全部 8 章",
+  "tb.mobile.allChapters": "全书目录",
   "tb.shortcuts.title": "快捷键",
   "tb.shortcuts.prev": "上一章",
   "tb.shortcuts.next": "下一章",

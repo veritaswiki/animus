@@ -47,7 +47,7 @@ export function createCh05Page() {
         <code>LocusSpawnRequest</code> imposes no artificial small ceiling on parallel execution (<code>count &gt;= 1</code>, up to <code>65,535</code> per directive). Depending on workload isolation requirements, <code>animus-daemon::noema::locus_node</code> materializes spawned Loci on two real substrates:
       </p>
       <div class="table-scroll">
-        <table>
+        <table class="table-nowrap-first">
           <thead>
             <tr>
               <th data-docs-i18n="tb.ch05.tbl.sub">Substrate Mode</th>
@@ -62,7 +62,7 @@ export function createCh05Page() {
               <td data-docs-i18n="tb.ch05.s1.desc">Millisecond spawn of 10+ concurrent Loci, each with independent <code>NoemaKeypair</code>, <code>/health</code>, <code>/noema/handshake</code>, and <code>/noema/envelopes</code> listeners.</td>
             </tr>
             <tr>
-              <td><strong data-docs-i18n="tb.ch05.s2.name">Dedicated OS Subprocess</strong> (<code>--os-process</code>)</td>
+              <td><strong data-docs-i18n="tb.ch05.s2.name">Dedicated OS Subprocess</strong><br/>(<code>--os-process</code>)</td>
               <td><code>std::env::current_exe()</code> + isolated <code>&lt;profile&gt;/noema/loci/&lt;id&gt;/</code></td>
               <td data-docs-i18n="tb.ch05.s2.desc">Hard kernel memory/crash isolation with real OS <code>pid</code>, compatible with both Route A Multicall <code>animus daemon</code> and standalone <code>animus-daemon</code>.</td>
             </tr>
@@ -90,11 +90,18 @@ export function createCh05Page() {
       ${tbFormula(
         "tb.ch05.f1.lbl",
         "EQUATION 5.1 — ZERO-DOWNTIME & CONTINUOUS SOVEREIGNTY CONTRACT",
-        `is_zero_downtime(run)  <==>  (run.dropped_requests == 0)
-                             AND (run.stage in { PrimaryReclaimed, RolledBackToShadow })
+        `is_zero_downtime(run) <==>
+  (run.dropped_requests == 0)
+  AND (run.stage in { PrimaryReclaimed,
+                      RolledBackToShadow })
 
-Success Path:    Epoch E (Primary)  -->  Epoch E+1 (Shadow ActingPrime)  -->  Epoch E+2 (PrimaryReclaimed)
-Rollback Path:   Epoch E (Primary)  -->  Epoch E+1 (Shadow ActingPrime)  -->  Epoch E+1 (RolledBackToShadow)`,
+Success Path:
+  Epoch E (Primary) -> Epoch E+1 (Shadow ActingPrime)
+                    -> Epoch E+2 (PrimaryReclaimed)
+
+Rollback Path:
+  Epoch E (Primary) -> Epoch E+1 (Shadow ActingPrime)
+                    -> Epoch E+1 (RolledBackToShadow)`,
       )}
 
       <h2 id="fail-closed-rollback" data-docs-i18n="tb.ch05.h2.rollback">5.4 Fail-Closed Rollback Proof &amp; Zero-Zombie Reaping</h2>
@@ -127,9 +134,10 @@ Rollback Path:   Epoch E (Primary)  -->  Epoch E+1 (Shadow ActingPrime)  -->  Ep
       ${codeBlock("bash (run live Mitosis upgrade & fail-closed rollback drill)", `# Execute real zero-downtime Living Mitosis upgrade:
 animus noema mitosis
 
-# Exercise fail-closed rollback path (simulates Stage 6 candidate probe failure):
+# Exercise fail-closed rollback (Stage 6 probe failure):
 animus noema mitosis --simulate-failure
-# Expected output: stage=rolled_back_to_shadow rolled_back=true dropped_requests=0`, "codebar.tbCh05Mitosis")}
+# Expected: stage=rolled_back_to_shadow
+#           rolled_back=true dropped_requests=0`, "codebar.tbCh05Mitosis")}
 
       ${tbTakeaways([
         { key: "tb.ch05.tk1", html: "Dual-substrate scheduling pairs millisecond ephemeral-port Loci with hard-isolated OS child processes (<code>--os-process</code>) and zero-zombie reaping." },

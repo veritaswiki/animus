@@ -104,12 +104,17 @@ export function createCh01Page() {
       ${tbFormula(
         "tb.ch01.f1.lbl",
         "EQUATION 1.1 — SOVEREIGNTY LEASE & MONOTONIC FENCING PREDICATE",
-        `Lease(E) := Sign_Ed25519(sk_issuer, "noema-sovereignty-lease-v1\\n" || JCS({
-  fieldRootId, holderLocusId, previousPrimeId, fencingEpoch: E, issuedAt, expiresAt
-}))
+        `Lease(E) := Sign_Ed25519(sk_issuer,
+  "noema-sovereignty-lease-v1\\n" || JCS({
+    fieldRootId, holderLocusId, previousPrimeId,
+    fencingEpoch: E, issuedAt, expiresAt
+  }))
 
-AcceptWrite(L_x, E_x, state)  <==>  VerifySig(Lease(E_x))  AND  E_x >= state.min_accepted_epoch
-Supersede(E_new, E_cur)       <==>  E_new > E_cur  ==>  state.min_accepted_epoch := E_new`,
+AcceptWrite(L_x, E_x, state) <==>
+  VerifySig(Lease(E_x)) AND E_x >= state.min_accepted_epoch
+
+Supersede(E_new, E_cur) <==>
+  E_new > E_cur  ==>  state.min_accepted_epoch := E_new`,
       )}
       ${tbTheorem(
         "tb.ch01.thm1.lbl",

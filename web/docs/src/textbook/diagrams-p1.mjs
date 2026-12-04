@@ -16,16 +16,16 @@ function arrowDefs(prefix) {
       <path d="M1 1.5L9 5L1 8.5Z" fill="var(--warn-fg)"/>
     </marker>
     <marker id="${prefix}-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M1 1.5L9 5L1 8.5Z" fill="var(--border-strong)"/>
+      <path d="M1 1.5L9 5L1 8.5Z" fill="var(--text-subtle)"/>
     </marker>
   </defs>`;
 }
 
 export const BOOK_DEPS_SVG = `<div class="diagram-box" role="img" aria-label="Animus 8-Chapter Textbook Dependency Graph">
-<svg viewBox="0 0 880 306" fill="none" xmlns="http://www.w3.org/2000/svg">
+<svg viewBox="0 0 880 352" fill="none" xmlns="http://www.w3.org/2000/svg">
   ${arrowDefs("dep")}
 
-  <text x="16" y="24" fill="var(--text-subtle)" font-size="10.5" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.svg.dep.l1">PART I · RUNTIME &amp; COGNITION FOUNDATIONS</text>
+  <text x="16" y="22" fill="var(--text-subtle)" font-size="10.5" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.svg.dep.l1">PART I · RUNTIME &amp; COGNITION FOUNDATIONS</text>
   <rect x="16" y="34" width="256" height="64" rx="10" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.5"/>
   <text x="32" y="59" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)">CH 01</text>
   <text x="32" y="81" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c1">Polycentric Field &amp; Epochs</text>
@@ -38,37 +38,37 @@ export const BOOK_DEPS_SVG = `<div class="diagram-box" role="img" aria-label="An
   <text x="624" y="59" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)">CH 03</text>
   <text x="624" y="81" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c3">4-Layer Cognitive Memory</text>
 
-  <text x="16" y="128" fill="var(--text-subtle)" font-size="10.5" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.svg.dep.l2">PART II · SOVEREIGNTY, MITOSIS &amp; SELF-EVOLUTION</text>
-  <rect x="16" y="138" width="256" height="64" rx="10" fill="var(--surface-2)" stroke="var(--ok-fg)" stroke-width="1.5"/>
-  <text x="32" y="163" fill="var(--ok-fg)" font-size="11" font-weight="700" font-family="var(--mono)">CH 04</text>
-  <text x="32" y="185" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c4">Sovereign Cipher (NSRP v1)</text>
+  <text x="172" y="138" fill="var(--text-subtle)" font-size="10.5" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.svg.dep.l2">PART II · SOVEREIGNTY, MITOSIS &amp; SELF-EVOLUTION</text>
+  <rect x="16" y="156" width="256" height="64" rx="10" fill="var(--surface-2)" stroke="var(--ok-fg)" stroke-width="1.5"/>
+  <text x="32" y="181" fill="var(--ok-fg)" font-size="11" font-weight="700" font-family="var(--mono)">CH 04</text>
+  <text x="32" y="203" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c4">Sovereign Cipher (NSRP v1)</text>
 
-  <rect x="312" y="138" width="256" height="64" rx="10" fill="var(--surface-2)" stroke="var(--ok-fg)" stroke-width="1.5"/>
-  <text x="328" y="163" fill="var(--ok-fg)" font-size="11" font-weight="700" font-family="var(--mono)">CH 05</text>
-  <text x="328" y="185" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c5">Parallel Loci &amp; Mitosis</text>
+  <rect x="312" y="156" width="256" height="64" rx="10" fill="var(--surface-2)" stroke="var(--ok-fg)" stroke-width="1.5"/>
+  <text x="328" y="181" fill="var(--ok-fg)" font-size="11" font-weight="700" font-family="var(--mono)">CH 05</text>
+  <text x="328" y="203" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c5">Parallel Loci &amp; Mitosis</text>
 
-  <rect x="608" y="138" width="256" height="64" rx="10" fill="var(--surface-2)" stroke="var(--warn-fg)" stroke-width="1.5"/>
-  <text x="624" y="163" fill="var(--warn-fg)" font-size="11" font-weight="700" font-family="var(--mono)">CH 06</text>
-  <text x="624" y="185" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c6">Self-Evolution &amp; Visual Gate</text>
+  <rect x="608" y="156" width="256" height="64" rx="10" fill="var(--surface-2)" stroke="var(--warn-fg)" stroke-width="1.5"/>
+  <text x="624" y="181" fill="var(--warn-fg)" font-size="11" font-weight="700" font-family="var(--mono)">CH 06</text>
+  <text x="624" y="203" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c6">Self-Evolution &amp; Visual Gate</text>
 
-  <text x="16" y="232" fill="var(--text-subtle)" font-size="10.5" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.svg.dep.l3">PART III · MULTI-PLATFORM DELIVERY &amp; PRODUCTION OPS</text>
-  <rect x="16" y="242" width="404" height="54" rx="10" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
-  <text x="32" y="264" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)">CH 07</text>
-  <text x="32" y="284" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c7">Four-Platform Native, Mobile &amp; Edge UI</text>
+  <text x="16" y="260" fill="var(--text-subtle)" font-size="10.5" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.svg.dep.l3">PART III · MULTI-PLATFORM &amp; PROD OPS</text>
+  <rect x="16" y="278" width="404" height="58" rx="10" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
+  <text x="32" y="301" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)">CH 07</text>
+  <text x="32" y="322" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c7">Four-Platform Native, Mobile &amp; Edge UI</text>
 
-  <rect x="460" y="242" width="404" height="54" rx="10" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
-  <text x="476" y="264" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)">CH 08</text>
-  <text x="476" y="284" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c8">Supply Chain, Dual-Channel &amp; Prod Ops</text>
+  <rect x="460" y="278" width="404" height="58" rx="10" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
+  <text x="476" y="301" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)">CH 08</text>
+  <text x="476" y="322" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.svg.dep.c8">Supply Chain, Dual-Channel &amp; Prod Ops</text>
 
   <path d="M272 66H306" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#dep-accent)"/>
   <path d="M568 66H602" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#dep-accent)"/>
-  <path d="M144 98V132" stroke="var(--ok-fg)" stroke-width="1.7" marker-end="url(#dep-ok)"/>
-  <path d="M272 170H306" stroke="var(--ok-fg)" stroke-width="1.7" marker-end="url(#dep-ok)"/>
-  <path d="M568 170H602" stroke="var(--warn-fg)" stroke-width="1.7" marker-end="url(#dep-warn)"/>
-  <path d="M736 98V132" stroke="var(--border-strong)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#dep-muted)"/>
-  <path d="M440 202V236" stroke="var(--border-strong)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#dep-muted)"/>
-  <path d="M736 202V236" stroke="var(--border-strong)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#dep-muted)"/>
-  <path d="M424 269H454" stroke="var(--accent)" stroke-width="1.7" marker-start="url(#dep-accent)" marker-end="url(#dep-accent)"/>
+  <path d="M144 98V150" stroke="var(--ok-fg)" stroke-width="1.7" marker-end="url(#dep-ok)"/>
+  <path d="M272 188H306" stroke="var(--ok-fg)" stroke-width="1.7" marker-end="url(#dep-ok)"/>
+  <path d="M568 188H602" stroke="var(--warn-fg)" stroke-width="1.7" marker-end="url(#dep-warn)"/>
+  <path d="M736 98V150" stroke="var(--text-subtle)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#dep-muted)"/>
+  <path d="M388 220V272" stroke="var(--text-subtle)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#dep-muted)"/>
+  <path d="M736 220V272" stroke="var(--text-subtle)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#dep-muted)"/>
+  <path d="M424 307H454" stroke="var(--accent)" stroke-width="1.7" marker-start="url(#dep-accent)" marker-end="url(#dep-accent)"/>
 </svg>
 </div>`;
 
@@ -107,10 +107,10 @@ export const CH01_SVG = `<div class="diagram-box" role="img" aria-label="Chapter
   <text x="600" y="45" fill="var(--ok-fg)" font-size="10.5" font-family="var(--mono)" text-anchor="middle" data-docs-i18n="tb.ch01.svg.edge2">failover</text>
 
   <path d="M125 92V130" stroke="var(--warn-fg)" stroke-width="1.7" marker-end="url(#ch01-warn)"/>
-  <path d="M230 169H328" stroke="var(--border-strong)" stroke-width="1.6" marker-end="url(#ch01-muted)"/>
-  <path d="M440 92V130" stroke="var(--border-strong)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#ch01-muted)"/>
-  <path d="M754 92V130" stroke="var(--border-strong)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#ch01-muted)"/>
-  <path d="M648 169H552" stroke="var(--border-strong)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#ch01-muted)"/>
+  <path d="M230 169H328" stroke="var(--text-subtle)" stroke-width="1.6" marker-end="url(#ch01-muted)"/>
+  <path d="M440 92V130" stroke="var(--text-subtle)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#ch01-muted)"/>
+  <path d="M754 92V130" stroke="var(--text-subtle)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#ch01-muted)"/>
+  <path d="M648 169H552" stroke="var(--text-subtle)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#ch01-muted)"/>
 
   <rect x="20" y="232" width="840" height="68" rx="10" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.5"/>
   <text x="40" y="258" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.ch01.svg.fenceTitle">MONOTONIC FENCING EPOCH INVARIANT (Ed25519 SovereigntyLease)</text>
@@ -208,7 +208,7 @@ export const CH03_SVG = `<div class="diagram-box" role="img" aria-label="Chapter
   <text x="466" y="283" fill="var(--text)" font-size="12.5" font-family="var(--sans)" data-docs-i18n="tb.ch03.svg.l4s">Only AttributionVerdict == attributed may promote</text>
 
   <path d="M293 122V105" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#ch03-accent)"/>
-  <path d="M223 234V219" stroke="var(--border-strong)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#ch03-muted)"/>
+  <path d="M223 234V219" stroke="var(--text-subtle)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#ch03-muted)"/>
   <path d="M656 234V219" stroke="var(--warn-fg)" stroke-width="1.5" marker-end="url(#ch03-warn)"/>
 </svg>
 </div>`;

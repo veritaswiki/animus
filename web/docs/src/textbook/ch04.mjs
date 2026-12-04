@@ -71,16 +71,22 @@ export function createCh04Page() {
       ${tbFormula(
         "tb.ch04.f1.lbl",
         "EQUATION 4.1 — DIRECTIONAL KEY SCHEDULE & DOUBLE RATCHET STEP",
-        `dh_ss         = X25519(eph_sk_local, eph_pk_remote)
-transcript    = SHA-256(init_jcs || "\\n" || resp_eph_pk_b64 || "\\n" || hybrid_pq_kem_slot)
-(RK, CK_tx, CK_rx) = HKDF-SHA256(ikm = dh_ss, salt = transcript, info = "noema-cipher/v1/session")
+        `dh_ss      = X25519(eph_sk_local, eph_pk_remote)
+transcript = SHA-256(init_jcs || "\\n" || resp_eph_pk_b64
+                     || "\\n" || hybrid_pq_kem_slot)
+(RK, CK_tx, CK_rx) = HKDF-SHA256(
+  ikm = dh_ss, salt = transcript,
+  info = "noema-cipher/v1/session")
 
 Symmetric Step (every message n):
-  (msg_key_n, nonce_96, CK_{n+1}) = HKDF-SHA256(CK_n, info = "noema-ratchet-step")
-  Zeroize(msg_key_n) immediately after ChaCha20-Poly1305 seal/open
+  (msg_key_n, nonce_96, CK_{n+1}) =
+    HKDF-SHA256(CK_n, info = "noema-ratchet-step")
+  Zeroize(msg_key_n) immediately after AEAD seal/open
 
-DH Ratchet Step (every 16 frames or on Living Mitosis delta sync):
-  (RK', CK') = HKDF-SHA256(X25519(new_sk, peer_pk), salt = RK, info = "noema-dh-ratchet-step")`,
+DH Ratchet Step (every 16 frames or Mitosis delta):
+  (RK', CK') = HKDF-SHA256(
+    X25519(new_sk, peer_pk), salt = RK,
+    info = "noema-dh-ratchet-step")`,
       )}
 
       <h2 id="cognitive-aad" data-docs-i18n="tb.ch04.h2.aad">4.4 Cognitive Prefix AEAD AAD Binding &amp; 5-Class Attack Proofs</h2>
@@ -91,12 +97,15 @@ DH Ratchet Step (every 16 frames or on Living Mitosis delta sync):
         "tb.ch04.f2.lbl",
         "EQUATION 4.2 — COGNITIVE AEAD ASSOCIATED DATA FORMULA",
         `AAD := "noema-envelope-aad-v1\\n" || RFC8785_JCS({
-  protocol: "noema-cipher/v1", envelopeId, fieldRootId, sessionId,
-  senderLocusId, receiverLocusId, fencingEpoch, ratchetStep,
-  dhRatchetPkB64, cognitivePrefixHash, taskLineageHash, sentAt
+  protocol: "noema-cipher/v1", envelopeId, fieldRootId,
+  sessionId, senderLocusId, receiverLocusId,
+  fencingEpoch, ratchetStep, dhRatchetPkB64,
+  cognitivePrefixHash, taskLineageHash, sentAt
 })
+
 aadDigestHex = hex_64(SHA-256(AAD))
-(ciphertext, tag_128) = ChaCha20Poly1305_Seal(msg_key_n, nonce_96, plaintext, AAD)`,
+(ciphertext, tag_128) =
+  ChaCha20Poly1305_Seal(msg_key_n, nonce_96, plaintext, AAD)`,
       )}
       <div class="table-scroll">
         <table>
@@ -136,8 +145,8 @@ aadDigestHex = hex_64(SHA-256(AAD))
       )}
 
       ${codeBlock("bash (run local zero-network 5-class adversarial cipher self-test)", `animus noema cipher-selftest
-# Verifies offline: lineage attenuation, X25519+PQ HKDF, Double Ratchet DH rotation,
-# and fail-closed rejection of all 5 adversarial attack classes.`, "codebar.tbCh04Selftest")}
+# Offline verifies: lineage attenuation, X25519+PQ HKDF,
+# Double Ratchet DH rotation, and all 5 attack rejections.`, "codebar.tbCh04Selftest")}
 
       ${tbTakeaways([
         { key: "tb.ch04.tk1", html: "Offline Ed25519 <code>LocusLineageCert</code> chains enforce mathematical capability attenuation (<code>child ⊆ parent</code>) and subtree revocation with zero online CA." },

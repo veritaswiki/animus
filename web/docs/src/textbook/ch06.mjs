@@ -86,8 +86,11 @@ export function createCh06Page() {
       ${tbFormula(
         "tb.ch06.f1.lbl",
         "EQUATION 6.1 — POST-RELOAD REVERT-RATE WATCHDOG & AUTO-REVERT PREDICATE",
-        `AutoRevert(run)  <==>  revert_rate_after  >  (run.revert_rate_before + threshold)
-PrunePolicy(p)   <==>  (now > p.kill_date)  OR  (p.revert_rate > 0.15)`,
+        `AutoRevert(run) <==>
+  revert_rate_after > (run.revert_rate_before + threshold)
+
+PrunePolicy(p)  <==>
+  (now > p.kill_date) OR (p.revert_rate > 0.15)`,
       )}
       ${tbTheorem(
         "tb.ch06.thm1.lbl",

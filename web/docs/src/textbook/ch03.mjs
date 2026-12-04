@@ -63,11 +63,17 @@ export function createCh03Page() {
       ${tbFormula(
         "tb.ch03.f1.lbl",
         "EQUATION 3.1 — STABLE PREFIX HASH & BUDGET INVARIANT",
-        `Partition:   S_stable  = [ s in frame.slots | s.stable_prefix == true ]
-             S_dynamic = [ s in frame.slots | s.stable_prefix == false ]
-Order Rule:  frame.slots == S_stable ++ S_dynamic   (no dynamic slot before stable)
+        `Partition:
+  S_stable  = [ s in frame.slots | s.stable_prefix == true ]
+  S_dynamic = [ s in frame.slots | s.stable_prefix == false ]
+
+Order Rule:  frame.slots == S_stable ++ S_dynamic
 Budget:      sum(utf8_bytes(s)) <= 3072 B
-PrefixHash:  prefix_hash = hex_64(SHA-256(join("\\n", [ s.slot_id || ":" || s.content for s in S_stable ])))`,
+
+PrefixHash:
+  prefix_hash = hex_64(SHA-256(
+    join("\\n", [ s.slot_id || ":" || s.content
+                 for s in S_stable ])))`,
       )}
 
       <h2 id="causal-graph" data-docs-i18n="tb.ch03.h2.causal">3.3 Layer 2: Causal Graph, Exponential Decay &amp; Immunity Protection</h2>
@@ -89,9 +95,16 @@ PrefixHash:  prefix_hash = hex_64(SHA-256(join("\\n", [ s.slot_id || ":" || s.co
       ${tbFormula(
         "tb.ch03.f2.lbl",
         "EQUATION 3.2 — EXPONENTIAL UTILITY DECAY & PREVENTION BOOST",
-        `u'(t) = clamp( u_0 * 0.5^(t / H),  0.0,  1.0 )     where H = 14.0 days (default)
-Protected(edge)  <==>  edge.prevented_failures >= 2  OR  edge.kind == IdentityInvariant
-Prune(edge)      <==>  edge.verdict == Confounded  OR  ( !Protected(edge) AND u'(t) < theta )`,
+        `u'(t) = clamp(u_0 * 0.5^(t / H), 0.0, 1.0)
+        where H = 14.0 days (default)
+
+Protected(edge) <==>
+  edge.prevented_failures >= 2
+  OR edge.kind == IdentityInvariant
+
+Prune(edge) <==>
+  edge.verdict == Confounded
+  OR (!Protected(edge) AND u'(t) < theta)`,
       )}
 
       <h2 id="skills-federation" data-docs-i18n="tb.ch03.h2.l34">3.4 Layers 3 &amp; 4: Progressive L0/L1/L2 Skills &amp; Federated Gating</h2>

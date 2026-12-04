@@ -98,9 +98,14 @@ export function createCh02Page() {
       ${tbFormula(
         "tb.ch02.f1.lbl",
         "EQUATION 2.1 — CONTROL PLANE SCHEMA TOKEN BUDGET",
-        `ControlPlaneTools  := { animus_render_ui, animus_control }   (|T_ctrl| <= 2)
-Tokens(T_ctrl)     := ceil(chars(JSON(T_ctrl)) / 3.5)  <  900 tokens
-Tokens(T_data)     := 0 API tokens   (invoked via CLI 'animus mcp' over 0600 animus-mcp.sock)`,
+        `ControlPlaneTools := { animus_render_ui, animus_control }
+                     (|T_ctrl| <= 2)
+
+Tokens(T_ctrl)    := ceil(chars(JSON(T_ctrl)) / 3.5)
+                     < 900 tokens
+
+Tokens(T_data)    := 0 API tokens
+                     (CLI 'animus mcp' over 0600 UDS)`,
       )}
 
       <h2 id="approval-goal" data-docs-i18n="tb.ch02.h2.goal">2.5 Real-Time Permission Approval Bridge &amp; Autonomous Goal Loop</h2>
@@ -123,12 +128,13 @@ Tokens(T_data)     := 0 API tokens   (invoked via CLI 'animus mcp' over 0600 ani
         </ul>`,
       )}
 
-      ${codeBlock("bash (inspect zero-async hook dependency tree & invoke data-plane MCP)", `# Verify animus-hook links 0 async/HTTP/TLS/crypto crates (Architecture Gate 1):
+      ${codeBlock("bash (inspect zero-async hook dependency tree & invoke data-plane MCP)", `# Verify animus-hook links 0 async/HTTP/TLS/crypto crates:
 cargo tree -p animus-hook --edges normal --locked
 
-# Query an external MCP server over 0600 UDS with 0 API schema tokens:
+# Query an external MCP server over 0600 UDS (0 schema tax):
 animus mcp list
-animus mcp call github search_issues '{"repo":"veritaswiki/animus","state":"open"}'`, "codebar.tbCh02Cli")}
+animus mcp call github search_issues \\
+  '{"repo":"veritaswiki/animus","state":"open"}'`, "codebar.tbCh02Cli")}
 
       ${tbTakeaways([
         { key: "tb.ch02.tk1", html: "Severing synchronous <code>animus-hook</code> (<code>1.36 ms</code>) from resident <code>animus-daemon</code> eliminates hook latency accumulation across dense tool loops." },

@@ -15,6 +15,9 @@ export const zhTbCh06 = Object.freeze({
   "tb.ch06.grav.p2":
     "`SelfImproveOrchestrator`（`crates/animus-core/src/self_improve.rs`）持续扫描轨迹日志、回滚遥测与架构门禁诊断；发现复发缺陷后严格在隔离 git worktree 分支（`evolve/auto-<run-id>`）中实施最小化修补，绝不污染线上工作树。",
   "tb.ch06.fig1": "图 6.1 — 六阶段自主自进化闭环：从缺陷扫描、隔离 Worktree、四层机器门禁、永久视觉门禁到人工签名审批与回滚率看门狗。",
+  "tb.ch06.svg.k1": "阶段 1 · 缺陷扫描",
+  "tb.ch06.svg.k2": "阶段 2 · 隔离修补",
+  "tb.ch06.svg.k3": "阶段 3 · 四层门禁",
   "tb.ch06.svg.s1": "Self-Critique 缺陷扫描",
   "tb.ch06.svg.s2": "隔离 evolve/auto-* Worktree",
   "tb.ch06.svg.s3": "隐私 + 11 架构 + 单测 + 回放",

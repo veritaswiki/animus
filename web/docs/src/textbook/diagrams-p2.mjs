@@ -14,7 +14,7 @@ function arrowDefs(prefix) {
       <path d="M1 1.5L9 5L1 8.5Z" fill="var(--warn-fg)"/>
     </marker>
     <marker id="${prefix}-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M1 1.5L9 5L1 8.5Z" fill="var(--border-strong)"/>
+      <path d="M1 1.5L9 5L1 8.5Z" fill="var(--text-subtle)"/>
     </marker>
   </defs>`;
 }
@@ -26,23 +26,23 @@ export const CH05_SVG = `<div class="diagram-box" role="img" aria-label="Chapter
   <text x="16" y="26" fill="var(--text-subtle)" font-size="10.8" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.ch05.svg.topK">7-STAGE LIVING MITOSIS HANDOVER (MEASURED 27 ms SWITCH · 0 DROPPED REQUESTS)</text>
 
   <rect x="16" y="42" width="132" height="68" rx="9" fill="var(--surface-2)" stroke="var(--border-strong)"/>
-  <text x="82" y="65" fill="var(--accent)" font-size="10.5" font-weight="700" font-family="var(--mono)" text-anchor="middle">01 · EPOCH E</text>
+  <text x="82" y="65" fill="var(--accent)" font-size="10.5" font-weight="700" font-family="var(--mono)" text-anchor="middle" data-docs-i18n="tb.ch05.svg.k1">01 · EPOCH E</text>
   <text x="82" y="88" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--sans)" text-anchor="middle" data-docs-i18n="tb.ch05.svg.s1">Preparing</text>
 
   <rect x="166" y="42" width="144" height="68" rx="9" fill="var(--surface-2)" stroke="var(--border-strong)"/>
-  <text x="238" y="65" fill="var(--accent)" font-size="10.5" font-weight="700" font-family="var(--mono)" text-anchor="middle">02 · REAL PORT</text>
+  <text x="238" y="65" fill="var(--accent)" font-size="10.5" font-weight="700" font-family="var(--mono)" text-anchor="middle" data-docs-i18n="tb.ch05.svg.k2">02 · REAL PORT</text>
   <text x="238" y="88" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--sans)" text-anchor="middle" data-docs-i18n="tb.ch05.svg.s2">ShadowSpawn</text>
 
   <rect x="328" y="42" width="166" height="68" rx="9" fill="var(--surface-2)" stroke="var(--accent)"/>
-  <text x="411" y="65" fill="var(--accent)" font-size="10.5" font-weight="700" font-family="var(--mono)" text-anchor="middle">03 · NSRP #1</text>
+  <text x="411" y="65" fill="var(--accent)" font-size="10.5" font-weight="700" font-family="var(--mono)" text-anchor="middle" data-docs-i18n="tb.ch05.svg.k3">03 · NSRP #1</text>
   <text x="411" y="88" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--sans)" text-anchor="middle" data-docs-i18n="tb.ch05.svg.s3">Checkpoint E2EE</text>
 
   <rect x="512" y="42" width="154" height="68" rx="9" fill="var(--surface-2)" stroke="var(--border-strong)"/>
-  <text x="589" y="65" fill="var(--accent)" font-size="10.5" font-weight="700" font-family="var(--mono)" text-anchor="middle">04 · PROBE</text>
+  <text x="589" y="65" fill="var(--accent)" font-size="10.5" font-weight="700" font-family="var(--mono)" text-anchor="middle" data-docs-i18n="tb.ch05.svg.k4">04 · PROBE</text>
   <text x="589" y="88" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--sans)" text-anchor="middle" data-docs-i18n="tb.ch05.svg.s4">ShadowVerify</text>
 
   <rect x="684" y="42" width="180" height="68" rx="9" fill="var(--surface-2)" stroke="var(--ok-fg)" stroke-width="1.7"/>
-  <text x="774" y="65" fill="var(--ok-fg)" font-size="10.5" font-weight="700" font-family="var(--mono)" text-anchor="middle">05 · EPOCH E+1</text>
+  <text x="774" y="65" fill="var(--ok-fg)" font-size="10.5" font-weight="700" font-family="var(--mono)" text-anchor="middle" data-docs-i18n="tb.ch05.svg.k5">05 · EPOCH E+1</text>
   <text x="774" y="88" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--sans)" text-anchor="middle" data-docs-i18n="tb.ch05.svg.s5">ShadowActingPrime</text>
 
   <path d="M148 76H162" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#ch05-accent)"/>
@@ -51,7 +51,7 @@ export const CH05_SVG = `<div class="diagram-box" role="img" aria-label="Chapter
   <path d="M666 76H680" stroke="var(--ok-fg)" stroke-width="1.6" marker-end="url(#ch05-ok)"/>
 
   <rect x="16" y="156" width="286" height="72" rx="10" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.5"/>
-  <text x="32" y="181" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)">06 · PRIMARY UPGRADING</text>
+  <text x="32" y="181" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.ch05.svg.k6">06 · PRIMARY UPGRADING</text>
   <text x="32" y="205" fill="var(--text)" font-size="12.5" font-weight="600" font-family="var(--sans)" data-docs-i18n="tb.ch05.svg.s6">Candidate Swap + Readiness Check</text>
 
   <rect x="358" y="142" width="506" height="68" rx="10" fill="var(--surface-2)" stroke="var(--ok-fg)" stroke-width="1.6"/>
@@ -73,15 +73,15 @@ export const CH06_SVG = `<div class="diagram-box" role="img" aria-label="Chapter
   ${arrowDefs("ch06")}
 
   <rect x="16" y="22" width="252" height="74" rx="10" fill="var(--surface-2)" stroke="var(--border-strong)"/>
-  <text x="32" y="48" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)">STAGE 1</text>
+  <text x="32" y="48" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.ch06.svg.k1">STAGE 1 · SCAN</text>
   <text x="32" y="72" fill="var(--text)" font-size="13.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.ch06.svg.s1">Self-Critique Scanner</text>
 
   <rect x="314" y="22" width="252" height="74" rx="10" fill="var(--surface-2)" stroke="var(--border-strong)"/>
-  <text x="330" y="48" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)">STAGE 2</text>
+  <text x="330" y="48" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.ch06.svg.k2">STAGE 2 · PATCH</text>
   <text x="330" y="72" fill="var(--text)" font-size="13.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.ch06.svg.s2">Isolated evolve/auto-* Tree</text>
 
   <rect x="612" y="22" width="252" height="74" rx="10" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.6"/>
-  <text x="628" y="48" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)">STAGE 3 · 4 GATES</text>
+  <text x="628" y="48" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)" data-docs-i18n="tb.ch06.svg.k3">STAGE 3 · 4 GATES</text>
   <text x="628" y="72" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--sans)" data-docs-i18n="tb.ch06.svg.s3">Privacy + 11 Arch + Tests + Replay</text>
 
   <rect x="612" y="138" width="252" height="82" rx="10" fill="var(--surface-2)" stroke="var(--warn-fg)" stroke-width="1.7"/>
@@ -107,7 +107,7 @@ export const CH06_SVG = `<div class="diagram-box" role="img" aria-label="Chapter
   <path d="M738 96V132" stroke="var(--warn-fg)" stroke-width="1.8" marker-end="url(#ch06-warn)"/>
   <path d="M612 179H572" stroke="var(--ok-fg)" stroke-width="1.8" marker-end="url(#ch06-ok)"/>
   <path d="M314 179H274" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#ch06-accent)"/>
-  <path d="M142 138V102" stroke="var(--border-strong)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#ch06-muted)"/>
+  <path d="M142 138V102" stroke="var(--text-subtle)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#ch06-muted)"/>
 </svg>
 </div>`;
 
@@ -159,8 +159,8 @@ export const CH07_SVG = `<div class="diagram-box" role="img" aria-label="Chapter
 
   <path d="M115 114V140" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#ch07-accent)"/>
   <path d="M331 114V140" stroke="var(--ok-fg)" stroke-width="1.6" marker-end="url(#ch07-ok)"/>
-  <path d="M547 114V140" stroke="var(--border-strong)" stroke-width="1.6" marker-end="url(#ch07-muted)"/>
-  <path d="M764 114V140" stroke="var(--border-strong)" stroke-width="1.6" marker-end="url(#ch07-muted)"/>
+  <path d="M547 114V140" stroke="var(--text-subtle)" stroke-width="1.6" marker-end="url(#ch07-muted)"/>
+  <path d="M764 114V140" stroke="var(--text-subtle)" stroke-width="1.6" marker-end="url(#ch07-muted)"/>
   <path d="M150 192V214" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#ch07-accent)"/>
   <path d="M440 192V214" stroke="var(--ok-fg)" stroke-width="1.6" marker-end="url(#ch07-ok)"/>
   <path d="M730 192V214" stroke="var(--warn-fg)" stroke-width="1.6" marker-end="url(#ch07-warn)"/>

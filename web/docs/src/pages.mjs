@@ -228,10 +228,13 @@ const HOME_PAGE = {
           <div class="card">
             <h3 data-docs-i18n="qs.macos.title">macOS Stable &amp; Android APK Install</h3>
             <p data-docs-i18n="qs.macos.desc">Verify <code>SHA256SUMS</code> on macOS Apple Silicon (<code>Animus.app</code> with atomic <code>--rollback</code>) or sideload the official universal <code>Animus.apk</code> onto Android 8.0+.</p>
-            ${codeBlock("bash (macOS stable & Android APK verify)", `curl -fsSL https://raw.githubusercontent.com/veritaswiki/animus/main/scripts/install-stable-macos.sh -o install-stable-macos.sh
+            ${codeBlock("bash (macOS stable & Android APK verify)", `REPO="https://raw.githubusercontent.com/veritaswiki/animus"
+curl -fsSL "$REPO/main/scripts/install-stable-macos.sh" \\
+  -o install-stable-macos.sh
 chmod +x install-stable-macos.sh
 ./install-stable-macos.sh --version ${RELEASE_TAG}
-# Android APK checksum verification & ADB install:
+
+# Android APK install via ADB:
 adb install -r Animus-${RELEASE_TAG}-android-universal.apk`, "codebar.qsMacos")}
           </div>
           <div class="card">
