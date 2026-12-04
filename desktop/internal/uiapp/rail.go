@@ -1,263 +1,311 @@
 package uiapp
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/veritaswiki/animus/desktop/internal/daemon"
+	"github.com/veritaswiki/animus/desktop/internal/i18n"
+	"github.com/veritaswiki/animus/desktop/internal/protocol"
 )
 
-// renderLeftRail renders the left navigation rail (Channel Isolation, Multi-Host Multi-ACP
-// Agent Mesh topology, Transport switcher, Sessions, GenUiMode selector, and Quick Actions).
-// Pure view function: zero goroutines or network I/O; side effects dispatch through action methods.
-func (s *Studio) renderLeftRail(c *ui.Context) {
+// renderLeftRail renders the de-cluttered Orca/T3-style left rail:
+// exclusively focused on finding, switching, and scanning Sessions & Parallel Work Units,
+// with a minimal connection health dot + Cmd+K + Settings gear pinned at the bottom.
+// Pure view function: zero goroutines or network I/O; zero ui.Hex() literals.
+func (s *Studio) renderLeftRail(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
-	_, badgeFg := channelBadgeColors(t, s.spec.Channel)
 
-	ui.Scroll(c.Key("left-rail-scroll")).
+	ui.Column(c.Key("left-rail-root")).
 		Fill().
 		Background(t.Surface).
 		BorderWidth(0, 1, 0, 0).
 		BorderColor(t.Border).
-		Padding(SpaceMD, SpaceLG).
-		Gap(SpaceMD).
 		Children(func() {
-			// 1. Compact Channel Isolation Status Card
-			renderCard(c, "channel-card", cardOpts{
-				Padding:     SpaceMD,
-				Gap:         SpaceXXS,
-				BorderColor: badgeFg.Alpha(AlphaBorder),
-				HasBorder:   true,
-			}, func() {
-				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Channel Isolation").Bold().FontSize(FontBody)
-					renderChannelBadge(c, "rail-ch-badge", s.spec)
-				})
-				ui.Textf(c, "%s · %s · ~/%s", s.spec.MacOSBundleID, s.spec.HTTPBindAddr, s.spec.Channel.ProfileDirName()).
-					Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
-			})
-
-			// 1b. Compact Project NOEMA Field Sovereignty Status Card
-			renderSelectableCard(c, "noema-rail-card", s.showInspector && s.inspectorTab == InspectorTabNoema, func() {
-				s.showInspector = true
-				s.inspectorTab = InspectorTabNoema
-			}, func() {
-				ui.Column(c).FillWidth().Gap(SpaceXXS).Children(func() {
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
-						ui.Text(c, "NOEMA Field").Bold().FontSize(FontBody).SingleLine()
-						renderBadge(c, "rail-noema-e2ee", "NSRP E2EE", ToneSuccess)
-					})
-					epoch := uint64(0)
-					primeID := "none"
-					if s.noemaTopology != nil {
-						epoch = s.noemaTopology.CurrentFencingEpoch
-						if s.noemaTopology.PrimeLocusID != "" {
-							primeID = s.noemaTopology.PrimeLocusID
-						}
-					}
-					ui.Textf(c, "Epoch #%d · %d Loci · %s", epoch, s.noemaActiveLocusCount(), primeID).
-						Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
-				})
-			})
-
-			// 2. Multi-Host & Multi-ACP Agent Mesh Topology
-			s.renderMeshRailSection(c)
-
-			ui.Divider(c)
-
-			// 3. Compact Transport Switcher (UDS / HTTP / Relay)
-			s.renderTransportRailSection(c)
-
-			ui.Divider(c)
-
-			// 4. Session List + New Session
-			ui.Column(c.Key("sessions-section")).FillWidth().Gap(SpaceXS).Children(func() {
-				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-					renderSectionHeader(c, "SESSIONS")
-					ui.PrimaryButton(c.Key("new-session-btn"), "+ New").OnClick(func() {
-						s.createNewSession()
-					})
-				})
-				for i, sess := range s.sessions {
-					idx := i
-					sessKey := sess.Key
-					if sessKey == "" {
-						sessKey = sess.ID
-					}
-					renderSelectableCard(c, "sess-"+sessKey, i == s.activeSessIdx, func() {
-						s.activeSessIdx = idx
-					}, func() {
-						ui.Column(c).FillWidth().Gap(SpaceXXS).Children(func() {
-							ui.Text(c, sess.Title).Bold().FontSize(FontBody).SingleLine()
-							ui.Textf(c, "%s · %d items", sess.GenUiMode.DisplayLabel(), len(sess.Items)).
-								FontSize(FontMicro).TextColor(t.TextMuted)
+			// Top compact search + New Session row
+			ui.Row(c.Key("rail-top-bar")).
+				FillWidth().
+				Padding(SpaceMD, SpaceMD).
+				Gap(SpaceXS).
+				AlignItems(ui.Center).
+				Children(func() {
+					ui.SearchField(c.Key("rail-session-filter"), &s.railFilter).
+						Grow(1).
+						Placeholder(i18n.T(loc, "rail.search_placeholder"))
+					ui.Button(c.Key("new-session-btn"), i18n.T(loc, "rail.new_session")).
+						Shrink(0).
+						OnClick(func() {
+							s.createNewSession()
 						})
-					})
-				}
-			})
-
-			ui.Divider(c)
-
-			// 5. GenUiMode 3-tier selector derived directly from activeSession().GenUiMode (SSOT)
-			ui.Column(c.Key("genui-mode-section")).FillWidth().Gap(SpaceXS).Children(func() {
-				renderSectionHeader(c, "GENUI ENFORCEMENT")
-				modeIdx := genUiModeToIndex(s.activeSession().GenUiMode)
-				seg := ui.Segmented(c.Key("genui-mode-seg"), &modeIdx, "Strict GenUI", "Compact", "Plain").
-					FillWidth().
-					Label("Generative UI mode")
-				if seg.Changed() {
-					s.setActiveGenUiMode(indexToGenUiMode(modeIdx))
-				}
-			})
-
-			ui.Divider(c)
-
-			// 6. Quick Actions
-			ui.Column(c.Key("quick-actions")).FillWidth().Gap(SpaceXS).Children(func() {
-				renderSectionHeader(c, "QUICK ACTIONS")
-				ui.Row(c).FillWidth().Gap(SpaceXS).Children(func() {
-					ui.Button(c.Key("qa-rollover"), "Rollover").Grow(1).OnClick(func() {
-						s.triggerContextRollover()
-					})
-					ui.Button(c.Key("qa-hotreload"), "Hot Reload").Grow(1).OnClick(func() {
-						s.triggerHotReload()
-					})
 				})
-				ui.Row(c).FillWidth().Gap(SpaceXS).Children(func() {
-					ui.Button(c.Key("qa-updates"), "Check Updates").Grow(1).OnClick(func() {
-						s.checkUpdates()
-					})
-					ui.Button(c.Key("qa-rollback"), "Rollback").Grow(1).OnClick(func() {
-						s.showInspector = true
-						s.inspectorTab = InspectorTabContext
-						s.refreshRollbackStatus()
-					})
+
+			// Scrollable Sessions & Parallel Work Units list
+			ui.Scroll(c.Key("left-rail-scroll")).
+				Grow(1).
+				FillWidth().
+				Padding(SpaceXS, SpaceMD).
+				Gap(SpaceLG).
+				Children(func() {
+					s.renderRailSessions(c, loc)
+					s.renderRailParallelUnits(c, loc)
 				})
-			})
+
+			// Pinned minimal bottom bar: connection health dot + Cmd+K + Settings gear
+			s.renderRailFooter(c, loc)
 		})
 }
 
-func (s *Studio) renderMeshRailSection(c *ui.Context) {
+func (s *Studio) renderRailSessions(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
-	onlineHosts, totalAgents := s.meshTotals()
+	query := strings.ToLower(strings.TrimSpace(s.railFilter))
 
-	ui.Column(c.Key("mesh-topology")).FillWidth().Gap(SpaceXS).Children(func() {
-		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
-				renderSectionHeader(c, "AGENT MESH")
-				renderBadge(c, "mesh-count-badge", fmt.Sprintf("%dH/%dA", onlineHosts, totalAgents), ToneAccent)
-			})
-			ui.Button(c.Key("mesh-refresh-btn"), "Sync").OnClick(func() {
-				s.refreshMeshTopology()
-			})
+	ui.Column(c.Key("rail-sessions-group")).FillWidth().Gap(SpaceXXS).Children(func() {
+		ui.Row(c).FillWidth().Padding(SpaceXS, SpaceSM).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			renderSectionHeader(c, i18n.T(loc, "rail.sessions"))
 		})
 
-		if len(s.meshHosts) == 0 {
-			renderEmptyState(c, "mesh-empty", "No Mesh Hosts", "Start animus-daemon or click Sync to discover local & remote hosts.")
-			return
+		matched := 0
+		for i, sess := range s.sessions {
+			if query != "" {
+				haystack := strings.ToLower(sess.Title + " " + sess.ID + " " + sess.HostLabel + " " + sess.Branch)
+				if !strings.Contains(haystack, query) {
+					continue
+				}
+			}
+			matched++
+			idx := i
+			selected := i == s.activeSessIdx
+			sessKey := sess.Key
+			if sessKey == "" {
+				sessKey = sess.ID
+			}
+			dotTone := sessionStatusTone(sess, selected && s.streaming)
+			meta := joinMeta(sess.HostLabel, sess.Branch, sess.UpdatedAt)
+			if meta == "" {
+				meta = sess.ID
+			}
+
+			ui.Row(c.Key("sess-row-" + sessKey)).
+				FillWidth().
+				AlignItems(ui.Center).
+				Gap(SpaceXXS).
+				Children(func() {
+					ui.Box(c).Grow(1).Children(func() {
+						renderMinimalRow(c, "sess-"+sessKey, selected, func() {
+							s.activeSessIdx = idx
+						}, func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(SpaceMD).Children(func() {
+								renderStatusDot(c, dotTone)
+								ui.Column(c).Grow(1).Gap(SpaceXXS).Children(func() {
+									titleEl := ui.Text(c, sess.Title).FontSize(FontBody).SingleLine()
+									if selected {
+										titleEl.Bold().TextColor(t.Text)
+									} else {
+										titleEl.TextColor(t.Text)
+									}
+									ui.Text(c, meta).FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
+								})
+							})
+						})
+					})
+
+					// Single clean trailing action: fork active/hovered session cleanly.
+					ui.ButtonBase(c.Key("sess-fork-"+sessKey)).
+						Padding(SpaceXS, SpaceXS).
+						Radius(RadiusSM).
+						Tooltip(i18n.T(loc, "rail.fork_action")).
+						Label(i18n.T(loc, "rail.fork_action") + " " + sess.Title).
+						OnClick(func() {
+							s.activeSessIdx = idx
+							s.controlActiveMeshSession(protocol.MeshActionFork)
+						}).
+						Children(func() {
+							renderIcon(c, iconFork, 13, t.TextMuted)
+						})
+				})
 		}
 
-		for i := range s.meshHosts {
-			host := s.meshHosts[i]
-			hostID := host.HostID
-			isSelectedHost := hostID == s.selectedMeshHostID
-			isExpanded := hostID == s.expandedMeshHostID
-			chevron := "▸"
-			if isExpanded {
-				chevron = "▾"
-			}
-			statusLabel := "OFF"
-			statusTone := ToneMuted
-			if host.Online {
-				statusLabel = "ON"
-				statusTone = ToneSuccess
-			}
-
-			renderSelectableCard(c, "mesh-host-"+hostID, isSelectedHost, func() {
-				s.selectAndExpandMeshHost(hostID)
-			}, func() {
-				ui.Column(c).FillWidth().Gap(SpaceXXS).Children(func() {
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
-						ui.Textf(c, "%s %s", chevron, host.HostID).Bold().FontSize(FontBody).SingleLine()
-						renderBadge(c, "", statusLabel, statusTone)
-					})
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
-						ui.Row(c).Gap(SpaceXXS).AlignItems(ui.Center).Children(func() {
-							renderMonoBadge(c, "", string(host.Transport), meshTransportTone(host.Transport))
-							renderBadge(c, "", strings.ToUpper(string(host.Channel)), ToneMuted)
-						})
-						ui.Textf(c, "%dA · %dS", len(host.Agents), host.ActiveSessionCount).
-							Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
-					})
-				})
-			})
-
-			if isExpanded && len(host.Agents) > 0 {
-				ui.Column(c.Key("mesh-agents-"+hostID)).
-					FillWidth().
-					Padding(0, 0, 0, SpaceMD).
-					Gap(SpaceXXS).
-					Children(func() {
-						for j := range host.Agents {
-							ag := host.Agents[j]
-							agentCopy := ag
-							agSelected := isSelectedHost && ag.AgentID == s.selectedMeshAgentID
-							bg := t.Background
-							border := t.Border
-							if agSelected {
-								bg = t.Accent.Alpha(AlphaTint)
-								border = t.Accent
-							}
-							ui.ButtonBase(c.Key("mesh-agent-"+ag.AgentID)).
-								FillWidth().
-								Padding(SpaceXS, SpaceMD).
-								Radius(RadiusSM).
-								Background(bg).
-								Border(1, border).
-								OnClick(func() {
-									s.selectMeshAgent(hostID, agentCopy)
-								}).
-								Children(func() {
-									ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
-										ui.Text(c, string(ag.Provider)).Font("monospace").Bold().FontSize(FontCaption).SingleLine()
-										ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
-											ui.Textf(c, "%ds", ag.ActiveSessions).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
-											renderBadge(c, "", string(ag.Status), meshAgentStatusTone(ag.Status))
-										})
-									})
-								})
-						}
-					})
-			}
+		if matched == 0 {
+			ui.Text(c, i18n.T(loc, "rail.no_sessions_match")).
+				Padding(SpaceSM, SpaceSM).
+				FontSize(FontCaption).
+				TextColor(t.TextMuted)
 		}
 	})
 }
 
-func (s *Studio) renderTransportRailSection(c *ui.Context) {
-	ui.Column(c.Key("fleet-switcher")).FillWidth().Gap(SpaceXS).Children(func() {
-		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			renderSectionHeader(c, "TRANSPORT")
-			ui.Button(c.Key("reconnect-btn"), "Probe").OnClick(func() {
-				s.StartBackgroundConnect()
-			})
-		})
-		targetIdx := 0
-		for i, tgt := range s.fleetTargets {
-			if tgt.ID == s.selectedTarget {
-				targetIdx = i
-				break
+func (s *Studio) renderRailParallelUnits(c *ui.Context, loc i18n.Locale) {
+	ordered := s.orderedNoemaLoci()
+	if len(ordered) == 0 {
+		return
+	}
+	t := c.Theme()
+	query := strings.ToLower(strings.TrimSpace(s.railFilter))
+
+	var visible []protocol.NoemaLocusDescriptor
+	for _, locDesc := range ordered {
+		if !locDesc.Role.IsActive() {
+			continue
+		}
+		if query != "" {
+			haystack := strings.ToLower(locDesc.LocusID + " " + locDesc.HostID + " " + string(locDesc.Role))
+			if !strings.Contains(haystack, query) {
+				continue
 			}
 		}
-		seg := ui.Segmented(c.Key("transport-seg"), &targetIdx, "UDS", "HTTP", "Relay").
-			FillWidth().
-			Label("Daemon transport mode")
-		if seg.Changed() && targetIdx >= 0 && targetIdx < len(s.fleetTargets) {
-			s.selectFleetTarget(s.fleetTargets[targetIdx])
-		}
-		if s.client.Mode() != daemon.ModeOffline {
-			ui.Text(c, s.client.Endpoint()).Font("monospace").FontSize(FontMicro).TextColor(c.Theme().TextMuted).SingleLine()
+		visible = append(visible, locDesc)
+	}
+	if len(visible) == 0 {
+		return
+	}
+	if len(visible) > 6 {
+		visible = visible[:6]
+	}
+
+	ui.Column(c.Key("rail-units-group")).FillWidth().Gap(SpaceXXS).Children(func() {
+		ui.Row(c).FillWidth().Padding(SpaceXS, SpaceSM).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			renderSectionHeader(c, i18n.T(loc, "rail.parallel_units"))
+		})
+		for _, unit := range visible {
+			u := unit
+			dotTone := locusRoleTone(u.Role)
+			if !u.Healthy {
+				dotTone = ToneDanger
+			}
+			roleText := localizedLocusRole(loc, u.Role)
+			subMeta := joinMeta(roleText, u.HostID)
+
+			renderMinimalRow(c, "rail-unit-"+u.LocusID, false, func() {
+				s.showInspector = true
+				s.previewArtifactItemID = ""
+				s.inspectorTab = InspectorTabField
+			}, func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceSM).Children(func() {
+					ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(SpaceMD).Children(func() {
+						renderStatusDot(c, dotTone)
+						ui.Column(c).Grow(1).Gap(SpaceXXS).Children(func() {
+							ui.Text(c, u.LocusID).FontSize(FontCaption).TextColor(t.Text).SingleLine()
+							ui.Text(c, subMeta).FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
+						})
+					})
+					renderIcon(c, iconChevronRight, 11, t.TextMuted)
+				})
+			})
 		}
 	})
+}
+
+func (s *Studio) renderRailFooter(c *ui.Context, loc i18n.Locale) {
+	t := c.Theme()
+	mode := s.client.Mode()
+	connTone := ToneWarning
+	connKey := "rail.conn_offline"
+	switch {
+	case s.reconnecting:
+		connTone = ToneWarning
+		connKey = "rail.conn_reconnecting"
+	case mode == daemon.ModeUDS:
+		connTone = ToneSuccess
+		connKey = "rail.conn_local"
+	case mode == daemon.ModeHTTP:
+		connTone = ToneSuccess
+		connKey = "rail.conn_http"
+	case mode == daemon.ModeRelay:
+		connTone = ToneAccent
+		connKey = "rail.conn_relay"
+	}
+
+	ui.Row(c.Key("rail-footer")).
+		FillWidth().
+		Padding(SpaceSM, SpaceMD).
+		Gap(SpaceXS).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		BorderWidth(1, 0, 0, 0).
+		BorderColor(t.Border).
+		Children(func() {
+			ui.ButtonBase(c.Key("rail-conn-status")).
+				Grow(1).
+				Padding(SpaceXS, SpaceXS).
+				Radius(RadiusSM).
+				OnClick(func() {
+					s.settingsSection = settingsSecConnection
+					s.openSettingsModal()
+				}).
+				Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
+						renderStatusDot(c, connTone)
+						ui.Text(c, i18n.T(loc, connKey)).FontSize(FontCaption).TextColor(t.TextMuted).SingleLine()
+					})
+				})
+
+			ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Shrink(0).Children(func() {
+				ui.ButtonBase(c.Key("rail-cmdk-btn")).
+					Padding(SpaceXS, SpaceSM).
+					Radius(RadiusSM).
+					Border(1, t.Border).
+					Label(i18n.T(loc, "cmdk.title")).
+					Tooltip(i18n.T(loc, "cmdk.title")).
+					OnClick(func() {
+						s.toggleCommandPalette()
+					}).
+					Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(SpaceXXS).Children(func() {
+							renderIcon(c, iconCommand, 12, t.TextMuted)
+							ui.Text(c, i18n.T(loc, "rail.cmdk_hint")).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
+						})
+					})
+
+				ui.ButtonBase(c.Key("rail-settings-btn")).
+					Padding(SpaceXS, SpaceSM).
+					Radius(RadiusSM).
+					Border(1, t.Border).
+					Label(i18n.T(loc, "rail.settings_btn")).
+					Tooltip(i18n.T(loc, "cmdk.open_settings")).
+					OnClick(func() {
+						s.toggleSettingsModal()
+					}).
+					Children(func() {
+						renderIcon(c, iconGear, 14, t.TextMuted)
+					})
+			})
+		})
+}
+
+func sessionStatusTone(sess *SessionRecord, activeStreaming bool) Tone {
+	if activeStreaming || sess.Status == "running" {
+		return ToneAccent
+	}
+	switch sess.Status {
+	case "awaiting_approval":
+		return ToneWarning
+	case "error":
+		return ToneDanger
+	case "completed":
+		return ToneSuccess
+	default:
+		return ToneMuted
+	}
+}
+
+func localizedLocusRole(loc i18n.Locale, role protocol.LocusRole) string {
+	switch role {
+	case protocol.LocusRolePrime:
+		return i18n.T(loc, "field.role_prime")
+	case protocol.LocusRoleActingPrime:
+		return i18n.T(loc, "field.role_acting_prime")
+	case protocol.LocusRoleShadow:
+		return i18n.T(loc, "field.role_shadow")
+	case protocol.LocusRoleStandby:
+		return i18n.T(loc, "field.role_standby")
+	case protocol.LocusRoleFork:
+		return i18n.T(loc, "field.role_fork")
+	case protocol.LocusRoleDraining:
+		return i18n.T(loc, "field.role_draining")
+	case protocol.LocusRoleRetired:
+		return i18n.T(loc, "field.role_retired")
+	default:
+		return string(role)
+	}
 }

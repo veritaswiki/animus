@@ -565,19 +565,29 @@ def gate_4_desktop_go() -> list[str]:
     pure_view_files = {
         "desktop/internal/uiapp/rail.go",
         "desktop/internal/uiapp/canvas.go",
+        "desktop/internal/uiapp/activity_view.go",
+        "desktop/internal/uiapp/composer_view.go",
         "desktop/internal/uiapp/cards.go",
         "desktop/internal/uiapp/components.go",
+        "desktop/internal/uiapp/icons.go",
         "desktop/internal/uiapp/inspector.go",
+        "desktop/internal/uiapp/inspector_changes.go",
+        "desktop/internal/uiapp/inspector_field.go",
+        "desktop/internal/uiapp/inspector_approvals.go",
+        "desktop/internal/uiapp/settings_view.go",
+        "desktop/internal/uiapp/command_palette.go",
         "desktop/internal/uiapp/theme.go",
     }
     allowed_desktop_dag = {
         "internal/channel": set(),
+        "internal/i18n": set(),
         "internal/protocol": {"internal/channel"},
         "internal/updater": {"internal/channel"},
         "internal/widget": {"internal/protocol"},
         "internal/daemon": {"internal/channel", "internal/protocol"},
         "internal/uiapp": {
             "internal/channel",
+            "internal/i18n",
             "internal/protocol",
             "internal/daemon",
             "internal/updater",
@@ -587,6 +597,7 @@ def gate_4_desktop_go() -> list[str]:
         "cmd/animus-desktop": {
             "assets",
             "internal/channel",
+            "internal/i18n",
             "internal/protocol",
             "internal/daemon",
             "internal/updater",

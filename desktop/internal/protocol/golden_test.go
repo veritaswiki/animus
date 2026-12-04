@@ -141,9 +141,9 @@ func TestGoldenChannelSpecs(t *testing.T) {
 func TestGoldenGenUICards(t *testing.T) {
 	raw := readGoldenFile(t, "genui-cards.json")
 	var fixture struct {
-		CardSchemaAll7   json.RawMessage   `json:"cardSchemaAll7"`
-		GenUiModes       []GenUiMode       `json:"genUiModes"`
-		UiArtifactRef    json.RawMessage   `json:"uiArtifactRef"`
+		CardSchemaAll7   json.RawMessage `json:"cardSchemaAll7"`
+		GenUiModes       []GenUiMode     `json:"genUiModes"`
+		UiArtifactRef    json.RawMessage `json:"uiArtifactRef"`
 		Tier2Constraints struct {
 			DefaultMaxInlineHeightPx uint32 `json:"defaultMaxInlineHeightPx"`
 			MaxHtmlBytes             int    `json:"maxHtmlBytes"`
@@ -449,6 +449,10 @@ func TestGoldenDaemonAPI(t *testing.T) {
 		WidgetActionRequest   json.RawMessage   `json:"widgetActionRequest"`
 		WidgetActionResponse  json.RawMessage   `json:"widgetActionResponse"`
 		StreamEvents          []json.RawMessage `json:"streamEvents"`
+		ThinkingDelta         json.RawMessage   `json:"thinkingDelta"`
+		ThinkingSummary       json.RawMessage   `json:"thinkingSummary"`
+		ToolActivityGroup     json.RawMessage   `json:"toolActivityGroup"`
+		UiPreferences         json.RawMessage   `json:"uiPreferences"`
 	}
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("unmarshal daemon-api.json: %v", err)
@@ -523,23 +527,73 @@ func TestGoldenDaemonAPI(t *testing.T) {
 			t.Errorf("daemon-api.json missing stream event %q", wantEv)
 		}
 	}
+
+	// v0.3.0 structured thinking/tool stream events & UI preferences contracts.
+	var thinkingDelta DaemonStreamEvent
+	roundtrip("thinkingDelta", fixture.ThinkingDelta, &thinkingDelta)
+	if thinkingDelta.Event != EventThinkingDelta || thinkingDelta.TurnID != "sess-golden-001:turn-1" ||
+		thinkingDelta.PhaseLabel == nil || thinkingDelta.ElapsedMs == nil || *thinkingDelta.ElapsedMs != 180 {
+		t.Fatalf("unexpected thinkingDelta decoded: %+v", thinkingDelta)
+	}
+
+	var thinkingSummary DaemonStreamEvent
+	roundtrip("thinkingSummary", fixture.ThinkingSummary, &thinkingSummary)
+	if thinkingSummary.Event != EventThinkingSummary || thinkingSummary.DurationMs == nil || *thinkingSummary.DurationMs != 920 ||
+		thinkingSummary.FullTextLen == nil || *thinkingSummary.FullTextLen != 384 || thinkingSummary.Summary == nil {
+		t.Fatalf("unexpected thinkingSummary decoded: %+v", thinkingSummary)
+	}
+
+	var toolGroup DaemonStreamEvent
+	roundtrip("toolActivityGroup", fixture.ToolActivityGroup, &toolGroup)
+	if toolGroup.Event != EventToolActivityGroup || toolGroup.GroupID != "grp-golden-001" ||
+		len(toolGroup.Steps) != 2 || toolGroup.CompletedCount == nil || *toolGroup.CompletedCount != 2 ||
+		toolGroup.TotalCount == nil || *toolGroup.TotalCount != 2 || toolGroup.Steps[1].ExitCode == nil || *toolGroup.Steps[1].ExitCode != 0 {
+		t.Fatalf("unexpected toolActivityGroup decoded: %+v", toolGroup)
+	}
+
+	var uiPrefs UiPreferences
+	roundtrip("uiPreferences", fixture.UiPreferences, &uiPrefs)
+	if uiPrefs.Language != UiLanguageZhCN || uiPrefs.Theme != UiThemeDark ||
+		uiPrefs.ThinkingDisplay != ThinkingDisplayAutoCollapse || !uiPrefs.InspectorVisible {
+		t.Fatalf("unexpected uiPreferences decoded: %+v", uiPrefs)
+	}
+
+	// Empty JSON object must decode canonical defaults (including inspectorVisible=true).
+	var emptyPrefs UiPreferences
+	if err := json.Unmarshal([]byte(`{}`), &emptyPrefs); err != nil {
+		t.Fatalf("unmarshal empty UiPreferences: %v", err)
+	}
+	if !reflect.DeepEqual(emptyPrefs, DefaultUiPreferences()) {
+		t.Fatalf("empty UiPreferences = %+v, want default %+v", emptyPrefs, DefaultUiPreferences())
+	}
+
+	// Partial UiPreferencesPatch preserves untouched fields.
+	emptyPrefs.ApplyPatch(UiPreferencesPatch{
+		Language:         Ptr(UiLanguageZhCN),
+		ThinkingDisplay:  Ptr(ThinkingDisplayAlwaysExpand),
+		InspectorVisible: Ptr(false),
+	}, "2026-06-01T12:10:00.000Z")
+	if emptyPrefs.Language != UiLanguageZhCN || emptyPrefs.ThinkingDisplay != ThinkingDisplayAlwaysExpand ||
+		emptyPrefs.Theme != UiThemeSystem || emptyPrefs.InspectorVisible || emptyPrefs.UpdatedAt == nil {
+		t.Fatalf("unexpected patched UiPreferences: %+v", emptyPrefs)
+	}
 }
 
 func TestGoldenApprovalAttestationEd25519AndJCS(t *testing.T) {
 	raw := readGoldenFile(t, "approval-attestation-vector.json")
 	var vec struct {
-		Alg                  string                 `json:"alg"`
-		Domain               string                 `json:"domain"`
-		DiffContent          string                 `json:"diffContent"`
-		DiffSHA256           string                 `json:"diffSha256"`
-		TestSeedB64URL       string                 `json:"testSeedB64Url"`
-		PublicKeyB64URL      string                 `json:"publicKeyB64Url"`
-		SignatureB64URL      string                 `json:"signatureB64Url"`
-		CanonicalJCSPayload  string                 `json:"canonicalJcsPayload"`
-		SigningInputUTF8     string                 `json:"signingInputUtf8"`
-		SigningInputSHA256   string                 `json:"signingInputSha256Hex"`
-		Attestation          HubApprovalAttestation `json:"attestation"`
-		JCSEdgeCases         []struct {
+		Alg                 string                 `json:"alg"`
+		Domain              string                 `json:"domain"`
+		DiffContent         string                 `json:"diffContent"`
+		DiffSHA256          string                 `json:"diffSha256"`
+		TestSeedB64URL      string                 `json:"testSeedB64Url"`
+		PublicKeyB64URL     string                 `json:"publicKeyB64Url"`
+		SignatureB64URL     string                 `json:"signatureB64Url"`
+		CanonicalJCSPayload string                 `json:"canonicalJcsPayload"`
+		SigningInputUTF8    string                 `json:"signingInputUtf8"`
+		SigningInputSHA256  string                 `json:"signingInputSha256Hex"`
+		Attestation         HubApprovalAttestation `json:"attestation"`
+		JCSEdgeCases        []struct {
 			ID          string          `json:"id"`
 			Input       json.RawMessage `json:"input"`
 			ExpectedJCS string          `json:"expectedJcs"`

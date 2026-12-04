@@ -2,29 +2,35 @@ package uiapp
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/veritaswiki/animus/desktop/internal/daemon"
+	"github.com/veritaswiki/animus/desktop/internal/i18n"
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 )
 
 func (s *Studio) refreshNoemaTopology() {
+	loc := s.activeLocale()
 	if s.client.Mode() == daemon.ModeOffline {
-		s.setNotice(ToneInfo, "NOEMA Field showing offline showcase ("+s.noemaStatusSummary()+")")
+		epoch := uint64(0)
+		if s.noemaTopology != nil {
+			epoch = s.noemaTopology.CurrentFencingEpoch
+		}
+		s.setNotice(ToneInfo, i18n.T(loc, "notice.noema_offline", epoch, s.noemaActiveLocusCount()))
 		return
 	}
 	s.runAsync(8*time.Second, func(ctx context.Context) {
 		topo, err := s.client.GetNoemaTopology(ctx)
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			if err != nil {
-				s.setNotice(ToneWarning, "NOEMA topology sync failed: "+err.Error())
+				s.setNotice(ToneWarning, i18n.T(loc, "notice.noema_sync_failed", err.Error()))
 				return
 			}
 			s.noemaLive = true
 			s.applyNoemaTopology(topo)
-			s.setNotice(ToneSuccess, fmt.Sprintf("NOEMA synced: Epoch #%d · %d active loci", topo.CurrentFencingEpoch, s.noemaActiveLocusCount()))
+			s.setNotice(ToneSuccess, i18n.T(loc, "notice.noema_synced", topo.CurrentFencingEpoch, s.noemaActiveLocusCount()))
 		})
 	})
 }
@@ -37,9 +43,10 @@ func (s *Studio) spawnNoemaLoci(count uint16, role protocol.LocusRole) {
 		role = protocol.LocusRoleFork
 	}
 
+	loc := s.activeLocale()
 	if s.client.Mode() == daemon.ModeOffline {
 		spawned := s.simulateOfflineNoemaSpawn(count, role)
-		s.setNotice(ToneSuccess, fmt.Sprintf("Spawned +%d %s locus/loci (offline showcase · %d active)", spawned, role, s.noemaActiveLocusCount()))
+		s.setNotice(ToneSuccess, i18n.T(loc, "notice.noema_spawned", spawned, localizedLocusRole(loc, role), s.noemaActiveLocusCount()))
 		return
 	}
 
@@ -60,9 +67,10 @@ func (s *Studio) spawnNoemaLoci(count uint16, role protocol.LocusRole) {
 			refreshed, _ = s.client.GetNoemaTopology(ctx)
 		}
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			s.noemaBusy = false
 			if err != nil {
-				s.setNotice(ToneDanger, fmt.Sprintf("NOEMA spawn +%d %s failed: %s", count, role, err.Error()))
+				s.setNotice(ToneDanger, i18n.T(loc, "notice.noema_spawn_failed", count, localizedLocusRole(loc, role), err.Error()))
 				return
 			}
 			s.noemaLive = true
@@ -77,7 +85,7 @@ func (s *Studio) spawnNoemaLoci(count uint16, role protocol.LocusRole) {
 			if resp != nil && len(resp.Spawned) > 0 {
 				n = len(resp.Spawned)
 			}
-			s.setNotice(ToneSuccess, fmt.Sprintf("Spawned +%d %s locus/loci · %d active", n, role, s.noemaActiveLocusCount()))
+			s.setNotice(ToneSuccess, i18n.T(loc, "notice.noema_spawned", n, localizedLocusRole(loc, role), s.noemaActiveLocusCount()))
 		})
 	})
 }
@@ -88,16 +96,17 @@ func (s *Studio) promoteNoemaLocus(locusID string) {
 		return
 	}
 
+	loc := s.activeLocale()
 	if s.client.Mode() == daemon.ModeOffline {
 		if ok := s.simulateOfflineNoemaPromote(locusID); !ok {
-			s.setNotice(ToneWarning, "Unable to promote locus "+locusID)
+			s.setNotice(ToneWarning, i18n.T(loc, "notice.noema_promote_failed", locusID, i18n.T(loc, "common.none")))
 			return
 		}
-		s.setNotice(ToneSuccess, fmt.Sprintf("Promoted %s -> PRIME (Epoch #%d)", locusID, s.noemaTopology.CurrentFencingEpoch))
+		s.setNotice(ToneSuccess, i18n.T(loc, "notice.noema_promoted", locusID, s.noemaTopology.CurrentFencingEpoch))
 		return
 	}
 
-	req := protocol.DefaultLocusPromoteRequest("Operator promoted locus via Desktop NOEMA Workbench")
+	req := protocol.DefaultLocusPromoteRequest("Operator promoted locus via Desktop Workbench")
 	s.noemaBusy = true
 	s.runAsync(12*time.Second, func(ctx context.Context) {
 		resp, err := s.client.PromoteNoemaLocus(ctx, locusID, &req)
@@ -106,9 +115,10 @@ func (s *Studio) promoteNoemaLocus(locusID string) {
 			refreshed, _ = s.client.GetNoemaTopology(ctx)
 		}
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			s.noemaBusy = false
 			if err != nil {
-				s.setNotice(ToneDanger, fmt.Sprintf("Promote %s failed: %s", locusID, err.Error()))
+				s.setNotice(ToneDanger, i18n.T(loc, "notice.noema_promote_failed", locusID, err.Error()))
 				return
 			}
 			s.noemaLive = true
@@ -121,7 +131,7 @@ func (s *Studio) promoteNoemaLocus(locusID string) {
 			if resp != nil {
 				epoch = resp.Lease.FencingEpoch
 			}
-			s.setNotice(ToneSuccess, fmt.Sprintf("Promoted %s -> PRIME (Epoch #%d)", locusID, epoch))
+			s.setNotice(ToneSuccess, i18n.T(loc, "notice.noema_promoted", locusID, epoch))
 		})
 	})
 }
@@ -149,16 +159,17 @@ func (s *Studio) retireNoemaLocus(locusID string) {
 		return
 	}
 
+	loc := s.activeLocale()
 	if s.client.Mode() == daemon.ModeOffline {
 		if ok := s.simulateOfflineNoemaRetire(locusID); !ok {
-			s.setNotice(ToneWarning, "Cannot retire sovereign Prime locus "+locusID)
+			s.setNotice(ToneWarning, i18n.T(loc, "notice.noema_retire_prime", locusID))
 			return
 		}
-		s.setNotice(ToneSuccess, fmt.Sprintf("Retired locus %s (%d active remaining)", locusID, s.noemaActiveLocusCount()))
+		s.setNotice(ToneSuccess, i18n.T(loc, "notice.noema_retired", locusID, s.noemaActiveLocusCount()))
 		return
 	}
 
-	req := protocol.DefaultLocusRetireRequest("Operator retired locus via Desktop NOEMA Workbench")
+	req := protocol.DefaultLocusRetireRequest("Operator retired locus via Desktop Workbench")
 	s.noemaBusy = true
 	s.runAsync(12*time.Second, func(ctx context.Context) {
 		resp, err := s.client.RetireNoemaLocus(ctx, locusID, &req)
@@ -167,9 +178,10 @@ func (s *Studio) retireNoemaLocus(locusID string) {
 			refreshed, _ = s.client.GetNoemaTopology(ctx)
 		}
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			s.noemaBusy = false
 			if err != nil {
-				s.setNotice(ToneDanger, fmt.Sprintf("Retire %s failed: %s", locusID, err.Error()))
+				s.setNotice(ToneDanger, i18n.T(loc, "notice.noema_retire_failed", locusID, err.Error()))
 				return
 			}
 			s.noemaLive = true
@@ -184,23 +196,24 @@ func (s *Studio) retireNoemaLocus(locusID string) {
 				}
 				s.noemaTopology.TotalParallelLoci = resp.RemainingActiveLoci
 			}
-			s.setNotice(ToneSuccess, fmt.Sprintf("Retired locus %s (%d active remaining)", locusID, s.noemaActiveLocusCount()))
+			s.setNotice(ToneSuccess, i18n.T(loc, "notice.noema_retired", locusID, s.noemaActiveLocusCount()))
 		})
 	})
 }
 
 func (s *Studio) triggerMitosisUpgrade(simulateFailure bool) {
+	loc := s.activeLocale()
 	if s.client.Mode() == daemon.ModeOffline {
 		run := s.simulateOfflineMitosisUpgrade(simulateFailure)
 		tone := ToneSuccess
 		if run.RolledBack {
 			tone = ToneWarning
 		}
-		s.setNotice(tone, fmt.Sprintf("Mitosis %s: %s (dropped=%d, %dms)", run.RunID, run.Stage.DisplayLabel(), run.DroppedRequests, run.HandoverLatencyMs))
+		s.setNotice(tone, i18n.T(loc, "notice.mitosis_done", run.RunID, run.Stage.DisplayLabel(), run.DroppedRequests, run.HandoverLatencyMs))
 		return
 	}
 
-	reason := "Zero-downtime NOEMA Living Mitosis hot upgrade from Desktop Studio"
+	reason := "Zero-downtime handover upgrade from Desktop Studio"
 	if simulateFailure {
 		reason = "Simulated primary failure rollback verification from Desktop Studio"
 	}
@@ -214,9 +227,10 @@ func (s *Studio) triggerMitosisUpgrade(simulateFailure bool) {
 			refreshed, _ = s.client.GetNoemaTopology(ctx)
 		}
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			s.noemaBusy = false
 			if err != nil {
-				s.setNotice(ToneDanger, "Living Mitosis upgrade failed: "+err.Error())
+				s.setNotice(ToneDanger, i18n.T(loc, "notice.mitosis_failed", err.Error()))
 				return
 			}
 			s.noemaLive = true
@@ -234,7 +248,7 @@ func (s *Studio) triggerMitosisUpgrade(simulateFailure bool) {
 				} else if !run.IsZeroDowntime() {
 					tone = ToneDanger
 				}
-				s.setNotice(tone, fmt.Sprintf("Mitosis %s: %s (dropped=%d, %dms)", run.RunID, run.Stage.DisplayLabel(), run.DroppedRequests, run.HandoverLatencyMs))
+				s.setNotice(tone, i18n.T(loc, "notice.mitosis_done", run.RunID, run.Stage.DisplayLabel(), run.DroppedRequests, run.HandoverLatencyMs))
 			}
 		})
 	})

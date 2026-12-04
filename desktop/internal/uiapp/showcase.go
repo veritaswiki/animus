@@ -15,32 +15,32 @@ func defaultFleetTargets(spec channel.Spec) []daemon.Target {
 	return []daemon.Target{
 		{
 			ID:          "local-uds",
-			Name:        "Local Daemon (0600 UDS)",
+			Name:        "Local Socket (0600)",
 			Mode:        daemon.ModeUDS,
 			Channel:     spec.Channel,
 			Address:     spec.UDSSocketPath,
-			Description: "Zero-network channel-isolated Unix socket",
+			Description: "Channel-isolated local Unix socket",
 		},
 		{
 			ID:          "local-http",
-			Name:        fmt.Sprintf("Local HTTP+SSE (:%d)", spec.HTTPPort),
+			Name:        fmt.Sprintf("Local HTTP (:%d)", spec.HTTPPort),
 			Mode:        daemon.ModeHTTP,
 			Channel:     spec.Channel,
 			Address:     "http://" + spec.HTTPBindAddr,
-			Description: "Loopback HTTP/2 + SSE fallback",
+			Description: "Loopback HTTP + SSE fallback",
 		},
 		{
 			ID:          "relay-app",
-			Name:        "app.animus.wiki A2A Relay",
+			Name:        "Cloud Relay",
 			Mode:        daemon.ModeRelay,
 			Channel:     spec.Channel,
 			Address:     spec.DefaultRelayOrigin,
-			Description: "Cloudflare Durable Objects A2A v1.0.1 hub",
+			Description: "Encrypted remote hub",
 		},
 	}
 }
 
-// seedShowcaseSession populates deterministic offline demo fixtures completely isolated
+// seedShowcaseSession populates deterministic offline preview fixtures completely isolated
 // from the production connection/event state machine.
 func (s *Studio) seedShowcaseSession() {
 	now := time.Now().UTC()
@@ -54,7 +54,7 @@ func (s *Studio) seedShowcaseSession() {
 		"     }",
 		"-    StopDecision::Allow",
 		"+    if ctx.genui_mode != GenUiMode::Plain && !ctx.ui_emitted {",
-		"+        return StopDecision::Continue(\"Emit Tier 1 CardSchema via animus_render_ui\");",
+		"+        return StopDecision::Continue(\"Emit structured card via animus_render_ui\");",
 		"+    }",
 		"+    StopDecision::Allow",
 		" }",
@@ -62,28 +62,28 @@ func (s *Studio) seedShowcaseSession() {
 
 	showcaseCard := &protocol.CardSchema{
 		SchemaVersion: "1.0",
-		Title:         protocol.Ptr("Animus Studio · Always-On Generative UI"),
-		Subtitle:      protocol.Ptr(fmt.Sprintf("Channel %s (%s) · Native GPU Tier 1 Showcase", s.spec.Channel, s.spec.MacOSBundleID)),
+		Title:         protocol.Ptr("Workspace Overview & Verification"),
+		Subtitle:      protocol.Ptr(fmt.Sprintf("%s · %s", s.spec.DisplayName, s.spec.HTTPBindAddr)),
 		Blocks: []protocol.CardBlock{
 			{
 				Type:     protocol.BlockTypeSummary,
-				Headline: "Dual-Channel Native GPU Shell Ready",
-				Body:     "Zero-CGO MyGo v0.9.1 UI bound exclusively to this channel's isolated profile, UDS socket, and release tag prefix.",
+				Headline: "Native GPU Workbench Ready",
+				Body:     "Channel-isolated desktop session with progressive reasoning disclosure, structured tool timelines, and guarded change review.",
 				Severity: &sevSuccess,
-				Badges:   []string{string(s.spec.Channel), s.spec.MacOSBundleID, "strict_genui"},
+				Badges:   []string{string(s.spec.Channel), "isolated"},
 			},
 			{
 				Type: protocol.BlockTypeKpiRow,
 				Items: []protocol.KpiItem{
-					{Label: "Channel Port", Value: fmt.Sprintf(":%d", s.spec.HTTPPort), Delta: protocol.Ptr("isolated"), Tone: protocol.KpiTonePositive},
-					{Label: "KV Cache Hit", Value: "86.4%", Delta: protocol.Ptr("+4.2%"), Tone: protocol.KpiTonePositive},
-					{Label: "Revert Rate", Value: "4.0%", Delta: protocol.Ptr("<=15% gate"), Tone: protocol.KpiToneNeutral},
-					{Label: "Tier 1 Budget", Value: "142 tok", Delta: protocol.Ptr("native GPU"), Tone: protocol.KpiTonePositive},
+					{Label: "Local Port", Value: fmt.Sprintf(":%d", s.spec.HTTPPort), Delta: protocol.Ptr("isolated"), Tone: protocol.KpiTonePositive},
+					{Label: "Cache Hit", Value: "86.4%", Delta: protocol.Ptr("+4.2%"), Tone: protocol.KpiTonePositive},
+					{Label: "Revert Rate", Value: "4.0%", Delta: protocol.Ptr("<=15%"), Tone: protocol.KpiToneNeutral},
+					{Label: "Latency p99", Value: "14ms", Delta: protocol.Ptr("native"), Tone: protocol.KpiTonePositive},
 				},
 			},
 			{
 				Type:            protocol.BlockTypeCompareTable,
-				Caption:         protocol.Ptr("Hard Dual-Channel Isolation Matrix"),
+				Caption:         protocol.Ptr("Dual-Channel Physical Isolation"),
 				Columns:         []string{"Dimension", "Dev Channel", "Stable Channel"},
 				HighlightColumn: protocol.Ptr(1),
 				Rows: [][]string{
@@ -96,8 +96,8 @@ func (s *Studio) seedShowcaseSession() {
 			{
 				Type:            protocol.BlockTypeDiffApproval,
 				ProposalID:      "evo-stop-001",
-				Title:           "Enforce Stop Hook GenUI Continuation Guard",
-				Summary:         "Requires Tier 1 CardSchema emission in strict_genui mode when terminationReason == NO_TOOL_CALL.",
+				Title:           "Enforce Stop Hook Structured Output Guard",
+				Summary:         "Requires structured card emission when a final turn concludes without a tool call.",
 				Lane:            protocol.ApprovalLaneGuarded,
 				ApproveActionID: "approve:evo-stop-001",
 				RejectActionID:  "reject:evo-stop-001",
@@ -116,8 +116,8 @@ func (s *Studio) seedShowcaseSession() {
 				ActiveReworkRounds: 0,
 				Nodes: []protocol.DagNodeView{
 					{NodeID: "n1", Label: "privacy-gate", Kind: protocol.DagNodeKindCode, State: protocol.DagNodeStateSucceeded, ReworkRound: 0},
-					{NodeID: "n2", Label: "mygo-vet-check", Kind: protocol.DagNodeKindCode, State: protocol.DagNodeStateSucceeded, ReworkRound: 0},
-					{NodeID: "n3", Label: "acp-review", Kind: protocol.DagNodeKindAgent, State: protocol.DagNodeStateRunning, ReworkRound: 1},
+					{NodeID: "n2", Label: "vet-check", Kind: protocol.DagNodeKindCode, State: protocol.DagNodeStateSucceeded, ReworkRound: 0},
+					{NodeID: "n3", Label: "review-agent", Kind: protocol.DagNodeKindAgent, State: protocol.DagNodeStateRunning, ReworkRound: 1},
 				},
 			},
 			{
@@ -130,9 +130,9 @@ func (s *Studio) seedShowcaseSession() {
 			{
 				Type: protocol.BlockTypeActionBar,
 				Actions: []protocol.ActionButton{
-					{ID: "reconnect-daemon", Label: "Probe Local UDS", Style: protocol.ActionStylePrimary},
-					{ID: "trigger-rollover", Label: "Context Rollover", Style: protocol.ActionStyleSecondary},
-					{ID: "inspect-fleet", Label: "Open A2A Fleet", Style: protocol.ActionStyleGhost},
+					{ID: "reconnect-daemon", Label: "Reconnect Local Service", Style: protocol.ActionStylePrimary},
+					{ID: "trigger-rollover", Label: "Context Handoff", Style: protocol.ActionStyleSecondary},
+					{ID: "inspect-field", Label: "Inspect Field", Style: protocol.ActionStyleGhost},
 				},
 			},
 		},
@@ -140,8 +140,8 @@ func (s *Studio) seedShowcaseSession() {
 
 	sparkHTML := `<div style="display:flex;flex-direction:column;gap:8px;">
   <div style="display:flex;justify-content:space-between;align-items:center;">
-    <strong style="font-size:13px;">ACP Turn Latency Sparkline (Offline SVG)</strong>
-    <span style="font-size:11px;opacity:0.75;">p99 14.2 ms · Untrusted Sandbox</span>
+    <strong style="font-size:13px;">Turn Latency Sparkline</strong>
+    <span style="font-size:11px;opacity:0.75;">p99 14.2 ms</span>
   </div>
   <svg viewBox="0 0 360 72" style="width:100%;height:72px;">
     <polyline fill="none" stroke="#0891b2" stroke-width="2.5" points="4,56 52,44 104,48 156,28 208,32 260,18 312,24 356,14"/>
@@ -149,15 +149,15 @@ func (s *Studio) seedShowcaseSession() {
   </svg>
   <button onclick="fetch('/_animus/action',{method:'POST',body:JSON.stringify({actionId:'refresh_metrics',cmd:'refresh_metrics'})})"
     style="align-self:flex-start;padding:5px 10px;border-radius:6px;border:1px solid #0891b2;background:#0891b2;color:#fff;cursor:pointer;font-size:12px;">
-    Emit Action to Host
+    Refresh Metrics
   </button>
 </div>`
 	widgetEntry, _ := s.widgetHost.Spawn("w-latency-sparkline", protocol.Tier2Widget{
 		Kind:        protocol.Tier2KindHtmlWidget,
-		Title:       "Tier 2 Sandbox · Turn Latency Sparkline",
+		Title:       "Turn Latency Sparkline",
 		HTML:        sparkHTML,
 		MaxHeightPx: protocol.Ptr(uint32(170)),
-		Summary:     "Offline SVG latency sparkline rendered in PageOptions{Untrusted: true}",
+		Summary:     "Offline SVG latency sparkline rendered in isolated preview sandbox.",
 	}, s.handleWidgetAction)
 
 	artKindCard := protocol.UiArtifactKindCardSchema
@@ -165,7 +165,11 @@ func (s *Studio) seedShowcaseSession() {
 	welcome := &SessionRecord{
 		Key:       "sess-welcome",
 		ID:        "sess-welcome",
-		Title:     "Workspace Bootstrap & GenUI",
+		Title:     "Workspace Bootstrap",
+		HostLabel: "local-" + string(s.spec.Channel),
+		Branch:    "main",
+		UpdatedAt: now.Format("15:04"),
+		Status:    "completed",
 		GenUiMode: protocol.GenUiModeStrict,
 		Meter: protocol.ContextMeter{
 			SessionID:           "sess-welcome",
@@ -180,10 +184,51 @@ func (s *Studio) seedShowcaseSession() {
 			{
 				ID:        "msg-intro",
 				Kind:      TimelineMarkdown,
+				TurnID:    "sess-welcome:turn-1",
 				Author:    "Animus",
 				Timestamp: now.Format("15:04"),
-				Markdown:  fmt.Sprintf("### Welcome to **%s** (`%s`)\n\nConnected to native GPU compositor (`package ui`, `CGO_ENABLED=0`). Every turn emits declarative **Tier 1 `CardSchema`** cards natively and isolates bespoke **Tier 2 widgets** inside `ui.WebView(Untrusted)` over `widget://<id>/`.", s.spec.DisplayName, s.spec.Channel),
-				Done:      true,
+				Thinking: &ThinkingBlock{
+					TurnID:      "sess-welcome:turn-1",
+					Summary:     "Verified channel isolation and native workspace readiness",
+					FullText:    "Checked local channel profile, confirmed zero-CGO native GPU compositor, and validated offline preview fixtures.",
+					DurationMs:  1240,
+					ElapsedMs:   1240,
+					FullTextLen: 118,
+					Active:      false,
+				},
+				ToolGroups: []*ToolActivityGroupState{
+					{
+						GroupID:        "grp-bootstrap-01",
+						TurnID:         "sess-welcome:turn-1",
+						Status:         "completed",
+						SemanticLabel:  "Read 1 file, ran 1 check",
+						CompletedCount: 2,
+						TotalCount:     2,
+						DurationMs:     740,
+						Steps: []protocol.ToolActivityStep{
+							{
+								StepID:     "step-boot-01",
+								Category:   "read",
+								Title:      "Inspect channel isolation spec",
+								Target:     protocol.Ptr("desktop/internal/channel/channel.go"),
+								Status:     "completed",
+								DurationMs: 90,
+							},
+							{
+								StepID:      "step-boot-02",
+								Category:    "test",
+								Title:       "Verify contract parity suite",
+								Target:      protocol.Ptr("desktop/internal/protocol"),
+								Status:      "completed",
+								ExitCode:    protocol.Ptr(0),
+								DiffSummary: protocol.Ptr("+4 -1"),
+								DurationMs:  650,
+							},
+						},
+					},
+				},
+				Markdown: fmt.Sprintf("### %s\n\nWorkspace initialized for the **%s** channel. Use **⌘K** for quick commands, **⌘,** for Settings, or **⌘⇧\\** to toggle the Context Studio.", s.spec.DisplayName, s.spec.Channel),
+				Done:     true,
 			},
 			{
 				ID:        "card-showcase",
@@ -192,7 +237,7 @@ func (s *Studio) seedShowcaseSession() {
 				Timestamp: now.Format("15:04"),
 				ArtifactRef: &protocol.UiArtifactRef{
 					UiArtifactID: "ui-card-showcase",
-					Summary:      "All 7 Tier 1 native CardBlock primitives",
+					Summary:      "Native structured workspace overview card",
 					Kind:         &artKindCard,
 				},
 				Card: showcaseCard,
@@ -205,7 +250,7 @@ func (s *Studio) seedShowcaseSession() {
 				Timestamp: now.Format("15:04"),
 				ArtifactRef: &protocol.UiArtifactRef{
 					UiArtifactID: "w-latency-sparkline",
-					Summary:      "Offline SVG latency sparkline (HTML never stored in trajectory)",
+					Summary:      "Offline SVG latency sparkline",
 					Kind:         &artKindHtml,
 				},
 				WidgetEntry: widgetEntry,
@@ -219,14 +264,14 @@ func (s *Studio) seedShowcaseSession() {
 		{
 			ProposalID:       "evo-stop-001",
 			Component:        protocol.GeneC8,
-			Title:            "Stop Hook GenUI Gate",
-			Rationale:        "Ensures strict_genui turns never finish with plain prose alone while respecting continuationActive to prevent loops.",
+			Title:            "Stop Hook Structured Output Gate",
+			Rationale:        "Ensures rich-card turns never finish with plain prose alone while preventing continuation loops.",
 			TargetPath:       "crates/animus-hook/src/stop.rs",
 			UnifiedDiff:      sampleDiff,
 			Lane:             protocol.ApprovalLaneGuarded,
 			Verdict:          protocol.VerdictAttributed,
 			Experimental:     true,
-			QuantifiedGoal:   "0% missed Tier 1 card turns over 50 sessions",
+			QuantifiedGoal:   "0% missed structured turns over 50 sessions",
 			KillDate:         now.Add(14 * 24 * time.Hour),
 			RevertRate:       0.04,
 			ParentCASHash:    "sha256:9f2a10c4",
@@ -240,8 +285,8 @@ func (s *Studio) seedShowcaseSession() {
 	})
 
 	s.activeAgentCard = &protocol.AgentCard{
-		Name:        fmt.Sprintf("Animus Harness (%s)", s.spec.Channel),
-		Description: "Self-evolving Antigravity ACP + Always-On Generative UI Harness",
+		Name:        fmt.Sprintf("Animus Service (%s)", s.spec.Channel),
+		Description: "Local multi-agent orchestration service",
 		Version:     s.version,
 		SupportedInterfaces: []protocol.AgentInterface{
 			{URL: "http://" + s.spec.HTTPBindAddr + "/a2a", ProtocolBinding: "JSONRPC", ProtocolVersion: protocol.A2AWireVersion},
@@ -251,9 +296,9 @@ func (s *Studio) seedShowcaseSession() {
 			Streaming:         protocol.Ptr(true),
 			ExtendedAgentCard: protocol.Ptr(true),
 			Extensions: []protocol.AgentExtension{
-				{URI: protocol.ExtGenUIV1, Description: protocol.Ptr("Tier 1/2 Always-On GenUI")},
-				{URI: protocol.ExtGuardedApproval, Description: protocol.Ptr("HITL Diff Approval")},
-				{URI: protocol.ExtOpsControlV1, Description: protocol.Ptr("Channel-Isolated Ops Control")},
+				{URI: protocol.ExtGenUIV1, Description: protocol.Ptr("Structured Cards & Sandboxed Previews")},
+				{URI: protocol.ExtGuardedApproval, Description: protocol.Ptr("Guarded Diff Approval")},
+				{URI: protocol.ExtOpsControlV1, Description: protocol.Ptr("Channel-Isolated Operations")},
 			},
 		},
 		DefaultInputModes:  []string{"text/plain", "application/json"},
@@ -271,21 +316,21 @@ func buildOfflineEchoItem(spec channel.Spec, mode protocol.GenUiMode, text, nowL
 			Kind:      TimelineMarkdown,
 			Author:    "Animus",
 			Timestamp: nowLabel,
-			Markdown:  fmt.Sprintf("Offline plain response for `%s`. Start `%s` to enable live ACP execution.", text, spec.DaemonBinaryName),
+			Markdown:  fmt.Sprintf("Offline preview reply for `%s`. Start `%s` for live execution.", text, spec.DaemonBinaryName),
 			Done:      true,
 		}
 	}
 	sev := protocol.SeverityInfo
 	replyCard := &protocol.CardSchema{
 		SchemaVersion: "1.0",
-		Title:         protocol.Ptr("Offline Echo Card"),
+		Title:         protocol.Ptr("Offline Preview Response"),
 		Blocks: []protocol.CardBlock{
 			{
 				Type:     protocol.BlockTypeSummary,
-				Headline: "Prompt Queued (Local Daemon Offline)",
-				Body:     fmt.Sprintf("Captured prompt in `%s` mode: %q. Start `%s` to stream live Antigravity ACP responses.", mode, text, spec.DaemonBinaryName),
+				Headline: "Message Captured (Local Service Offline)",
+				Body:     fmt.Sprintf("Captured message: %q. Start `%s` to run live responses.", text, spec.DaemonBinaryName),
 				Severity: &sev,
-				Badges:   []string{string(spec.Channel), string(mode)},
+				Badges:   []string{string(spec.Channel)},
 			},
 		},
 	}
@@ -304,13 +349,13 @@ func buildOfflineRolloverEvent(oldID string, sessionCount int) protocol.DaemonSt
 		Event:          protocol.EventSessionRollover,
 		OldSessionID:   oldID,
 		NewSessionID:   fmt.Sprintf("sess-r%d", sessionCount+1),
-		HandoffSummary: "Compacted working_context.md and reset KV prompt prefix cleanly.",
+		HandoffSummary: "Compacted working context and refreshed the prompt cache prefix cleanly.",
 	}
 }
 
 func buildOfflineA2ATask(target string, taskCount int) *protocol.Task {
 	return &protocol.Task{
-		ID: fmt.Sprintf("a2a-%s-%d", target, taskCount+1),
+		ID: fmt.Sprintf("task-%s-%d", target, taskCount+1),
 		Status: protocol.TaskStatus{
 			State: protocol.TaskStateSubmitted,
 		},

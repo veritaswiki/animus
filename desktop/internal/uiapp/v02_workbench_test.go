@@ -33,27 +33,31 @@ func loadV02GoldenDoc(t *testing.T) map[string]json.RawMessage {
 	return doc
 }
 
-func TestV02MeshTopologyHostExpandAgentSwitchAndTargetPill(t *testing.T) {
+func TestV02MeshTopologyHostExpandAgentSwitchAndComposerDock(t *testing.T) {
 	studio := newTestStudio(t, channel.Dev)
 	defer studio.Close()
 
-	tt := ui.NewTester(studio.View, 1360, 860)
+	// Use tall viewport so Field hosts & agents and Composer dock are all visible.
+	tt := ui.NewTester(studio.View, 1360, 1600)
 
-	// Initial state locks local-dev + antigravity and displays target pill and control bar.
-	if !tt.HasText("AGENT MESH") {
-		t.Fatalf("missing AGENT MESH section in rail: %v", tt.Texts())
-	}
-	if !tt.HasText("[local-dev · antigravity · sess-welcome]") {
-		t.Fatalf("missing initial locked target pill in canvas: %v", tt.Texts())
+	// Composer dock contains integrated Target selector and Prompt/Steer/Interrupt/Fork verbs.
+	if !tt.HasText("local-dev · Antigravity") {
+		t.Fatalf("missing initial locked target in composer dock: %v", tt.Texts())
 	}
 	for _, verb := range []string{"Prompt", "Steer", "Interrupt", "Fork"} {
 		if !tt.HasText(verb) {
-			t.Fatalf("missing Mesh control verb button %q", verb)
+			t.Fatalf("missing composer mode verb %q", verb)
 		}
 	}
 
-	// Click remote host worker-01 to expand its discovered ACP agents (antigravity, pi, opencode, custom).
-	if err := tt.Click("▸ worker-01"); err != nil {
+	// Switch to Field panel to expand remote host worker-01 and pick opencode.
+	if err := tt.Click("Field"); err != nil {
+		t.Fatalf("click Field tab: %v", err)
+	}
+	if !tt.HasText("Hosts & Agents") {
+		t.Fatalf("missing Hosts & Agents section in Field panel: %v", tt.Texts())
+	}
+	if err := tt.Click("worker-01"); err != nil {
 		t.Fatalf("click remote host worker-01: %v", err)
 	}
 	for _, prov := range []string{"pi", "opencode", "custom"} {
@@ -61,8 +65,6 @@ func TestV02MeshTopologyHostExpandAgentSwitchAndTargetPill(t *testing.T) {
 			t.Fatalf("expected expanded remote agent provider %q after clicking worker-01", prov)
 		}
 	}
-
-	// Click opencode agent to lock target in one click.
 	if err := tt.Click("opencode"); err != nil {
 		t.Fatalf("click opencode agent: %v", err)
 	}
@@ -70,11 +72,11 @@ func TestV02MeshTopologyHostExpandAgentSwitchAndTargetPill(t *testing.T) {
 	if snap.SelectedMeshHostID != "worker-01" || snap.SelectedMeshProvider != protocol.AcpProviderOpenCode {
 		t.Fatalf("unexpected locked mesh target: %+v", snap)
 	}
-	if !tt.HasText("[worker-01 · opencode · sess-welcome]") {
-		t.Fatalf("target pill did not update after agent switch: %v", tt.Texts())
+	if !tt.HasText("worker-01 · OpenCode") {
+		t.Fatalf("composer target did not update after agent switch: %v", tt.Texts())
 	}
 
-	// Click Fork in offline preview mode -> creates forked session + renders GenUI summary card.
+	// Click Fork in composer dock -> creates forked session + renders GenUI summary card.
 	if err := tt.Click("Fork"); err != nil {
 		t.Fatalf("click Fork: %v", err)
 	}
@@ -131,13 +133,11 @@ func TestV02MeshLiveDispatchControlBarAndGenUiCardFlow(t *testing.T) {
 	}()
 	studio.client.UseHTTP(srv.URL, daemon.ModeHTTP, "")
 
-	// Sync live v0.2.0 metadata from daemon.
 	studio.syncConnectedDaemonMetadata(context.Background())
 	waitCondition(t, 2*time.Second, "live Mesh hosts synced", func() bool {
 		return studio.Snapshot().MeshConnected && studio.Snapshot().SelectedMeshHostID == "host-01"
 	})
 
-	// Send prompt -> routes via POST /api/v1/mesh/dispatch and renders returned GenUiCard.
 	studio.sendUserMessage("Audit cross-host protocol invariants")
 	waitCondition(t, 2*time.Second, "Mesh dispatch card rendered into timeline", func() bool {
 		found := false
@@ -151,7 +151,6 @@ func TestV02MeshLiveDispatchControlBarAndGenUiCardFlow(t *testing.T) {
 		return found
 	})
 
-	// Switch to Steer, send steering prompt -> routes via ControlMeshSession /steer.
 	studio.setMeshComposerVerb(protocol.MeshActionSteer)
 	studio.sendUserMessage("Focus strictly on schema budget bounds")
 	studio.controlActiveMeshSession(protocol.MeshActionInterrupt)
@@ -176,7 +175,7 @@ func TestV02MeshLiveDispatchControlBarAndGenUiCardFlow(t *testing.T) {
 	}
 }
 
-func TestV02AiMemoryDashboardTabAndDryRunDecay(t *testing.T) {
+func TestV02MemoryInApprovalsPanelAndDryRunDecay(t *testing.T) {
 	golden := loadV02GoldenDoc(t)
 	var decayCalled bool
 	var decayDryRun bool
@@ -202,41 +201,50 @@ func TestV02AiMemoryDashboardTabAndDryRunDecay(t *testing.T) {
 	}()
 	studio.client.UseHTTP(srv.URL, daemon.ModeHTTP, "")
 
-	tt := ui.NewTester(studio.View, 1360, 860)
-	if err := tt.Click("AI Memory"); err != nil {
-		t.Fatalf("click AI Memory tab: %v", err)
+	tt := ui.NewTester(studio.View, 1360, 1500)
+	if err := tt.Click("Approvals"); err != nil {
+		t.Fatalf("click Approvals tab: %v", err)
 	}
 
 	for _, want := range []string{
-		"Hot Working Attention Frame",
-		"KV-CACHE STABLE",
+		"Pending Approvals",
+		"Active Memory",
+		"Prefix Stable",
 		"/ 3072 B",
-		"Causal Memory Graph",
+		"Verified Lessons",
 		"Verify Ed25519 signature before consuming single-use nonce",
-		"4 prevented",
-		"Run Decay (Dry-Run)",
+		"Run Memory Cleanup (Dry-Run)",
+		"Permission Boundaries",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("AI Memory tab missing %q (texts: %v)", want, tt.Texts())
+			t.Fatalf("Approvals panel missing %q (texts: %v)", want, tt.Texts())
 		}
 	}
 
-	if err := tt.Click("Run Decay (Dry-Run)"); err != nil {
-		t.Fatalf("click Run Decay (Dry-Run): %v", err)
+	// Expand active memory snippets on demand.
+	if err := tt.Click("Inspect Memory Snippets"); err != nil {
+		t.Fatalf("click Inspect Memory Snippets: %v", err)
+	}
+	if !tt.HasText("gene://c1/identity") {
+		t.Fatalf("expected memory snippet source ref after expanding")
+	}
+
+	if err := tt.Click("Run Memory Cleanup (Dry-Run)"); err != nil {
+		t.Fatalf("click Run Memory Cleanup: %v", err)
 	}
 	waitCondition(t, 2*time.Second, "dry-run decay report received", func() bool {
 		return studio.Snapshot().NoticeLevel == ToneSuccess && decayCalled
 	})
 	if !decayDryRun {
-		t.Fatal("Run Decay (Dry-Run) must send dryRun=true")
+		t.Fatal("Run Memory Cleanup (Dry-Run) must send dryRun=true")
 	}
 	tt.Advance(50 * time.Millisecond)
-	if !tt.HasText("Last Decay Report") || !tt.HasText("DRY-RUN") {
-		t.Fatalf("expected Last Decay Report rendered after decay call")
+	if !tt.HasText("Last Cleanup Report") || !tt.HasText("Dry-Run") {
+		t.Fatalf("expected Last Cleanup Report rendered after decay call")
 	}
 }
 
-func TestV02SelfPrCenterGatesHotReloadAndGuardedApprove(t *testing.T) {
+func TestV02SelfPrCenterInChangesPanelHotReloadAndGuardedApprove(t *testing.T) {
 	golden := loadV02GoldenDoc(t)
 
 	var (
@@ -278,24 +286,24 @@ func TestV02SelfPrCenterGatesHotReloadAndGuardedApprove(t *testing.T) {
 	}()
 	studio.client.UseHTTP(srv.URL, daemon.ModeHTTP, "")
 
-	tt := ui.NewTester(studio.View, 1360, 860)
-	if err := tt.Click("Self-Evolution"); err != nil {
-		t.Fatalf("click Self-Evolution tab: %v", err)
+	tt := ui.NewTester(studio.View, 1360, 1200)
+	if err := tt.Click("Changes"); err != nil {
+		t.Fatalf("click Changes tab: %v", err)
 	}
 
 	for _, want := range []string{
-		"Self-PR Approval Center",
-		"Privacy:PASS",
-		"Arch:PASS",
-		"Tests:PASS",
-		"Shadow Replay:PASS",
-		"4/4 GATES",
-		"Trigger Self-Critique (Dry-Run)",
+		"Delivery & Verification",
+		"Privacy",
+		"Architecture",
+		"Tests",
+		"Replay",
+		"4/4 Gates Passed",
+		"Run Self-Check (Dry-Run)",
 		"Hot Reload",
 		"Guarded Approve",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("Self-Evolution tab missing %q (texts: %v)", want, tt.Texts())
+			t.Fatalf("Changes panel missing %q (texts: %v)", want, tt.Texts())
 		}
 	}
 
@@ -309,8 +317,8 @@ func TestV02SelfPrCenterGatesHotReloadAndGuardedApprove(t *testing.T) {
 		return hotReloadPost
 	})
 	tt.Advance(50 * time.Millisecond)
-	if !tt.HasText("gen #7") {
-		t.Fatalf("expected hot-reload generation badge 'gen #7'")
+	if !tt.HasText("Reload #7") {
+		t.Fatalf("expected hot-reload status 'Reload #7': %v", tt.Texts())
 	}
 
 	// 2. Guarded Approve on passing 4/4 run.
@@ -323,17 +331,17 @@ func TestV02SelfPrCenterGatesHotReloadAndGuardedApprove(t *testing.T) {
 		return approvedPath == "/api/v1/approvals/apr-selfpr-001/decide"
 	})
 
-	// 3. Trigger Self-Critique (Dry-Run).
-	if err := tt.Click("Trigger Self-Critique (Dry-Run)"); err != nil {
-		t.Fatalf("click Trigger Self-Critique (Dry-Run): %v", err)
+	// 3. Trigger Self-Check (Dry-Run).
+	if err := tt.Click("Run Self-Check (Dry-Run)"); err != nil {
+		t.Fatalf("click Run Self-Check (Dry-Run): %v", err)
 	}
-	waitCondition(t, 2*time.Second, "Self-Critique dry-run submitted", func() bool {
+	waitCondition(t, 2*time.Second, "Self-Check dry-run submitted", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return selfImprovePost
 	})
 
-	// 4. Fail-closed verification: a run with confounded verdict MUST be blocked by decideSelfPrRun.
+	// 4. Fail-closed verification: a run with confounded verdict MUST be blocked.
 	badRun := studio.selfImproveRuns[0]
 	badRun.RunID = "selfpr-blocked-confounded"
 	badRun.AttributionVerdict = protocol.VerdictConfounded

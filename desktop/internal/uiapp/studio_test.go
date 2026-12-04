@@ -11,6 +11,7 @@ import (
 
 	"github.com/veritaswiki/animus/desktop/internal/channel"
 	"github.com/veritaswiki/animus/desktop/internal/daemon"
+	"github.com/veritaswiki/animus/desktop/internal/i18n"
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 	"github.com/veritaswiki/animus/desktop/internal/widget"
 )
@@ -24,17 +25,19 @@ func newTestStudio(t *testing.T, ch channel.Channel) *Studio {
 	}
 	client := daemon.NewClient(spec)
 	host := widget.NewHost()
-	return NewStudio(spec, "0.1.0-test", "deadbeef", client, host)
+	studio := NewStudio(spec, "0.3.0-test", "deadbeef", client, host)
+	// Pin English explicitly in deterministic legacy tests unless testing bilingual switching.
+	studio.prefs.Language = protocol.UiLanguageEn
+	return studio
 }
 
-func TestStudioHeadlessRasterAndDualChannelBadges(t *testing.T) {
+func TestStudioHeadlessRasterAndDualChannelIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		ch    channel.Channel
 		title string
-		badge string
 	}{
-		{channel.Stable, "Animus", "[STABLE]"},
-		{channel.Dev, "Animus Dev", "[DEV]"},
+		{channel.Stable, "Animus"},
+		{channel.Dev, "Animus Dev"},
 	} {
 		t.Run(string(tc.ch), func(t *testing.T) {
 			studio := newTestStudio(t, tc.ch)
@@ -44,26 +47,26 @@ func TestStudioHeadlessRasterAndDualChannelBadges(t *testing.T) {
 			if !tt.HasText(tc.title) {
 				t.Fatalf("missing app title %q in texts: %v", tc.title, tt.Texts())
 			}
-			if !tt.HasText(tc.badge) {
-				t.Fatalf("missing channel badge %q", tc.badge)
+			if !tt.HasText("Context & Efficiency") {
+				t.Fatalf("missing default Pulse panel in Context Studio: %v", tt.Texts())
 			}
-			if !tt.HasText("FreeHand Context Meter") {
-				t.Fatalf("missing default Context & Meter inspector tab")
-			}
-
-			// Verify CPU rasterizer actually produced non-transparent pixels in both light and dark themes.
+			// Verify CPU rasterizer produced full viewport pixels in both light and dark modes.
 			img := tt.Image()
 			if img == nil || img.Bounds().Dx() != 1360 || img.Bounds().Dy() != 860 {
 				t.Fatalf("unexpected rasterized image bounds: %v", img)
 			}
 
-			// Toggle dark appearance and verify re-render succeeds cleanly.
-			tt.SetDark(true)
-			if err := tt.Click("Theme: System"); err != nil {
-				t.Fatalf("click theme cycle button: %v", err)
+			// Switch to Dark via Settings modal and verify theme preference persists cleanly.
+			studio.openSettingsModal()
+			tt.Frame()
+			if err := tt.Click("Dark"); err != nil {
+				t.Fatalf("click Dark theme in Settings: %v", err)
 			}
-			if studio.themeMode != ThemeModeLight {
-				t.Fatalf("expected ThemeModeLight after first click, got %v", studio.themeMode)
+			if studio.themeMode != ThemeModeDark || studio.prefs.Theme != protocol.UiThemeDark {
+				t.Fatalf("expected ThemeModeDark, got mode=%v pref=%q", studio.themeMode, studio.prefs.Theme)
+			}
+			if imgDark := tt.Image(); imgDark == nil || imgDark.Bounds().Dx() != 1360 {
+				t.Fatalf("unexpected dark raster image: %v", imgDark)
 			}
 		})
 	}
@@ -73,8 +76,6 @@ func TestTier1AllSevenCardBlocksRenderNatively(t *testing.T) {
 	studio := newTestStudio(t, channel.Dev)
 	defer studio.Close()
 
-	// Build a focused full-height view rendering all 7 CardBlock primitives inside a tall viewport
-	// so every single block is visible without scrolling.
 	sevSuccess := protocol.SeveritySuccess
 	allSeven := &protocol.CardSchema{
 		SchemaVersion: "1.0",
@@ -143,7 +144,7 @@ func TestTier1AllSevenCardBlocksRenderNatively(t *testing.T) {
 	view := func(c *ui.Context) {
 		ApplyChannelTheme(c, ThemeModeLight, studio.spec)
 		ui.Column(c).Fill().Padding(12).Children(func() {
-			RenderCardSchema(c, "t7", allSeven, studio.cardState,
+			RenderCardSchema(c, "t7", i18n.LocaleEn, allSeven, studio.cardState,
 				func(proposalID, actionID, decision, diffSHA string) {
 					approvedID = proposalID
 					approvedDecision = decision
@@ -173,7 +174,6 @@ func TestTier1AllSevenCardBlocksRenderNatively(t *testing.T) {
 		}
 	}
 
-	// Click Approve Patch and ActionBar button.
 	if err := tt.Click("Approve Patch"); err != nil {
 		t.Fatalf("click Approve Patch: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestTier1AllSevenCardBlocksRenderNatively(t *testing.T) {
 		t.Fatalf("unexpected approval callback: id=%q decision=%q", approvedID, approvedDecision)
 	}
 	if len(approvedSHA) != 64 || strings.HasPrefix(approvedSHA, "sha256:") {
-		t.Fatalf("expected full 64-char raw lowercase hex SHA-256 matching daemon sha256_hex, got %q", approvedSHA)
+		t.Fatalf("expected full 64-char raw lowercase hex SHA-256, got %q", approvedSHA)
 	}
 	if err := tt.Click("ActionBar Block OK"); err != nil {
 		t.Fatalf("click ActionBar button: %v", err)
@@ -191,65 +191,80 @@ func TestTier1AllSevenCardBlocksRenderNatively(t *testing.T) {
 	}
 }
 
-func TestInspectorFourTabsAndCollapseAndGenUiModeSwitch(t *testing.T) {
+func TestInspectorFourPanelsCollapseTerminalDrawerAndGenUiMode(t *testing.T) {
 	studio := newTestStudio(t, channel.Dev)
 	defer studio.Close()
 
-	tt := ui.NewTester(studio.View, 1360, 860)
+	tt := ui.NewTester(studio.View, 1360, 1100)
 
-	// Switch through all 4 inspector tabs.
-	if err := tt.Click("Self-Evolution"); err != nil {
-		t.Fatalf("click Self-Evolution tab: %v", err)
-	}
-	if !tt.HasText("Self-Evolution Telemetry") || !tt.HasText("Approve Evolution") {
-		t.Fatalf("Self-Evolution tab did not render expected content")
+	// 1. Pulse (default) -> Changes -> Field -> Approvals.
+	if !tt.HasText("Context & Efficiency") {
+		t.Fatalf("Pulse panel missing expected heading")
 	}
 
-	// Approve evolution proposal in inspector.
-	if err := tt.Click("Approve Evolution"); err != nil {
-		t.Fatalf("click Approve Evolution: %v", err)
+	if err := tt.Click("Changes"); err != nil {
+		t.Fatalf("click Changes tab: %v", err)
+	}
+	if !tt.HasText("Session Changes") || !tt.HasText("Delivery & Verification") {
+		t.Fatalf("Changes panel missing expected content: %v", tt.Texts())
+	}
+
+	if err := tt.Click("Field"); err != nil {
+		t.Fatalf("click Field tab: %v", err)
+	}
+	if !tt.HasText("Multi-Active Field") || !tt.HasText("Hosts & Agents") {
+		t.Fatalf("Field panel missing expected content: %v", tt.Texts())
+	}
+
+	if err := tt.Click("Approvals"); err != nil {
+		t.Fatalf("click Approvals tab: %v", err)
+	}
+	if !tt.HasText("Pending Approvals") || !tt.HasText("Approve Change") {
+		t.Fatalf("Approvals panel missing expected content: %v", tt.Texts())
+	}
+
+	// Approve evolution proposal directly from pinned Approvals panel.
+	if err := tt.Click("Approve Change"); err != nil {
+		t.Fatalf("click Approve Change: %v", err)
 	}
 	if got := studio.cardState.ApprovalVerdict("evo-stop-001"); got != "approved" {
 		t.Fatalf("expected evo-stop-001 approved, got %q", got)
 	}
 
-	if err := tt.Click("A2A Fleet"); err != nil {
-		t.Fatalf("click A2A Fleet tab: %v", err)
-	}
-	if !tt.HasText("app.animus.wiki A2A Relay") || !tt.HasText("Cross-Harness A2A Dispatch") {
-		t.Fatalf("A2A Fleet tab missing expected sections")
-	}
-
+	// 2. Toggle on-demand Terminal drawer from topbar.
 	if err := tt.Click("Terminal"); err != nil {
-		t.Fatalf("click Terminal tab: %v", err)
+		t.Fatalf("click Terminal button: %v", err)
 	}
-	if !tt.HasText("Ghostty VT Terminal") {
-		t.Fatalf("Terminal tab missing Ghostty VT header")
-	}
-
-	// Collapse and re-expand inspector.
-	if err := tt.Click("Hide Inspector"); err != nil {
-		t.Fatalf("click Hide Inspector: %v", err)
-	}
-	if studio.showInspector {
-		t.Fatal("expected inspector collapsed")
-	}
-	if err := tt.Click("Show Inspector"); err != nil {
-		t.Fatalf("click Show Inspector: %v", err)
-	}
-	if !studio.showInspector {
-		t.Fatal("expected inspector expanded")
+	if !studio.showTerminalDrawer {
+		t.Fatal("expected terminal drawer opened")
 	}
 
-	// Switch GenUiMode segmented control from Strict GenUI -> Compact -> Plain.
+	// 3. Collapse and re-expand right Context Studio and verify preference persistence.
+	if err := tt.Click("Hide Context"); err != nil {
+		t.Fatalf("click Hide Context: %v", err)
+	}
+	if studio.showInspector || studio.prefs.InspectorVisible {
+		t.Fatal("expected Context Studio collapsed and persisted")
+	}
+	if err := tt.Click("Show Context"); err != nil {
+		t.Fatalf("click Show Context: %v", err)
+	}
+	if !studio.showInspector || !studio.prefs.InspectorVisible {
+		t.Fatal("expected Context Studio expanded and persisted")
+	}
+
+	// 4. Switch GenUiMode inside Settings -> Output & Thinking.
+	studio.settingsSection = settingsSecOutput
+	studio.openSettingsModal()
+	tt.Frame()
 	if err := tt.Click("Compact"); err != nil {
-		t.Fatalf("click Compact mode: %v", err)
+		t.Fatalf("click Compact mode in Settings: %v", err)
 	}
 	if studio.activeSession().GenUiMode != protocol.GenUiModeCompact {
 		t.Fatalf("expected GenUiModeCompact, got %q", studio.activeSession().GenUiMode)
 	}
-	if err := tt.Click("Plain"); err != nil {
-		t.Fatalf("click Plain mode: %v", err)
+	if err := tt.Click("Plain Text"); err != nil {
+		t.Fatalf("click Plain Text mode in Settings: %v", err)
 	}
 	if studio.activeSession().GenUiMode != protocol.GenUiModePlain {
 		t.Fatalf("expected GenUiModePlain, got %q", studio.activeSession().GenUiMode)
@@ -260,7 +275,6 @@ func TestStreamEventsRolloverAndTier2CaptureSelfCheck(t *testing.T) {
 	studio := newTestStudio(t, channel.Stable)
 	defer studio.Close()
 
-	// Stream TextDelta -> GenUiWidget -> ContextMeterUpdated -> SessionRollover.
 	studio.ApplyStreamEvent(protocol.DaemonStreamEvent{
 		Event:     protocol.EventTextDelta,
 		SessionID: "sess-welcome",
@@ -299,11 +313,10 @@ func TestStreamEventsRolloverAndTier2CaptureSelfCheck(t *testing.T) {
 	tt := ui.NewTester(studio.View, 1360, 860)
 	tt.Advance(300 * time.Millisecond)
 
-	if !tt.HasText("ROLLOVER ADVISED") {
-		t.Fatalf("expected ROLLOVER ADVISED badge after high utilization meter event")
+	if !tt.HasText("Handoff Advised") {
+		t.Fatalf("expected Handoff Advised indicator after high utilization meter event: %v", tt.Texts())
 	}
 
-	// Verify Tier 2 widget capture self-check works cleanly.
 	var liveEntry *widget.Entry
 	for _, it := range studio.activeSession().Items {
 		if it.Kind == TimelineWidget && it.ID == "w-live-chart" {
@@ -318,9 +331,22 @@ func TestStreamEventsRolloverAndTier2CaptureSelfCheck(t *testing.T) {
 		t.Fatalf("CaptureSelfCheck failed: %+v %v", capRes, err)
 	}
 
-	// Trigger Context Rollover via button in inspector.
-	if err := tt.Click("Trigger Context Rollover"); err != nil {
-		t.Fatalf("click Trigger Context Rollover: %v", err)
+	// Open live artifact in independent Right Side Preview and close back cleanly.
+	studio.openArtifactPreview("w-live-chart")
+	tt.Frame()
+	if !tt.HasText("Artifact Preview") || !tt.HasText("Live DAG Topology") {
+		t.Fatalf("expected independent Artifact Preview pane: %v", tt.Texts())
+	}
+	if err := tt.Click("Back to Studio"); err != nil {
+		t.Fatalf("click Back to Studio: %v", err)
+	}
+	if studio.previewArtifactItemID != "" {
+		t.Fatal("expected Artifact Preview closed")
+	}
+
+	// Trigger Context Handoff (Rollover) via Pulse button.
+	if err := tt.Click("Start Context Handoff"); err != nil {
+		t.Fatalf("click Start Context Handoff: %v", err)
 	}
 	if !strings.HasPrefix(studio.activeSession().ID, "sess-r") {
 		t.Fatalf("expected rolled-over session ID, got %q", studio.activeSession().ID)
