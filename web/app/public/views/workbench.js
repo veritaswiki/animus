@@ -7,16 +7,11 @@
 
 import { renderDiffPreview } from "../genui.js";
 import { t } from "../i18n/index.js";
-import { $, getActiveSession, state } from "../store.js";
+import { $, el, getActiveSession, state } from "../store.js";
+import { createIcon } from "./icons.js";
 import { renderNoemaField } from "./noema.js";
 import { renderSelfPrCard } from "./self-pr.js";
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
-}
+import { appendDiffSummary } from "./streaming.js";
 
 function formatCompactCount(n) {
   const num = Number(n) || 0;
@@ -26,8 +21,15 @@ function formatCompactCount(n) {
   return num.toLocaleString();
 }
 
+function getStandaloneApprovals() {
+  const linkedIds = new Set(
+    (state.selfPrRuns || []).map((r) => r.approvalChallengeId).filter(Boolean),
+  );
+  return (state.approvals || []).filter((a) => !linkedIds.has(a.approvalId));
+}
+
 export function getPendingApprovalCount() {
-  const pendingChallenges = state.approvals.filter((a) => a.status === "pending").length;
+  const pendingChallenges = getStandaloneApprovals().filter((a) => a.status === "pending").length;
   const pendingSelfPr = (state.selfPrRuns || []).filter((r) => r.stage === "awaiting_approval").length;
   return pendingChallenges + pendingSelfPr;
 }
@@ -49,75 +51,93 @@ export function renderPulsePanel({ onRollover } = {}) {
   if (!container) return;
   container.textContent = "";
 
+  const disconnected = !state.demoMode && state.harnesses.length === 0;
   const m = state.contextMeter || {};
   const usedTokens = Number(m.inputTokens || 0) + Number(m.outputTokens || 0);
   const maxTokens = Math.max(1, Number(m.contextWindowTokens || 200_000));
   const ctxPct = Math.min(100, Math.round((usedTokens / maxTokens) * 100));
-  const cachePct =
-    m.inputTokens > 0
-      ? Math.min(100, ((Number(m.cacheReadTokens || 0) / Number(m.inputTokens)) * 100))
-      : 0;
+  const hasInput = Number(m.inputTokens || 0) > 0;
+  const cachePct = hasInput
+    ? Math.min(100, (Number(m.cacheReadTokens || 0) / Number(m.inputTokens)) * 100)
+    : 0;
+  const avgLatencyMs = Number(m.avgLatencyMs || 0);
   const memBytes = Number(m.memoryFrameBytes || 0);
   const memLimit = Math.max(1, Number(m.memoryFrameLimit || 3072));
   const memPct = Math.min(100, Math.round((memBytes / memLimit) * 100));
+  const rolloverRecommended = !disconnected && Boolean(m.rolloverRecommended);
 
   const sec = el("section", "wb-section");
   sec.appendChild(el("h3", "wb-section-title", t("pulse.heading")));
 
-  // Context window progress bar
-  const ctxBlock = el("div", "meter-block");
-  const ctxTop = el("div", "meter-row-top");
-  ctxTop.appendChild(el("span", "muted", t("pulse.contextUsage")));
-  ctxTop.appendChild(
-    el(
-      "span",
-      "mono tabular",
-      `${ctxPct}% · ${t("pulse.tokensDetail", {
-        used: formatCompactCount(usedTokens),
-        total: formatCompactCount(maxTokens),
-      })}`,
-    ),
-  );
-  const track = el("div", "meter-track");
-  const fill = el("div", `meter-fill${ctxPct >= 88 ? " danger" : ctxPct >= 72 ? " warn" : ""}`);
-  fill.style.width = `${Math.max(2, ctxPct)}%`;
-  track.appendChild(fill);
-  ctxBlock.append(ctxTop, track);
-  sec.appendChild(ctxBlock);
+  if (disconnected) {
+    sec.appendChild(el("div", "muted", t("pulse.empty")));
+    container.appendChild(sec);
+  } else {
+    // Context window progress bar
+    const ctxBlock = el("div", "meter-block");
+    const ctxTop = el("div", "meter-row-top");
+    ctxTop.appendChild(el("span", "muted", t("pulse.contextUsage")));
+    ctxTop.appendChild(
+      el(
+        "span",
+        "mono tabular",
+        `${ctxPct}% · ${t("pulse.tokensDetail", {
+          used: formatCompactCount(usedTokens),
+          total: formatCompactCount(maxTokens),
+        })}`,
+      ),
+    );
+    const track = el("div", "meter-track");
+    const fill = el("div", `meter-fill${ctxPct >= 88 ? " danger" : ctxPct >= 72 ? " warn" : ""}`);
+    fill.style.width = `${ctxPct > 0 ? Math.max(2, ctxPct) : 0}%`;
+    track.appendChild(fill);
+    ctxBlock.append(ctxTop, track);
+    sec.appendChild(ctxBlock);
 
-  // KV-cache & telemetry KV rows
-  const kv = el("div", "kv-list");
-  for (const [key, val] of [
-    [t("pulse.cacheHit"), `${cachePct.toFixed(1)}%`],
-    [
-      t("pulse.turnTokens"),
-      t("pulse.inOut", {
-        input: formatCompactCount(m.inputTokens || 0),
-        output: formatCompactCount(m.outputTokens || 0),
-      }),
-    ],
-    [t("pulse.latency"), `${((Number(m.avgLatencyMs || 0)) / 1000).toFixed(2)}s`],
-    [
-      t("pulse.memoryFrame"),
-      `${(memBytes / 1024).toFixed(1)} KB / ${(memLimit / 1024).toFixed(1)} KB (${memPct}%)`,
-    ],
-  ]) {
-    const row = el("div", "kv-row");
-    row.appendChild(el("span", "kv-key", key));
-    const vEl = el("span", "kv-val tabular", val);
-    vEl.title = val;
-    row.appendChild(vEl);
-    kv.appendChild(row);
+    // KV-cache & telemetry KV rows
+    const kv = el("div", "kv-list");
+    for (const [key, val] of [
+      [t("pulse.cacheHit"), hasInput ? `${cachePct.toFixed(1)}%` : "—"],
+      [
+        t("pulse.turnTokens"),
+        t("pulse.inOut", {
+          input: formatCompactCount(m.inputTokens || 0),
+          output: formatCompactCount(m.outputTokens || 0),
+        }),
+      ],
+      [t("pulse.latency"), avgLatencyMs > 0 ? `${(avgLatencyMs / 1000).toFixed(2)}s` : "—"],
+      [
+        t("pulse.memoryFrame"),
+        `${(memBytes / 1024).toFixed(1)} KB / ${(memLimit / 1024).toFixed(1)} KB (${memPct}%)`,
+      ],
+    ]) {
+      const row = el("div", "kv-row");
+      row.appendChild(el("span", "kv-key", key));
+      const vEl = el("span", "kv-val tabular", val);
+      vEl.title = val;
+      row.appendChild(vEl);
+      kv.appendChild(row);
+    }
+    sec.appendChild(kv);
+    container.appendChild(sec);
   }
-  sec.appendChild(kv);
-  container.appendChild(sec);
 
   // Context Rollover Handoff
-  const rollSec = el("section", "wb-section");
-  rollSec.appendChild(el("h3", "wb-section-title", t("pulse.rolloverTitle")));
+  const rollSec = el("section", `wb-section${rolloverRecommended ? " pulse-rollover-alert" : ""}`);
+  const rollHead = el("div", "wb-section-head");
+  rollHead.appendChild(el("h3", "wb-section-title", t("pulse.rolloverTitle")));
+  if (rolloverRecommended) {
+    rollHead.appendChild(el("span", "approval-status pending", t("pulse.rolloverRecommended")));
+  }
+  rollSec.appendChild(rollHead);
   rollSec.appendChild(el("div", "muted", t("pulse.rolloverDesc")));
-  const rollBtn = el("button", "btn btn-sm", t("pulse.rolloverBtn"));
+  const rollBtn = el(
+    "button",
+    `btn ${rolloverRecommended ? "btn-primary " : ""}btn-sm`,
+    t("pulse.rolloverBtn"),
+  );
   rollBtn.type = "button";
+  rollBtn.disabled = disconnected || (usedTokens === 0 && !m.turn && !rolloverRecommended);
   rollBtn.addEventListener("click", () => onRollover?.());
   const bar = el("div", "action-bar");
   bar.appendChild(rollBtn);
@@ -169,7 +189,9 @@ export function renderChangesPanel() {
       stepSec.appendChild(el("div", "mono muted", step.target));
     }
     if (step.diff_summary || step.diffSummary) {
-      stepSec.appendChild(el("div", "mono tabular", step.diff_summary || step.diffSummary));
+      const diffEl = el("div", "mono tabular");
+      appendDiffSummary(diffEl, step.diff_summary || step.diffSummary);
+      stepSec.appendChild(diffEl);
     }
     container.appendChild(stepSec);
   }
@@ -190,12 +212,15 @@ export function renderChangesPanel() {
       btn.type = "button";
       btn.setAttribute("aria-expanded", String(Boolean(file.expanded)));
 
+      const left = el("span", "file-row-left");
+      left.appendChild(createIcon(file.expanded ? "chevronDown" : "chevronRight", 13));
       const pathEl = el("span", "file-path", file.path);
       pathEl.title = file.path;
+      left.appendChild(pathEl);
       const counts = el("span", "diff-counts tabular");
       counts.appendChild(el("span", "diff-add-num", `+${file.additions ?? 0}`));
       counts.appendChild(el("span", "diff-del-num", `-${file.deletions ?? 0}`));
-      btn.append(pathEl, counts);
+      btn.append(left, counts);
 
       btn.addEventListener("click", () => {
         file.expanded = !file.expanded;
@@ -243,23 +268,31 @@ export function renderApprovalsPanel({ onDecideApproval, selfPrHandlers } = {}) 
   }
   $("workbench-alert-dot")?.classList.toggle("hidden", pendingTotal === 0);
 
-  // Priority Section 1: Pending & Recent Approvals
+  // Priority Section 1: Pending & Recent Approvals (deduplicated by approvalChallengeId)
   const apprSec = el("section", "wb-section");
   const apprHead = el("div", "wb-section-head");
   apprHead.appendChild(el("h3", "wb-section-title", t("approvals.heading")));
-  if (pendingTotal > 0) {
-    apprHead.appendChild(el("span", "approval-status pending tabular", String(pendingTotal)));
-  }
   apprSec.appendChild(apprHead);
 
-  if (state.approvals.length === 0 && (state.selfPrRuns || []).length === 0) {
+  const standaloneApprovals = getStandaloneApprovals();
+  const selfPrRuns = state.selfPrRuns || [];
+  if (standaloneApprovals.length === 0 && selfPrRuns.length === 0) {
     apprSec.appendChild(el("div", "muted", t("approvals.empty")));
   } else {
-    for (const run of state.selfPrRuns || []) {
-      apprSec.appendChild(renderSelfPrCard(run, selfPrHandlers || {}));
+    for (const run of selfPrRuns) {
+      const linkedApproval = run.approvalChallengeId
+        ? state.approvals.find((a) => a.approvalId === run.approvalChallengeId) || null
+        : null;
+      apprSec.appendChild(
+        renderSelfPrCard(run, {
+          ...(selfPrHandlers || {}),
+          linkedApproval,
+          renderDiff: renderDiffPreview,
+        }),
+      );
     }
 
-    for (const item of state.approvals) {
+    for (const item of standaloneApprovals) {
       const isPending = item.status === "pending";
       const card = el("article", `approval-item${isPending ? " is-pending" : ""}`);
       const head = el("div", "approval-head");

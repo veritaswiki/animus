@@ -71,6 +71,20 @@ export function saveLocalPreferences(prefs, { touch = true } = {}) {
   }
 }
 
+export function createEmptyContextMeter() {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    contextWindowTokens: 200_000,
+    memoryFrameBytes: 0,
+    memoryFrameLimit: 3_072,
+    avgLatencyMs: 0,
+    rolloverRecommended: false,
+    turn: 0,
+  };
+}
+
 export const state = {
   demoMode: false,
   stressMode: false,
@@ -99,17 +113,7 @@ export const state = {
   noemaBusy: false,
   sessionWsHandle: null,
 
-  contextMeter: {
-    inputTokens: 76_400,
-    outputTokens: 4_820,
-    cacheReadTokens: 69_830,
-    contextWindowTokens: 200_000,
-    memoryFrameBytes: 1_840,
-    memoryFrameLimit: 3_072,
-    avgLatencyMs: 1_640,
-    rolloverRecommended: false,
-    turn: 4,
-  },
+  contextMeter: createEmptyContextMeter(),
   touchedFiles: [],
   memoryItems: [],
   selectedToolStep: null,
@@ -122,6 +126,13 @@ export const state = {
 let messageSeq = 0;
 
 export const $ = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
+
+export function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
 
 export function resolveMessageKey(entry) {
   if (entry.id) return String(entry.id);

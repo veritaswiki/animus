@@ -11,6 +11,7 @@
 
 import { t } from "../i18n/index.js";
 import { $, state } from "../store.js";
+import { createIcon } from "./icons.js";
 import { getPendingApprovalCount } from "./workbench.js";
 
 function el(tag, className, text) {
@@ -235,9 +236,8 @@ export function renderSettingsBody(query = "", handlers = {}) {
       title: t("settings.secSecurity"),
       items: [
         {
-          keywords: `${t("settings.policyLabel")} ${t("settings.policyDesc")} security approval sandbox guarded 安全 审批 沙箱 隔离`,
+          keywords: `${t("settings.policyLabel")} ${t("settings.policyDesc")} security approval guarded 安全 审批 策略`,
           render: () => {
-            const wrap = el("div", "kv-list");
             const r1 = el("div", "settings-row");
             const c1 = el("div", "settings-row-copy");
             c1.append(
@@ -255,16 +255,25 @@ export function renderSettingsBody(query = "", handlers = {}) {
               handlers.onJumpApprovals?.();
             });
             r1.append(c1, jumpBtn);
-
+            return r1;
+          },
+        },
+        {
+          keywords: `${t("settings.sandboxLabel")} ${t("settings.sandboxDesc")} sandbox isolation preview 安全 沙箱 隔离`,
+          render: () => {
             const r2 = el("div", "settings-row");
             const c2 = el("div", "settings-row-copy");
             c2.append(
               el("div", "settings-row-label", t("settings.sandboxLabel")),
               el("div", "settings-row-desc", t("settings.sandboxDesc")),
             );
-            r2.append(c2, el("span", "status-dot ok"));
-            wrap.append(r1, r2);
-            return wrap;
+            const badge = el("span", "settings-status");
+            badge.append(
+              el("span", "status-dot ok"),
+              el("span", "", t("settings.sandboxEnforced")),
+            );
+            r2.append(c2, badge);
+            return r2;
           },
         },
       ],
@@ -277,7 +286,12 @@ export function renderSettingsBody(query = "", handlers = {}) {
           render: () => {
             const details = el("details", "tech-details");
             if (q) details.open = true;
-            details.appendChild(el("summary", "", t("settings.advancedSummary")));
+            const advSum = el("summary", "");
+            advSum.append(
+              createIcon("chevronRight", 13, "ui-icon tech-details-chev"),
+              el("span", "", t("settings.advancedSummary")),
+            );
+            details.appendChild(advSum);
             const inner = el("div", "tech-details-body");
 
             // Cross-host delegation tester
@@ -353,8 +367,19 @@ export function renderSettingsBody(query = "", handlers = {}) {
     },
   ];
 
-  for (const grp of groups) {
-    const visibleItems = grp.items.filter((it) => matches(`${grp.title} ${it.keywords}`));
+  const rowMatches = groups.map((grp) => ({
+    grp,
+    items: grp.items.filter((it) => matches(it.keywords)),
+  }));
+  const anyDirectMatch = rowMatches.some((entry) => entry.items.length > 0);
+  const resolvedGroups = anyDirectMatch
+    ? rowMatches
+    : groups.map((grp) => ({
+        grp,
+        items: matches(grp.title) ? grp.items : [],
+      }));
+
+  for (const { grp, items: visibleItems } of resolvedGroups) {
     if (visibleItems.length === 0) continue;
     const sec = el("section", "settings-group");
     sec.appendChild(el("h3", "settings-group-title", grp.title));

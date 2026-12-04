@@ -99,7 +99,12 @@ export function renderComposerDock({ onSelectHost, onSelectAgent }) {
       for (const ag of agents) {
         const opt = document.createElement("option");
         opt.value = ag.agentId;
-        const suffix = ag.status === "busy" ? " · busy" : ag.status === "offline" ? " · offline" : "";
+        const suffix =
+          ag.status === "busy"
+            ? ` · ${t("cmd.statusBusy")}`
+            : ag.status === "offline"
+              ? ` · ${t("cmd.statusOffline")}`
+              : "";
         opt.textContent = `${formatProviderLabel(ag.provider)}${suffix}`;
         agentSelect.appendChild(opt);
       }
@@ -138,7 +143,12 @@ export function renderComposerDock({ onSelectHost, onSelectAgent }) {
       steerBtn.classList.remove("active");
       steerBtn.setAttribute("aria-pressed", "false");
       const input = $("chat-input");
-      if (input) input.placeholder = t("composer.placeholderPrompt");
+      if (input) {
+        const mobile = typeof window !== "undefined" && window.innerWidth <= 768;
+        input.placeholder = mobile
+          ? t("composer.placeholderPromptMobile")
+          : t("composer.placeholderPrompt");
+      }
     }
   }
 

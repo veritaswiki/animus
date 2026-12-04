@@ -5,7 +5,7 @@
  */
 
 import { t } from "../i18n/index.js";
-import { state } from "../store.js";
+import { el, state } from "../store.js";
 import { createIcon } from "./icons.js";
 
 const STICKY_THRESHOLD_PX = 48;
@@ -124,6 +124,26 @@ export function createSmartStickyScroll(container, jumpBtn, jumpDot) {
       updateIndicators();
       if (pinned) {
         scrollToBottom({ smooth: false });
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            if (pinned) scrollToBottom({ smooth: false });
+          });
+        }
+      }
+    },
+    resetToTop() {
+      pinned = true;
+      if (container) container.scrollTop = 0;
+      updateIndicators();
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (pinned && container) {
+              container.scrollTop = 0;
+              updateIndicators();
+            }
+          });
+        });
       }
     },
     pinAndScroll(opts = {}) {
@@ -291,6 +311,101 @@ function buildToolGroupSummary(group) {
   return t("tools.completed", { label: label || `${done}/${total}` });
 }
 
+export function formatTargetPath(raw) {
+  const s = String(raw || "");
+  if (s.length <= 28) return s;
+  const parts = s.split("/").filter(Boolean);
+  if (parts.length >= 2) {
+    const tail = parts.slice(-2).join("/");
+    return tail.length <= 30 ? `…/${tail}` : `…/${parts[parts.length - 1]}`;
+  }
+  return `…${s.slice(-26)}`;
+}
+
+export function appendDiffSummary(parent, rawText) {
+  const text = String(rawText || "").trim();
+  if (!text) return;
+  const m = text.match(/^\+([\d,]+)\s+-([\d,]+)$/);
+  if (m) {
+    const counts = el("span", "diff-counts tabular");
+    counts.append(el("span", "diff-add-num", `+${m[1]}`), el("span", "diff-del-num", `-${m[2]}`));
+    parent.appendChild(counts);
+    return;
+  }
+  parent.appendChild(el("span", "", text));
+}
+
+function buildToolStepRow(step, groupEl, group, onInspectStep) {
+  const row = el(
+    "div",
+    `tool-step-row${step.status === "failed" ? " is-failed" : step.status === "awaiting_approval" ? " is-attention" : ""}`,
+  );
+  const stepBtn = el("button", "tool-step-btn");
+  stepBtn.type = "button";
+  const stepExpanded =
+    step.userOpen !== undefined
+      ? Boolean(step.userOpen)
+      : step.status === "failed" || step.status === "awaiting_approval";
+  stepBtn.setAttribute("aria-expanded", String(stepExpanded));
+
+  const main = el("div", "tool-step-main");
+  const dotCls =
+    step.status === "failed"
+      ? "danger"
+      : step.status === "awaiting_approval"
+        ? "approval"
+        : step.status === "running"
+          ? "running"
+          : "ok";
+  main.append(
+    el("span", `status-dot ${dotCls}`),
+    createIcon(getCategoryIconName(step.category), 13),
+    el("span", "tool-step-title", step.title || step.step_id || "action"),
+  );
+
+  if (step.target) {
+    const tgt = el("span", "tool-step-target", formatTargetPath(step.target));
+    tgt.title = step.target;
+    main.appendChild(tgt);
+  }
+
+  const right = el("div", "tool-step-right tabular");
+  const diffTxt = step.diff_summary || step.diffSummary;
+  if (diffTxt) appendDiffSummary(right, diffTxt);
+  if (step.exit_code !== undefined && step.exit_code !== null && Number(step.exit_code) !== 0) {
+    right.appendChild(el("span", "tool-step-exit-err", t("tools.stepExitCode", { code: step.exit_code })));
+  }
+  right.appendChild(el("span", "", formatDurationSec(step.duration_ms ?? step.durationMs ?? 0)));
+
+  stepBtn.append(main, right);
+  stepBtn.addEventListener("click", () => {
+    step.userOpen = !stepExpanded;
+    patchToolActivityGroup(groupEl, group, onInspectStep);
+  });
+  row.appendChild(stepBtn);
+
+  if (stepExpanded) {
+    const detail = el("div", "tool-step-detail");
+    if (step.target) detail.appendChild(el("div", "mono muted", `${t("tools.stepTarget")}: ${step.target}`));
+    if (diffTxt) {
+      const dLine = el("div", "mono tool-step-diff-line");
+      dLine.appendChild(el("span", "", `${t("tools.stepDiff")}: `));
+      appendDiffSummary(dLine, diffTxt);
+      detail.appendChild(dLine);
+    }
+    if (onInspectStep) {
+      const inspectBtn = el("button", "btn btn-ghost btn-sm", t("tools.stepInspect"));
+      inspectBtn.type = "button";
+      inspectBtn.addEventListener("click", () => onInspectStep(step, group));
+      const bar = el("div", "action-bar");
+      bar.appendChild(inspectBtn);
+      detail.appendChild(bar);
+    }
+    row.appendChild(detail);
+  }
+  return row;
+}
+
 export function patchToolActivityGroup(groupEl, group, onInspectStep) {
   if (!groupEl || !group) return;
   const steps = Array.isArray(group.steps) ? group.steps : [];
@@ -332,136 +447,72 @@ export function patchToolActivityGroup(groupEl, group, onInspectStep) {
   if (titleEl) titleEl.textContent = buildToolGroupSummary(group);
   if (metaEl) {
     metaEl.textContent = "";
-    const countSpan = document.createElement("span");
-    countSpan.className = "tabular";
-    countSpan.textContent = `${done}/${total}`;
-    const durSpan = document.createElement("span");
-    durSpan.className = "tabular";
-    durSpan.textContent = duration;
-    metaEl.append(countSpan, durSpan, createIcon(expanded ? "chevronDown" : "chevronRight", 13));
+    metaEl.append(
+      el("span", "tabular", `${done}/${total}`),
+      el("span", "tabular", duration),
+      createIcon(expanded ? "chevronDown" : "chevronRight", 13),
+    );
   }
 
   if (listEl) {
     setHidden(listEl, !expanded);
     if (!expanded) return;
     listEl.textContent = "";
+
+    const shouldPinFailures = steps.length > 8 && (hasFailure || hasApproval);
+    if (shouldPinFailures) {
+      const attentionSteps = steps.filter(
+        (s) => s.status === "failed" || s.status === "awaiting_approval" || s.status === "running",
+      );
+      const passedSteps = steps.filter((s) => !attentionSteps.includes(s));
+
+      for (const step of attentionSteps) {
+        listEl.appendChild(buildToolStepRow(step, groupEl, group, onInspectStep));
+      }
+      if (passedSteps.length > 0) {
+        const foldBtn = el("button", "tool-steps-fold-btn");
+        foldBtn.type = "button";
+        foldBtn.append(
+          createIcon(group.showAllSteps ? "chevronDown" : "chevronRight", 13),
+          el(
+            "span",
+            "",
+            group.showAllSteps
+              ? t("tools.hidePassedSteps")
+              : t("tools.showPassedSteps", { count: passedSteps.length }),
+          ),
+        );
+        foldBtn.addEventListener("click", () => {
+          group.showAllSteps = !group.showAllSteps;
+          patchToolActivityGroup(groupEl, group, onInspectStep);
+        });
+        listEl.appendChild(foldBtn);
+        if (group.showAllSteps) {
+          for (const step of passedSteps) {
+            listEl.appendChild(buildToolStepRow(step, groupEl, group, onInspectStep));
+          }
+        }
+      }
+      return;
+    }
+
     for (const step of steps) {
-      const row = document.createElement("div");
-      row.className = "tool-step-row";
-
-      const stepBtn = document.createElement("button");
-      stepBtn.type = "button";
-      stepBtn.className = "tool-step-btn";
-      const stepExpanded = Boolean(step.userOpen || step.status === "failed" || step.status === "awaiting_approval");
-      stepBtn.setAttribute("aria-expanded", String(stepExpanded));
-
-      const main = document.createElement("div");
-      main.className = "tool-step-main";
-      const sDot = document.createElement("span");
-      sDot.className = `status-dot ${
-        step.status === "failed"
-          ? "danger"
-          : step.status === "awaiting_approval"
-            ? "approval"
-            : step.status === "running"
-              ? "running"
-              : "ok"
-      }`;
-      const icon = createIcon(getCategoryIconName(step.category), 13);
-      const sTitle = document.createElement("span");
-      sTitle.className = "tool-step-title";
-      sTitle.textContent = step.title || step.step_id || "action";
-      main.append(sDot, icon, sTitle);
-
-      if (step.target) {
-        const tgt = document.createElement("span");
-        tgt.className = "tool-step-target";
-        tgt.textContent = step.target;
-        tgt.title = step.target;
-        main.appendChild(tgt);
-      }
-
-      const right = document.createElement("div");
-      right.className = "tool-step-right tabular";
-      if (step.diff_summary || step.diffSummary) {
-        const diffSpan = document.createElement("span");
-        diffSpan.textContent = step.diff_summary || step.diffSummary;
-        right.appendChild(diffSpan);
-      }
-      if (step.exit_code !== undefined && step.exit_code !== null) {
-        const exitSpan = document.createElement("span");
-        exitSpan.textContent = t("tools.stepExitCode", { code: step.exit_code });
-        right.appendChild(exitSpan);
-      }
-      const stepDur = document.createElement("span");
-      stepDur.textContent = formatDurationSec(step.duration_ms ?? step.durationMs ?? 0);
-      right.appendChild(stepDur);
-
-      stepBtn.append(main, right);
-      stepBtn.addEventListener("click", () => {
-        step.userOpen = !stepExpanded;
-        patchToolActivityGroup(groupEl, group, onInspectStep);
-      });
-      row.appendChild(stepBtn);
-
-      // Layer 3: On-demand detail drawer per step
-      if (stepExpanded) {
-        const detail = document.createElement("div");
-        detail.className = "tool-step-detail";
-        if (step.target) {
-          const line = document.createElement("div");
-          line.className = "mono muted";
-          line.textContent = `${t("tools.stepTarget")}: ${step.target}`;
-          detail.appendChild(line);
-        }
-        if (step.diff_summary || step.diffSummary) {
-          const dLine = document.createElement("div");
-          dLine.className = "mono";
-          dLine.textContent = `${t("tools.stepDiff")}: ${step.diff_summary || step.diffSummary}`;
-          detail.appendChild(dLine);
-        }
-        if (onInspectStep) {
-          const inspectBtn = document.createElement("button");
-          inspectBtn.type = "button";
-          inspectBtn.className = "btn btn-ghost btn-sm";
-          inspectBtn.textContent = t("tools.stepInspect");
-          inspectBtn.addEventListener("click", () => onInspectStep(step, group));
-          const bar = document.createElement("div");
-          bar.className = "action-bar";
-          bar.appendChild(inspectBtn);
-          detail.appendChild(bar);
-        }
-        row.appendChild(detail);
-      }
-      listEl.appendChild(row);
+      listEl.appendChild(buildToolStepRow(step, groupEl, group, onInspectStep));
     }
   }
 }
 
 export function renderToolActivityGroup(group, onInspectStep) {
-  const wrap = document.createElement("div");
-  wrap.className = "tool-group";
-  wrap.setAttribute("data-animus-tool-group", group.group_id || group.groupId || "group");
+  const wrap = el("div", "tool-group");
+  wrap.setAttribute("data-animus-tool-group", String(group.group_id || group.groupId || "default"));
 
-  const headBtn = document.createElement("button");
+  const headBtn = el("button", "tool-group-head");
   headBtn.type = "button";
-  headBtn.className = "tool-group-head";
+  const left = el("div", "tool-group-left");
+  left.append(el("span", "status-dot tool-group-dot"), el("span", "tool-group-title"));
+  headBtn.append(left, el("div", "tool-group-meta"));
 
-  const left = document.createElement("div");
-  left.className = "tool-group-left";
-  const dot = document.createElement("span");
-  dot.className = "status-dot tool-group-dot";
-  const title = document.createElement("span");
-  title.className = "tool-group-title";
-  left.append(dot, title);
-
-  const meta = document.createElement("div");
-  meta.className = "tool-group-meta";
-  headBtn.append(left, meta);
-
-  const list = document.createElement("div");
-  list.className = "tool-steps-list";
-
+  const list = el("div", "tool-steps-list");
   headBtn.addEventListener("click", () => {
     const cur = wrap.dataset.groupExpanded === "true";
     group.userExpanded = !cur;

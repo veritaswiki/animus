@@ -101,12 +101,17 @@ test("Tier 2 iframe sandbox & CSP security: forbids allow-same-origin, external 
   assert.equal(validateTier2Html('<script src="https://cdn.example.com/x.js"></script>').ok, false);
   assert.equal(validateTier2Html('<img src="http://evil.example.com/px.gif" />').ok, false);
 
-  // Safe self-contained SVG widget builds CSP-wrapped srcdoc
+  // Safe self-contained SVG widget builds CSP-wrapped srcdoc (with optional theme adaptation)
   const safeHtml = '<svg viewBox="0 0 100 40"><path d="M0 20 L100 10"/></svg>';
   assert.equal(validateTier2Html(safeHtml).ok, true);
   const srcdoc = buildSandboxedTier2Srcdoc(safeHtml);
   assert.ok(srcdoc.includes(TIER2_SRCDOC_CSP));
   assert.ok(srcdoc.includes(safeHtml));
+  const lightSrcdoc = buildSandboxedTier2Srcdoc(safeHtml, "w-light", { theme: "light" });
+  assert.ok(lightSrcdoc.includes('data-theme="light"'));
+  assert.ok(lightSrcdoc.includes("--t2-accent"));
+  assert.ok(lightSrcdoc.includes("animus.resize"));
+  assert.ok(lightSrcdoc.includes("animus.theme"));
 
   // buildSandboxedTier2Srcdoc MUST escape </script>, <!--, and JS line separators in widgetId
   const hostileWidgetId = '</script><script>alert(1)</script><!--\u2028\u2029';
@@ -306,6 +311,10 @@ test("SPA Tier 2 delegated window.message listener zero-leak & incremental appen
       this.attributes.set(k, v);
     }
 
+    getAttribute(k: string): string | null {
+      return this.attributes.get(k) ?? null;
+    }
+
     addEventListener(): void {
       // No-op for unit mock
     }
@@ -447,6 +456,53 @@ test("SPA Tier 2 delegated window.message listener zero-leak & incremental appen
     assert.equal(iframesAfter.length, 1);
     assert.strictEqual(iframesAfter[0], firstIframe, "Existing Tier 2 iframe DOM node MUST be preserved across new messages");
     assert.equal(iframeCreatedCount, 1, "Zero iframe rebuilds permitted on incremental chat append");
+
+    // 2b. Regression guard (P0-1): Tool activity group MUST NOT duplicate across repeated stream re-renders
+    chatMod.appendChatMessage(
+      {
+        id: "turn-with-tools",
+        role: "ROLE_AGENT",
+        harnessId: "dev-1",
+        toolGroups: [
+          {
+            group_id: "grp-demo-01",
+            status: "completed",
+            semantic_label: "Completed 4 actions",
+            completed_count: 4,
+            total_count: 4,
+            duration_ms: 1890,
+            steps: [
+              { step_id: "s1", category: "read", title: "Inspect", status: "completed", duration_ms: 90 },
+            ],
+          },
+        ],
+        text: "Initial turn text",
+        ts: Date.now(),
+      },
+      onAction,
+      chatContainer,
+    );
+    assert.equal(chatContainer.querySelectorAll("div.tool-group").length, 1);
+
+    // Trigger 3 subsequent stream updates & sibling appends -> still strictly 1 tool-group node!
+    for (let k = 0; k < 3; k++) {
+      chatMod.appendChatMessage(
+        {
+          id: `stream-sibling-${k}`,
+          role: "ROLE_AGENT",
+          harnessId: "dev-1",
+          text: `Streaming delta ${k}`,
+          ts: Date.now(),
+        },
+        onAction,
+        chatContainer,
+      );
+    }
+    assert.equal(
+      chatContainer.querySelectorAll("div.tool-group").length,
+      1,
+      "P0-1 regression: tool activity group MUST be reused idempotently without DOM cloning",
+    );
 
     // 3. Render 8 additional Tier 2 widgets -> STILL only 1 global window.message listener!
     const extraIframes: FakeElement[] = [];

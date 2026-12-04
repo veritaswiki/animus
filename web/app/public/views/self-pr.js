@@ -6,20 +6,14 @@
  */
 
 import { t } from "../i18n/index.js";
+import { el } from "../store.js";
 
 const REQUIRED_LAYERS = [
-  { key: "privacy_scan", label: "Privacy Scan" },
-  { key: "arch_check", label: "Architecture Gate" },
-  { key: "unit_and_contract_tests", label: "Unit & Contracts" },
-  { key: "shadow_replay", label: "Shadow Replay" },
+  { key: "privacy_scan", labelKey: "approvals.gatePrivacy" },
+  { key: "arch_check", labelKey: "approvals.gateArch" },
+  { key: "unit_and_contract_tests", labelKey: "approvals.gateTests" },
+  { key: "shadow_replay", labelKey: "approvals.gateShadow" },
 ];
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
-}
 
 export function evaluateSelfPrGateReadiness(run) {
   if (!run || typeof run !== "object") {
@@ -102,7 +96,10 @@ export function renderSelfPrCard(run, handlers = {}) {
   ];
   if (typeof run.revertRateBefore === "number" && typeof run.revertRateAfter === "number") {
     metaParts.push(
-      `revert ${(run.revertRateBefore * 100).toFixed(1)}% → ${(run.revertRateAfter * 100).toFixed(1)}%`,
+      t("approvals.revertDelta", {
+        before: (run.revertRateBefore * 100).toFixed(1),
+        after: (run.revertRateAfter * 100).toFixed(1),
+      }),
     );
   }
   const metaRow = el("div", "meta-inline tabular");
@@ -130,7 +127,7 @@ export function renderSelfPrCard(run, handlers = {}) {
     const row = el("div", "gate-row");
     const left = el("div", "gate-row-left");
     left.appendChild(el("span", `status-dot ${passed ? "ok" : "danger"}`));
-    left.appendChild(el("span", "", req.label));
+    left.appendChild(el("span", "", t(req.labelKey)));
     const right = el(
       "span",
       "mono muted tabular",
@@ -146,13 +143,17 @@ export function renderSelfPrCard(run, handlers = {}) {
   proof.textContent = t("approvals.proofHash", { hash: diffShort });
   card.appendChild(proof);
 
+  const linkedDiff = handlers.linkedApproval?.challenge?.diffPreview;
+  if (linkedDiff && typeof handlers.renderDiff === "function") {
+    card.appendChild(handlers.renderDiff(linkedDiff));
+  }
+
   const actions = el("div", "action-bar");
   const approveBtn = el("button", "btn btn-primary btn-sm", t("approvals.approve"));
   approveBtn.type = "button";
   const canApprove =
     readiness.ready &&
-    stage !== "hot_reloaded" &&
-    stage !== "rejected" &&
+    stage === "awaiting_approval" &&
     Boolean(run.approvalChallengeId || run.runId);
   approveBtn.disabled = !canApprove;
   approveBtn.title = canApprove ? readiness.reason : t("approvals.blockedReason", { reason: readiness.reason });
@@ -163,8 +164,17 @@ export function renderSelfPrCard(run, handlers = {}) {
   rejectBtn.disabled = stage === "rejected" || stage === "hot_reloaded";
   rejectBtn.addEventListener("click", () => handlers.onReject?.(run));
 
-  const reloadBtn = el("button", "btn btn-sm", t("approvals.hotReload"));
+  const canHotReload = stage === "pr_opened";
+  const reloadBtn = el(
+    "button",
+    `btn ${canHotReload ? "btn-primary " : ""}btn-sm`,
+    t("approvals.hotReload"),
+  );
   reloadBtn.type = "button";
+  reloadBtn.disabled = !canHotReload;
+  if (!canHotReload && stage === "awaiting_approval") {
+    reloadBtn.title = t("approvals.hotReloadNeedsApproval");
+  }
   reloadBtn.addEventListener("click", () => handlers.onHotReload?.(run));
 
   actions.append(approveBtn, rejectBtn, reloadBtn);

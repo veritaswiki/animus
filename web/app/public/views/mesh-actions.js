@@ -53,26 +53,8 @@ export function createMeshActions({
     if (state.demoMode) {
       if (run) run.stage = "hot_reloaded";
       refreshWorkbench?.();
-      appendMessage({
-        role: "ROLE_AGENT",
-        authorLabel: hostId,
-        state: "TASK_STATE_COMPLETED",
-        card: {
-          schema_version: "1.0",
-          title: t("demo.hotReloadTitle"),
-          subtitle: t("demo.hotReloadSubtitle", { host: hostId }),
-          blocks: [
-            {
-              type: "summary",
-              headline: t("demo.hotReloadTitle"),
-              body: t("demo.hotReloadBody"),
-              severity: "success",
-              badges: ["config", "rules", "memory", "0-downtime"],
-            },
-          ],
-        },
-        ts: Date.now(),
-      });
+      const { buildDemoHotReloadMessage } = await import("../demo-fixtures.js");
+      appendMessage(buildDemoHotReloadMessage(hostId, t));
       return;
     }
 
@@ -148,7 +130,7 @@ export function createMeshActions({
         const cur = getActiveSession();
         const forked = {
           id: nextSess,
-          title: `${cur?.title || sessionId} (fork)`,
+          title: t("demo.forkTitle", { title: cur?.title || sessionId }),
           hostId,
           channel: cur?.channel || "dev",
           branch: `${cur?.branch || "main"}-fork`,
@@ -163,23 +145,9 @@ export function createMeshActions({
         state.activeSessionId = nextSess;
         refreshSidebar?.();
       }
-      appendMessage({
-        role: "ROLE_AGENT",
-        authorLabel: `${formatProviderLabel(provider)} · ${hostId}`,
-        state: "TASK_STATE_COMPLETED",
-        thinking: {
-          status: "summarized",
-          summary: trimmedPrompt
-            ? `Analyzed request for ${formatProviderLabel(provider)} on ${hostId}.`
-            : `Verified ${action} directive on ${hostId}.`,
-          durationMs: 620,
-          text: `Inspecting workspace state on ${hostId} (${provider}) and preparing structured response.`,
-        },
-        text: trimmedPrompt
-          ? `**${formatProviderLabel(provider)}** (${hostId}) received your ${action}:\n\n> ${trimmedPrompt}\n\nReady to continue or run targeted checks.`
-          : t("demo.actionAck", { action, target: `${hostId} · ${formatProviderLabel(provider)}` }),
-        ts: Date.now(),
-      });
+      const agentLabel = formatProviderLabel(provider);
+      const { buildDemoMeshReply } = await import("../demo-fixtures.js");
+      appendMessage(buildDemoMeshReply({ action, hostId, agentLabel, trimmedPrompt, t }));
       return;
     }
 

@@ -95,8 +95,20 @@ export function setComposerMode(mode) {
   const input = $("chat-input");
   if (input) {
     input.placeholder =
-      next === "steer" ? t("composer.placeholderSteer") : t("composer.placeholderPrompt");
+      next === "steer"
+        ? t("composer.placeholderSteer")
+        : isMobileViewport()
+          ? t("composer.placeholderPromptMobile")
+          : t("composer.placeholderPrompt");
   }
+}
+
+export function syncComposerSendState() {
+  const sendBtn = $("composer-send-btn");
+  const input = $("chat-input");
+  if (!sendBtn) return;
+  const hasText = Boolean(input?.value?.trim());
+  sendBtn.disabled = !hasText;
 }
 
 export function updateDemoButtons() {
@@ -122,6 +134,11 @@ export function mountStaticIcons() {
   $("sidebar-toggle-btn")?.appendChild(createIcon("sidebarLeft", 16));
   const wbBtn = $("workbench-toggle-btn");
   if (wbBtn) wbBtn.prepend(createIcon("sidebarRight", 16));
+  $("workbench-close-btn")?.appendChild(createIcon("close", 15));
+  $("cmd-open-icon")?.appendChild(createIcon("search", 16));
+  $("jump-latest-icon")?.appendChild(createIcon("arrowDown", 13));
+  $("mesh-host-chev")?.appendChild(createIcon("chevronDown", 12));
+  $("mesh-agent-chev")?.appendChild(createIcon("chevronDown", 12));
   $("settings-open-btn")?.appendChild(createIcon("settings", 16));
   $("new-session-icon")?.appendChild(createIcon("plus", 14));
   $("settings-search-icon")?.appendChild(createIcon("search", 15));

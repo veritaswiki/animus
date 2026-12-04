@@ -14,6 +14,7 @@ import {
   mountStaticIcons,
   openPairModal,
   setComposerMode,
+  syncComposerSendState,
   syncLayoutVisibility,
   toggleLeftSidebar,
   toggleRightWorkbench,
@@ -23,12 +24,14 @@ import {
 import { getLocale, onLocaleChange, setLanguagePreference, t } from "./i18n/index.js";
 import {
   $,
+  createEmptyContextMeter,
   getLocalPreferencesTimestamp,
   saveLocalPreferences,
   state,
   syncActiveSessionSnapshot,
 } from "./store.js";
-import { applyThemeMode } from "./theme.js";
+import { syncTier2WidgetsTheme } from "./genui.js";
+import { applyThemeMode, resolveEffectiveTheme } from "./theme.js";
 import {
   appendChatMessage,
   clearChatStream,
@@ -130,10 +133,10 @@ function refreshComposer() {
 function refreshSidebar() {
   renderSessionsSidebar({
     onSelectSession: (sess) => void switchToSession(sess),
-    onRenameSession: (sess) => {
-      const next = window.prompt(t("sidebar.renamePrompt"), sess.title || sess.id);
-      if (!next || !next.trim()) return;
-      sess.title = next.trim();
+    onRenameSession: (sess, nextTitle) => {
+      const trimmed = String(nextTitle || "").trim();
+      if (!trimmed) return;
+      sess.title = trimmed;
       refreshSidebar();
       updateTopbarContext();
     },
@@ -202,6 +205,7 @@ async function updatePreference(patch, { syncServer = true } = {}) {
 
   if (patch.theme !== undefined) {
     applyThemeMode(state.preferences.theme);
+    syncTier2WidgetsTheme(resolveEffectiveTheme(state.preferences.theme));
   }
   if (patch.language !== undefined) {
     await setLanguagePreference(state.preferences.language);
@@ -253,17 +257,7 @@ function createNewSession() {
     messages: [],
     touchedFiles: [],
     memoryItems: [],
-    contextMeter: {
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      contextWindowTokens: 200_000,
-      memoryFrameBytes: 640,
-      memoryFrameLimit: 3_072,
-      avgLatencyMs: 0,
-      rolloverRecommended: false,
-      turn: 0,
-    },
+    contextMeter: createEmptyContextMeter(),
   };
   state.sessions.unshift(sess);
   void switchToSession(sess);
@@ -280,7 +274,16 @@ async function handleGenUiAction(evt) {
     return;
   }
   if (evt.actionId === "tool.inspect") {
-    state.selectedToolStep = evt.payload?.step || null;
+    const step = evt.payload?.step || null;
+    state.selectedToolStep = step;
+    if (step?.target && Array.isArray(state.touchedFiles)) {
+      const cleanTarget = String(step.target).split("#")[0];
+      for (const file of state.touchedFiles) {
+        if (file.path === cleanTarget || cleanTarget.endsWith(file.path) || file.path.endsWith(cleanTarget)) {
+          file.expanded = true;
+        }
+      }
+    }
     applyWorkbenchTab("changes");
     renderChangesPanel();
     if (isNarrowDesktop() || !state.preferences.inspectorVisible) {
@@ -374,6 +377,10 @@ function wireEvents() {
 
   $("sidebar-toggle-btn")?.addEventListener("click", toggleLeftSidebar);
   $("workbench-toggle-btn")?.addEventListener("click", () => toggleRightWorkbench(persistInspectorVisible));
+  $("workbench-close-btn")?.addEventListener("click", () => {
+    closeDrawers();
+    syncLayoutVisibility();
+  });
   $("drawer-backdrop")?.addEventListener("click", () => {
     closeDrawers();
     if (artifactModPromise) void artifactModPromise.then((m) => m.closeArtifactDrawer());
@@ -439,15 +446,20 @@ function wireEvents() {
     const text = input?.value?.trim() || "";
     if (!text) return;
     input.value = "";
+    syncComposerSendState();
     stickyScroll?.pinAndScroll({ smooth: false });
     await executeMeshAction(state.composerMode || "prompt", text);
   });
 
+  $("chat-input")?.addEventListener("input", syncComposerSendState);
   $("chat-input")?.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
       $("chat-form")?.requestSubmit?.();
     }
+  });
+  window.matchMedia?.("(max-width: 768px)")?.addEventListener?.("change", () => {
+    setComposerMode(state.composerMode);
   });
 
   document.querySelectorAll("[data-mesh-mode]").forEach((btn) => {
@@ -559,6 +571,8 @@ async function boot() {
   document.documentElement.setAttribute("data-thinking-display", state.preferences.thinkingDisplay);
   syncLayoutVisibility();
   wireEvents();
+  setComposerMode(state.composerMode);
+  syncComposerSendState();
   applyWorkbenchTab("pulse");
 
   const params = new URLSearchParams(location.search);

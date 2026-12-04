@@ -8,6 +8,7 @@
 
 import { t } from "../i18n/index.js";
 import { $, state } from "../store.js";
+import { createIcon } from "./icons.js";
 import { formatProviderLabel, getHostAgents } from "./mesh.js";
 
 let flatItems = [];
@@ -22,17 +23,24 @@ export function closeCommandPalette() {
   $("cmd-modal")?.classList.remove("open");
 }
 
+function formatAgentStatus(status) {
+  if (status === "busy") return t("cmd.statusBusy");
+  if (status === "offline") return t("cmd.statusOffline");
+  return t("cmd.statusReady");
+}
+
 function buildCommands(handlers) {
   const groups = [];
 
   const sessionCmds = [
     {
+      icon: "plus",
       label: t("cmd.newSession"),
-      sub: "session",
       keywords: "new session chat 新建 会话",
       run: () => handlers.onNewSession?.(),
     },
     ...state.sessions.map((s) => ({
+      icon: "chat",
       label: s.title || s.id,
       sub: `${s.hostId || "local"} · ${s.channel || "dev"}`,
       keywords: `${s.title} ${s.id} ${s.hostId} ${s.branch || ""}`,
@@ -43,17 +51,23 @@ function buildCommands(handlers) {
 
   const hostCmds = [];
   for (const h of state.harnesses) {
+    const hostName = h.displayName || h.harnessId;
     hostCmds.push({
-      label: h.displayName || h.harnessId,
+      icon: "mesh",
+      label: hostName,
       sub: `${h.harnessId} · ${h.channel}`,
-      keywords: `host ${h.displayName} ${h.harnessId} ${h.channel} 主机`,
+      keywords: `host ${hostName} ${h.harnessId} ${h.channel} 主机`,
       run: () => handlers.onSelectHost?.(h.harnessId),
     });
     for (const ag of getHostAgents(h.harnessId)) {
       hostCmds.push({
-        label: `${formatProviderLabel(ag.provider)} on ${h.displayName || h.harnessId}`,
-        sub: ag.status || "ready",
-        keywords: `agent ${ag.provider} ${h.harnessId} 运行时`,
+        icon: "spark",
+        label: t("cmd.agentOnHost", {
+          agent: formatProviderLabel(ag.provider),
+          host: hostName,
+        }),
+        sub: formatAgentStatus(ag.status),
+        keywords: `agent ${ag.provider} ${h.harnessId} ${hostName} 运行时`,
         run: () => handlers.onSelectHostAgent?.(h.harnessId, ag),
       });
     }
@@ -66,44 +80,46 @@ function buildCommands(handlers) {
     title: t("cmd.groupActions"),
     items: [
       {
+        icon: "exec",
         label: t("cmd.streamDemo"),
-        sub: "demo",
         keywords: "stream demo thinking tool 演示 流式",
         run: () => handlers.onRunStreamDemo?.(),
       },
       {
+        icon: "spark",
         label: t("cmd.toggleDemo"),
-        sub: state.demoMode ? "on" : "off",
+        sub: state.demoMode ? t("cmd.stateOn") : t("cmd.stateOff"),
         keywords: "demo preview mode 演示 模式",
         run: () => handlers.onToggleDemo?.(),
       },
       {
+        icon: "refresh",
         label: t("cmd.hotReload"),
-        sub: "0-downtime",
         keywords: "hot reload upgrade 热更新",
         run: () => handlers.onHotReload?.(),
       },
       {
+        icon: "shield",
         label: t("cmd.mitosisUpgrade"),
-        sub: "live",
         keywords: "mitosis live upgrade 零停机 升级 有丝分裂",
         run: () => handlers.onMitosisUpgrade?.(),
       },
       {
+        icon: "branch",
         label: t("cmd.spawnUnit"),
-        sub: "+1",
         keywords: "spawn locus fork parallel 并行 裂变",
         run: () => handlers.onSpawnUnit?.(),
       },
       {
+        icon: "test",
         label: t("cmd.toggleStress"),
-        sub: state.stressMode ? "on" : "off",
+        sub: state.stressMode ? t("cmd.stateOn") : t("cmd.stateOff"),
         keywords: "break-ui stress overflow test 压测 超长",
         run: () => handlers.onToggleStress?.(),
       },
       {
+        icon: "link",
         label: t("cmd.openPair"),
-        sub: "pair",
         keywords: "pair enroll device 配对 设备",
         run: () => handlers.onOpenPair?.(),
       },
@@ -114,56 +130,58 @@ function buildCommands(handlers) {
     title: t("cmd.groupPrefs"),
     items: [
       {
+        icon: "globe",
         label: t("cmd.langZh"),
-        sub: "zh-CN",
         keywords: "language chinese zh 中文 简体",
         run: () => handlers.onUpdatePreference?.({ language: "zh-CN" }),
       },
       {
+        icon: "globe",
         label: t("cmd.langEn"),
-        sub: "en",
         keywords: "language english en 英文",
         run: () => handlers.onUpdatePreference?.({ language: "en" }),
       },
       {
+        icon: "globe",
         label: t("cmd.langSystem"),
-        sub: "system",
         keywords: "language system 跟随系统 语言",
         run: () => handlers.onUpdatePreference?.({ language: "system" }),
       },
       {
+        icon: "moon",
         label: t("cmd.themeDark"),
-        sub: "dark",
         keywords: "theme dark obsidian 深色 暗色 主题",
         run: () => handlers.onUpdatePreference?.({ theme: "dark" }),
       },
       {
+        icon: "sun",
         label: t("cmd.themeLight"),
-        sub: "light",
         keywords: "theme light porcelain 浅色 亮色 主题",
         run: () => handlers.onUpdatePreference?.({ theme: "light" }),
       },
       {
+        icon: "spark",
         label: t("cmd.themeSystem"),
-        sub: "system",
         keywords: "theme system 主题 跟随系统",
         run: () => handlers.onUpdatePreference?.({ theme: "system" }),
       },
       {
+        icon: "sidebarLeft",
         label: t("cmd.toggleSidebar"),
-        sub: "rail",
         keywords: "sidebar left sessions 左侧 侧栏",
         run: () => handlers.onToggleLeftSidebar?.(),
       },
       {
+        icon: "sidebarRight",
         label: t("cmd.toggleWorkbench"),
-        sub: "⌘⇧\\",
+        kbd: "⌘⇧\\",
         keywords: "workbench inspector right panel 右侧 工作台",
         run: () => handlers.onToggleWorkbench?.(),
       },
       {
+        icon: "settings",
         label: t("cmd.openSettings"),
-        sub: "⌘,",
+        kbd: "⌘,",
         keywords: "settings preferences 设置 偏好",
         run: () => handlers.onOpenSettings?.(),
       },
@@ -200,11 +218,22 @@ function renderList(query = "") {
       btn.type = "button";
       btn.className = "cmd-item";
       btn.setAttribute("role", "option");
+
+      const left = document.createElement("span");
+      left.className = "cmd-item-left";
+      left.appendChild(createIcon(item.icon || "spark", 15, "ui-icon cmd-item-icon"));
       const title = document.createElement("span");
       title.className = "truncate";
       title.textContent = item.label;
-      btn.appendChild(title);
-      if (item.sub) {
+      left.appendChild(title);
+      btn.appendChild(left);
+
+      if (item.kbd) {
+        const kbd = document.createElement("kbd");
+        kbd.className = "cmd-kbd";
+        kbd.textContent = item.kbd;
+        btn.appendChild(kbd);
+      } else if (item.sub) {
         const sub = document.createElement("span");
         sub.className = "cmd-item-sub";
         sub.textContent = item.sub;

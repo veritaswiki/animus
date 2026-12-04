@@ -14,6 +14,8 @@ import {
   validateTier2Html,
 } from "./genui-policy.js";
 import { t } from "./i18n/index.js";
+import { el } from "./store.js";
+import { resolveEffectiveTheme } from "./theme.js";
 import { copyTextWithFallback } from "./views/feedback.js";
 import { createIcon } from "./views/icons.js";
 
@@ -48,15 +50,46 @@ export function getRegisteredTier2WidgetCount() {
   return tier2Handlers.size;
 }
 
+function resolveCurrentTheme() {
+  if (typeof document !== "undefined") {
+    const attr = document.documentElement?.getAttribute?.("data-theme");
+    if (attr === "light" || attr === "dark") return attr;
+  }
+  return resolveEffectiveTheme("system");
+}
+
+export function syncTier2WidgetsTheme(theme) {
+  pruneDisconnectedTier2Widgets();
+  const next = theme === "light" || theme === "dark" ? theme : resolveCurrentTheme();
+  for (const iframe of tier2Handlers.keys()) {
+    try {
+      iframe.contentWindow?.postMessage?.({ type: "animus.theme", theme: next }, "*");
+    } catch {
+      // Ignore unreachable frames
+    }
+  }
+}
+
 function handleDelegatedTier2Message(event) {
   pruneDisconnectedTier2Widgets();
-  if (!event || !event.source || !event.data || event.data.type !== "animus.action") return;
-  const actionId = String(event.data.actionId || "").trim();
-  if (!actionId) return;
+  if (!event || !event.source || !event.data) return;
+  const msgType = event.data.type;
+  if (msgType !== "animus.action" && msgType !== "animus.resize") return;
+
   const msgWidgetId = typeof event.data.widgetId === "string" ? event.data.widgetId : "";
   for (const [iframe, entry] of tier2Handlers.entries()) {
     if (event.source === iframe.contentWindow) {
       if (msgWidgetId && entry.widgetId && msgWidgetId !== entry.widgetId) return;
+      if (msgType === "animus.resize") {
+        const rawH = Number(event.data.height);
+        if (Number.isFinite(rawH) && rawH > 0) {
+          const clamped = Math.min(Math.max(Math.ceil(rawH), 96), entry.maxHeight || 480);
+          iframe.style.height = `${clamped}px`;
+        }
+        return;
+      }
+      const actionId = String(event.data.actionId || "").trim();
+      if (!actionId) return;
       entry.onAction?.({
         actionId,
         payload: event.data.payload ?? null,
@@ -72,13 +105,6 @@ function ensureTier2DelegatedListener() {
   if (tier2ListenerInstalled || typeof window === "undefined") return;
   window.addEventListener("message", handleDelegatedTier2Message);
   tier2ListenerInstalled = true;
-}
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
 }
 
 export function renderDiffPreview(diffText) {
@@ -317,17 +343,17 @@ export function renderCardSchema(card, onAction) {
 }
 
 export function renderTier2Widget(widget, onAction, options = {}) {
-  const wrap = el("section", "tier2-wrap");
-  const bar = el("div", "tier2-bar");
-  const left = el("div", "tier2-bar-left");
-  left.appendChild(el("strong", "truncate", widget.title || t("artifact.title")));
-  const note = el("span", "sandbox-note");
-  note.appendChild(createIcon("shield", 13));
-  note.appendChild(el("span", "", t("artifact.isolatedBadge")));
-  left.appendChild(note);
-
-  const actions = el("div", "tier2-bar-actions");
+  const wrap = el("section", `tier2-wrap${options.inDrawer ? " in-drawer" : ""}`);
   if (!options.inDrawer) {
+    const bar = el("div", "tier2-bar");
+    const left = el("div", "tier2-bar-left");
+    left.appendChild(el("strong", "truncate", widget.title || t("artifact.title")));
+    const note = el("span", "sandbox-note");
+    note.appendChild(createIcon("shield", 13));
+    note.appendChild(el("span", "", t("artifact.isolatedBadge")));
+    left.appendChild(note);
+
+    const actions = el("div", "tier2-bar-actions");
     const openBtn = el("button", "btn btn-ghost btn-sm", t("chat.openInPanel"));
     openBtn.type = "button";
     openBtn.addEventListener("click", () =>
@@ -337,9 +363,9 @@ export function renderTier2Widget(widget, onAction, options = {}) {
       }),
     );
     actions.appendChild(openBtn);
+    bar.append(left, actions);
+    wrap.appendChild(bar);
   }
-  bar.append(left, actions);
-  wrap.appendChild(bar);
 
   if (widget.kind === "ui_template") {
     const uri = String(widget.template_uri || "");
@@ -370,15 +396,17 @@ export function renderTier2Widget(widget, onAction, options = {}) {
   // HARD SECURITY INVARIANT: sandbox strictly grants only allow-scripts (never same-origin/popups/forms).
   iframe.setAttribute("sandbox", TIER2_IFRAME_SANDBOX);
   iframe.setAttribute("referrerpolicy", "no-referrer");
-  const baseHeight = options.inDrawer
-    ? Math.max(Number(widget.max_height_px || 260) + 60, 260)
-    : Number(widget.max_height_px || 220) + 24;
-  iframe.style.height = `${Math.min(Math.max(baseHeight, 144), 624)}px`;
-  iframe.srcdoc = buildSandboxedTier2Srcdoc(widget.html, widgetId);
+  const declared = Number(widget.max_height_px || 180);
+  const initHeight = options.inDrawer
+    ? Math.min(Math.max(declared + 12, 140), 560)
+    : Math.min(Math.max(declared, 120), 480);
+  const maxHeight = options.inDrawer ? 560 : Math.min(Math.max(declared + 40, 200), 480);
+  iframe.style.height = `${initHeight}px`;
+  iframe.srcdoc = buildSandboxedTier2Srcdoc(widget.html, widgetId, { theme: resolveCurrentTheme() });
 
   ensureTier2DelegatedListener();
   pruneDisconnectedTier2Widgets();
-  tier2Handlers.set(iframe, { onAction, widgetId });
+  tier2Handlers.set(iframe, { onAction, widgetId, maxHeight });
 
   wrap.appendChild(iframe);
   return wrap;

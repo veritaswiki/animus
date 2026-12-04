@@ -9,10 +9,11 @@
  */
 
 import { t } from "../i18n/index.js";
-import { $, state } from "../store.js";
+import { $, el, state } from "../store.js";
 import { createIcon } from "./icons.js";
 
 let openMenuSessionId = null;
+let renamingSessionId = null;
 
 function formatRelativeTime(ts) {
   if (!ts) return t("sidebar.justNow");
@@ -81,7 +82,13 @@ function openSessionMenu(anchorBtn, session, handlers) {
   anchorBtn.closest?.(".session-row")?.classList.add("menu-open");
 
   const items = [
-    { label: t("sidebar.actionRename"), action: () => handlers.onRenameSession?.(session) },
+    {
+      label: t("sidebar.actionRename"),
+      action: () => {
+        renamingSessionId = session.id;
+        renderSessionsSidebar(handlers);
+      },
+    },
     { label: t("sidebar.actionFork"), action: () => handlers.onForkSession?.(session) },
     { label: t("sidebar.actionHotReload"), action: () => handlers.onHotReloadSession?.(session) },
     { label: t("sidebar.actionOpsStatus"), action: () => handlers.onOpsStatusSession?.(session) },
@@ -95,6 +102,12 @@ function openSessionMenu(anchorBtn, session, handlers) {
 
   menu.textContent = "";
   for (const item of items) {
+    if (item.danger) {
+      const sep = document.createElement("div");
+      sep.className = "popover-sep";
+      sep.setAttribute("role", "separator");
+      menu.appendChild(sep);
+    }
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `popover-item${item.danger ? " danger" : ""}`;
@@ -110,8 +123,10 @@ function openSessionMenu(anchorBtn, session, handlers) {
 
   menu.classList.remove("hidden");
   const rect = anchorBtn.getBoundingClientRect();
-  const top = Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 230));
-  const left = Math.min(rect.left, Math.max(8, window.innerWidth - 200));
+  const menuW = menu.offsetWidth || 184;
+  const menuH = menu.offsetHeight || 236;
+  const top = Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - menuH - 8));
+  const left = Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8));
   menu.style.top = `${top}px`;
   menu.style.left = `${left}px`;
 }
@@ -143,31 +158,62 @@ export function renderSessionsSidebar(handlers = {}) {
     row.tabIndex = 0;
     row.dataset.sessionId = sess.id;
 
-    const dot = document.createElement("span");
-    dot.className = `status-dot ${resolveDotClass(sess.status)}`.trim();
+    const main = el("div", "session-row-main");
 
-    const main = document.createElement("div");
-    main.className = "session-row-main";
-    const titleEl = document.createElement("div");
-    titleEl.className = "session-row-title";
-    titleEl.textContent = sess.title || sess.id;
-    titleEl.title = sess.title || sess.id;
+    if (renamingSessionId === sess.id) {
+      const input = el("input", "session-rename-input");
+      input.type = "text";
+      input.value = sess.title || sess.id;
+      input.setAttribute("aria-label", t("sidebar.renamePrompt"));
+      let settled = false;
+      const finish = (commit) => {
+        if (settled) return;
+        settled = true;
+        renamingSessionId = null;
+        const val = input.value.trim();
+        if (commit && val && val !== (sess.title || sess.id)) {
+          handlers.onRenameSession?.(sess, val);
+        } else {
+          renderSessionsSidebar(handlers);
+        }
+      };
+      input.addEventListener("click", (ev) => ev.stopPropagation());
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          finish(true);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          finish(false);
+        }
+      });
+      input.addEventListener("blur", () => finish(true));
+      main.appendChild(input);
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          input.focus();
+          input.select();
+        });
+      }
+    } else {
+      const titleEl = el("div", "session-row-title", sess.title || sess.id);
+      titleEl.title = sess.title || sess.id;
+      main.appendChild(titleEl);
+    }
 
-    const metaParts = [
-      sess.hostId || "local",
-      sess.branch || sess.channel || "dev",
-      formatRelativeTime(sess.updatedAt),
-    ].filter(Boolean);
-    const metaEl = document.createElement("div");
-    metaEl.className = "session-row-meta tabular";
-    metaEl.textContent = metaParts.join(" · ");
-    main.append(titleEl, metaEl);
+    const locText = [sess.hostId || "local", sess.branch || sess.channel || "dev"]
+      .filter(Boolean)
+      .join(" · ");
+    const metaEl = el("div", "session-row-meta tabular");
+    const locSpan = el("span", "session-row-meta-loc truncate", locText);
+    locSpan.title = locText;
+    metaEl.append(locSpan, el("span", "session-row-meta-time", formatRelativeTime(sess.updatedAt)));
+    main.appendChild(metaEl);
 
-    const moreWrap = document.createElement("div");
-    moreWrap.className = "session-row-more-wrap";
-    const moreBtn = document.createElement("button");
+    const moreWrap = el("div", "session-row-more-wrap");
+    const moreBtn = el("button", "session-more-btn");
     moreBtn.type = "button";
-    moreBtn.className = "session-more-btn";
     moreBtn.setAttribute("aria-label", t("sidebar.menuAria"));
     moreBtn.appendChild(createIcon("more", 15));
     moreBtn.addEventListener("click", (ev) => {
@@ -176,7 +222,7 @@ export function renderSessionsSidebar(handlers = {}) {
     });
     moreWrap.appendChild(moreBtn);
 
-    row.append(dot, main, moreWrap);
+    row.append(el("span", `status-dot ${resolveDotClass(sess.status)}`.trim()), main, moreWrap);
     row.addEventListener("click", () => {
       closeSessionMenu();
       handlers.onSelectSession?.(sess);
