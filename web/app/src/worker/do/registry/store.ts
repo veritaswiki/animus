@@ -210,13 +210,13 @@ export class RegistryStore {
     const health = safeJsonParse<HarnessHealth | null>(healthJson, null);
     const agentsJson = typeof row.agents_json === "string" ? row.agents_json : null;
     const rawAgents = safeJsonParse<unknown[]>(agentsJson, []);
-    const agents = normalizeMeshAgents(harnessId, rawAgents, health?.daemonVersion ?? "0.3.0");
+    const agents = normalizeMeshAgents(harnessId, rawAgents, health?.daemonVersion ?? "0.4.0");
     const noemaJson = typeof row.noema_json === "string" ? row.noema_json : null;
     const rawNoema = safeJsonParse<unknown>(noemaJson, null);
     const noema = normalizeNoemaHostSnapshot(
       harnessId,
       rawNoema,
-      health?.daemonVersion ?? "0.3.0",
+      health?.daemonVersion ?? "0.4.0",
       typeof row.last_seen_at === "number" ? row.last_seen_at : Date.now(),
     );
     return {
@@ -291,11 +291,11 @@ export class RegistryStore {
 
     const normalizedAgents =
       body.agents !== undefined
-        ? normalizeMeshAgents(harnessId, body.agents, body.health?.daemonVersion ?? "0.3.0")
+        ? normalizeMeshAgents(harnessId, body.agents, body.health?.daemonVersion ?? "0.4.0")
         : undefined;
     const normalizedNoema =
       body.noema !== undefined
-        ? normalizeNoemaHostSnapshot(harnessId, body.noema, body.health?.daemonVersion ?? "0.3.0", now)
+        ? normalizeNoemaHostSnapshot(harnessId, body.noema, body.health?.daemonVersion ?? "0.4.0", now)
         : undefined;
 
     this.sql.exec(
@@ -342,7 +342,7 @@ export class RegistryStore {
     const normalized = normalizeNoemaHostSnapshot(
       harnessId,
       rawNoema,
-      rec.health?.daemonVersion ?? "0.3.0",
+      rec.health?.daemonVersion ?? "0.4.0",
       now,
     );
     if (!normalized) {

@@ -12,7 +12,7 @@
  */
 
 export const AGENT_CARD_WELL_KNOWN_PATH = "/.well-known/agent-card.json";
-export const ANIMUS_VERSION = "0.3.0";
+export const ANIMUS_VERSION = "0.4.0";
 export const A2A_WIRE_VERSION = "1.0";
 export const A2A_SPEC_RELEASE = "1.0.1";
 export const A2A_MEDIA_TYPE = "application/a2a+json";

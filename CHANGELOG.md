@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
+### Added
+
+#### 1. Live Multi-Turn ACP Autonomous Execution Engine (PR #33 — `animus-acp`, `animus-protocol`, `animus-daemon`, `animus-cli`)
+- **Closed All 6 ACP Execution Gaps**:
+  - **HITL Permission Bridge**: Replaced unconditional ACP tool-call auto-approval with `PermissionBridge` + `PendingApprovalQueue`, routing `session/request_permission` into `animus-daemon`'s approval queue (`/api/v1/approvals`) with interactive allow/deny resolution and fail-closed timeout handling.
+  - **Activity-Based Idle & Max-Turn Timeouts**: Upgraded ACP turn timeout accounting from rigid wall-clock cutoffs to activity-based idle timers (`idle_timeout_secs`) paired with a hard safety ceiling (`max_turn_secs`) so long-running streaming tool turns never prematurely abort.
+  - **Persistent Multi-Turn Sessions & Live SSE Streaming**: Added `PersistentAcpSession` with live incremental `DaemonStreamEvent` SSE emission (`thinking_delta`, `thinking_summary`, `tool_activity_group`, token chunks) across consecutive turns without respawning the child agent process.
+  - **Autonomous Goal Loop (`animus goal`)**: Implemented `GoalLoopRunner` (`POST /api/v1/mesh/goals`, `animus goal`) executing iterative plan-act-verify cycles with completion-predicate verification, max-iteration circuit breakers, and live progress streaming.
+  - **Real `Steer` & `Interrupt` Control Verbs**: Wired `POST /api/v1/mesh/sessions/{hostId}/{sessionId}/{steer|interrupt}` directly into active `PersistentAcpSession` handles to inject mid-turn steering directives or cleanly cancel active ACP turns.
+  - **Official `animus acp login|status` & Parallel Locus Execution**: Added `animus acp {login,status}` provider credential diagnostics/onboarding and wired `NoemaFieldSupervisor` to dispatch real parallel ACP execution across concurrent Loci.
+
+#### 2. Native Android Kotlin + Jetpack Compose App & Signed Universal APK (PR #31 — `android/`, `.github/workflows/`)
+- **Full Native Android Client (`wiki.veritas.animus` / `wiki.veritas.animus.dev`)**:
+  - Built an idiomatic Kotlin + Jetpack Compose Material 3 client with dual-channel product flavors (`stable` vs `dev`), bilingual `zh-CN`/`en` localization, light/dark neutral tokens, persistent sessions, live SSE streaming, 4-panel context workbench, Guarded HITL approval cards, and offline Demo simulation engine.
+  - Added automated Android CI (`Android Kotlin (test, lint, debug APK)`) and Release APK signing/packaging (`Animus-v0.4.0-android-universal.apk`) with `aapt2` badging verification, `apksigner` certificate checks, and CycloneDX 1.5 SBOM coverage.
+
+#### 3. Official Flagship Website & 8-Chapter Bilingual Computer-Systems Textbook (PR #32 — `web/docs/`)
+- **Flagship Portal & Complete Bilingual Textbook (`animus.wiki`)**:
+  - Rebuilt `animus.wiki` as a zero-CDN static flagship portal featuring a 4-platform download matrix (macOS Apple Silicon, Android APK, Linux/macOS Rust multicall, Cloudflare Edge Web Console), panoramic architecture topology SVG, and an **8-chapter bilingual (`zh-CN`/`en`) computer-systems textbook** covering Animus runtime architecture, Polycentric Field & Living Mitosis, Sovereign Cipher (NSRP v1), 4-layer Cognitive Memory Fabric, Multi-ACP Mesh, Guarded HITL & Security, Native GPU/Android Clients, and Release Engineering.
+  - Verified across **3 independent rounds of `Gemini 4 Carbon (High)` 2x Retina visual & interactive audits**, achieving final **`APPROVED — P0: 0, P1: 0, P2: 0`** sign-off.
+
+#### 4. Brand Unification to Animus (PR #30 — Full-Stack)
+- **Unified Public Naming & Dual-Route Compatibility**:
+  - Unified user-facing brand copy, CLI help, Desktop/Web/Android UI labels, documentation, and OpenAPI descriptions under **Animus** (**Animus Polycentric Field** & **Animus Sovereign Cipher**), while preserving strict backwards-compatible `/api/v1/noema/*` routes, `noema-cipher/v1` wire identifiers, and `<profile>/noema/root-identity.json` keystore paths alongside `/api/v1/field/*`.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added
