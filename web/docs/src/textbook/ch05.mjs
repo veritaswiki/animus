@@ -63,7 +63,7 @@ export function createCh05Page() {
             </tr>
             <tr>
               <td><strong data-docs-i18n="tb.ch05.s2.name">Dedicated OS Subprocess</strong><br/>(<code>--os-process</code>)</td>
-              <td><code>std::env::current_exe()</code> + isolated <code>&lt;profile&gt;/noema/loci/&lt;id&gt;/</code></td>
+              <td><code>std::env::current_exe()</code><br/>+ isolated <code>&lt;profile&gt;/noema/loci/&lt;id&gt;/</code></td>
               <td data-docs-i18n="tb.ch05.s2.desc">Hard kernel memory/crash isolation with real OS <code>pid</code>, compatible with both Route A Multicall <code>animus daemon</code> and standalone <code>animus-daemon</code>.</td>
             </tr>
           </tbody>

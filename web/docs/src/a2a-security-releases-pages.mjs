@@ -95,7 +95,9 @@ function buildA2aContent(codeBlock) {
       </div>
 
       ${codeBlock("bash (generate Hub PKCS#8 key & dry-run deploy)", `# 1. Generate a Hub PKCS#8 Ed25519 signing key locally (never commit!)
-openssl genpkey -algorithm ED25519 | openssl pkcs8 -topk8 -nocrypt -outform DER | base64 | tr -d '\\n'
+openssl genpkey -algorithm ED25519 \\
+  | openssl pkcs8 -topk8 -nocrypt -outform DER \\
+  | base64 | tr -d '\\n'
 
 # 2. Validate both Workers bundles offline (zero cloud changes)
 node scripts/deploy-cf.mjs --target all --dry-run
@@ -105,7 +107,8 @@ export CLOUDFLARE_API_TOKEN="<your-token>"
 export CLOUDFLARE_ACCOUNT_ID="<your-account-id>"
 export CF_ACCESS_TEAM_DOMAIN="https://your-team.cloudflareaccess.com"
 export CF_ACCESS_AUD="<your-access-aud>"
-node scripts/deploy-cf.mjs --target all --docs-domain animus.wiki --app-domain app.animus.wiki`, "codebar.a2aDeploy")}
+node scripts/deploy-cf.mjs --target all \\
+  --docs-domain animus.wiki --app-domain app.animus.wiki`, "codebar.a2aDeploy")}
 
       <h3 data-docs-i18n="a2a.h3.accessModes">Cloudflare Zero Trust Access Modes</h3>
       <ul>
@@ -114,8 +117,9 @@ node scripts/deploy-cf.mjs --target all --docs-domain animus.wiki --app-domain a
       </ul>
 
       <h3 data-docs-i18n="a2a.h3.pairing">Pairing a Daemon Behind NAT</h3>
-      ${codeBlock("bash (one-time 5-minute enrollment)", `# In app.animus.wiki click "+ Pair", choose dev/stable, then run on the host:
-animus relay enroll --hub https://app.animus.wiki --channel dev --token <one-time-token>`, "codebar.a2aEnroll")}
+      ${codeBlock("bash (one-time 5-minute enrollment)", `# In app.animus.wiki click "+ Pair", choose dev/stable, then run:
+animus relay enroll --hub https://app.animus.wiki \\
+  --channel dev --token <one-time-token>`, "codebar.a2aEnroll")}
     `;
 }
 
@@ -255,7 +259,9 @@ export function createReleasesPage(codeBlock, releaseTag) {
       <h2 id="macos-install" data-docs-i18n="rel.h2.macos">macOS Apple Silicon — One-Command Install &amp; Rollback</h2>
       <p data-docs-i18n="rel.macos.p1"><code>scripts/install-stable-macos.sh</code> targets strictly the <code>stable</code> channel (<code>/Applications/Animus.app</code> &amp; <code>$HOME/.animus/</code>), prefers <code>.tar.zst</code> when <code>zstd</code> is available (seamlessly falling back to <code>.tar.gz</code>), verifies <code>SHA256SUMS</code> and <code>codesign --verify --deep --strict</code>, supports Route A Multicall symlinks (<code>animus-daemon -&gt; animus</code>), backs up <code>config.toml</code> and previous binaries under <code>$HOME/.animus/backups/</code>, and preserves <code>/Applications/Animus.prev.app</code> for instant atomic recovery without touching <code>Animus Dev.app</code>.</p>
       ${codeBlock("bash (macOS stable install)", `# Download installer from veritaswiki/animus
-curl -fsSL https://raw.githubusercontent.com/veritaswiki/animus/main/scripts/install-stable-macos.sh -o install-stable-macos.sh
+REPO="https://raw.githubusercontent.com/veritaswiki/animus"
+curl -fsSL "$REPO/main/scripts/install-stable-macos.sh" \\
+  -o install-stable-macos.sh
 chmod +x install-stable-macos.sh
 
 # Preview operations without modifying disk
@@ -264,7 +270,8 @@ chmod +x install-stable-macos.sh
 # Install verified stable release
 ./install-stable-macos.sh --version ${releaseTag}`, "codebar.macosInstall")}
 
-      ${codeBlock("bash (macOS instant atomic rollback)", `# Atomically restore /Applications/Animus.prev.app, CLI/Daemon/Hook binaries & latest config backup
+      ${codeBlock("bash (macOS instant atomic rollback)", `# Atomically restore /Applications/Animus.prev.app,
+# CLI/Daemon/Hook binaries & latest config backup
 ./install-stable-macos.sh --rollback`, "codebar.macosRollback")}
 
       <h2 id="android-install" data-docs-i18n="rel.h2.android">Android (<code>API 26–35</code>) — Verified APK Install</h2>
@@ -283,7 +290,11 @@ adb install -r "\${APK}"`, "codebar.androidInstall")}
       <h2 id="linux-install" data-docs-i18n="rel.h2.linux">Linux (<code>x86_64</code> / <code>aarch64</code>) — Verified Install &amp; Rollback</h2>
       ${codeBlock("bash (Linux stable install with backup)", `VERSION="${releaseTag}"
 ARCH="$(uname -m)"
-TARGET="$( [ "$ARCH" = "aarch64" ] && echo "aarch64-unknown-linux-gnu" || echo "x86_64-unknown-linux-gnu" )"
+if [ "$ARCH" = "aarch64" ]; then
+  TARGET="aarch64-unknown-linux-gnu"
+else
+  TARGET="x86_64-unknown-linux-gnu"
+fi
 BASE="https://github.com/veritaswiki/animus/releases/download/\${VERSION}"
 ARCHIVE="animus-\${VERSION}-\${TARGET}.tar.gz"
 
@@ -293,9 +304,10 @@ curl -fsSL "\${BASE}/\${ARCHIVE}" -o "\${TMP}/\${ARCHIVE}"
 (cd "\${TMP}" && grep "\${ARCHIVE}$" SHA256SUMS | sha256sum -c -)
 
 # Backup previous stable binaries before atomic swap
-mkdir -p "$HOME/.animus/backups/bin-prev" "$HOME/.local/bin"
+PREV="$HOME/.animus/backups/bin-prev"
+mkdir -p "$PREV" "$HOME/.local/bin"
 for b in animus-daemon animus-hook animus; do
-  [ -f "$HOME/.local/bin/$b" ] && cp "$HOME/.local/bin/$b" "$HOME/.animus/backups/bin-prev/$b"
+  [ -f "$HOME/.local/bin/$b" ] && cp "$HOME/.local/bin/$b" "$PREV/$b"
 done
 
 tar -xzf "\${TMP}/\${ARCHIVE}" -C "\${TMP}"

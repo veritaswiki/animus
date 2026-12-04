@@ -16,7 +16,7 @@ export const zhTbCh05 = Object.freeze({
   "tb.ch05.tbl.mech": "OS 与网络绑定方式",
   "tb.ch05.tbl.use": "适用场景与生命周期",
   "tb.ch05.s1.name": "轻量级真实端口模式",
-  "tb.ch05.s1.desc": "毫秒级拉起 10+ 并发替身，各自独立持有 `NoemaKeypair` 以及 `/health`、`/noema/handshake`、`/noema/envelopes` 监听端点。",
+  "tb.ch05.s1.desc": "毫秒级拉起 10+ 并发替身，各自独立持有 `NoemaKeypair` 以及 `/health`、 `/noema/handshake` 与 `/noema/envelopes` 监听端点。",
   "tb.ch05.s2.name": "独立 OS 子进程模式",
   "tb.ch05.s2.desc": "提供内核级内存与崩溃隔离及真实 OS `pid`，同时兼容 Route A 多合一 `animus daemon` 与独立 `animus-daemon`。",
 

@@ -185,7 +185,8 @@ curl -fsS -X POST https://app.example.com/api/noema/loci/spawn \\
   -H "Cf-Access-Jwt-Assertion: <human-access-jwt>" \\
   -d '{"count":5,"role":"fork"}'
 
-# Execute Living Mitosis zero-downtime upgrade (or set simulateCandidateFailure:true for rollback drill)
+# Execute Living Mitosis zero-downtime upgrade
+# (set simulateCandidateFailure:true for rollback drill)
 curl -fsS -X POST https://app.example.com/api/noema/mitosis \\
   -H "content-type: application/json" \\
   -H "Cf-Access-Jwt-Assertion: <human-access-jwt>" \\

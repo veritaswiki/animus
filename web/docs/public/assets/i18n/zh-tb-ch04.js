@@ -45,7 +45,7 @@ export const zhTbCh04 = Object.freeze({
   "tb.ch04.thm1.p1":
     "设能力掩码 `caps(L) ∈ {0, 1}^5` 表示五维布尔向量 `(can_spawn, can_promote_prime, can_read_memory, can_mutate_code, can_hot_upgrade)`。对于对照 `pk_root` 离线校验通过的任意委派链 `L_0 → L_1 → ... → L_k`：",
   "tb.ch04.thm1.p2":
-    "**衰减不变量**：每一跳必须满足 `caps(L_i) == caps(L_i) ∩ caps(L_{i-1})`（即 `caps(L_i) ⊆ caps(L_{i-1})`）。对深度 `k` 施以数学归纳即得 `caps(L_k) ⊆ caps(L_0)`：任意受攻陷的子/孙替身均无法自我提权。此外，仅需递增 `min_revocation_epoch`，所有 `revocation_epoch < min_revocation_epoch` 的分支证书即可在 O(depth) 时间内离线整枝吊销。∎",
+    "**衰减不变量**：每一跳必须满足 `caps(L_i) == caps(L_i) ∩ caps(L_{i−1})`（即 `caps(L_i) ⊆ caps(L_{i−1})`）。对深度 `k` 施以数学归纳即得 `caps(L_k) ⊆ caps(L_0)`：任意受攻陷的子/孙替身均无法自我提权。此外，仅需递增 `min_revocation_epoch`，所有 `revocation_epoch < min_revocation_epoch` 的分支证书即可在 O(depth) 时间内离线整枝吊销。∎",
 
   "tb.ch04.h2.ratchet": "4.3 双向临时 X25519 + 抗量子混合槽与双棘轮",
   "tb.ch04.rat.p1":

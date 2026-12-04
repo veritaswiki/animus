@@ -23,6 +23,8 @@ import { BOOK_CHAPTERS } from "./textbook/meta.mjs";
 
 export { NAV_ITEMS, renderLayout, WORKSPACE_VERSION };
 
+const softDotBreak = (token) => token.replace(".daemon.plist", ".<wbr/>daemon.plist");
+
 const SYLLABUS_CARDS_HTML = BOOK_CHAPTERS.filter((ch) => ch.slug !== "index")
   .map(
     (ch) => `<a class="chapter-card" href="${ch.href}">
@@ -285,14 +287,14 @@ const CHANNELS_PAGE = {
             <tr><td data-docs-i18n="channels.r1">Environment Variable</td><td><code>ANIMUS_CHANNEL=dev</code></td><td><code>ANIMUS_CHANNEL=stable</code></td></tr>
             <tr><td data-docs-i18n="channels.r2">Out-of-Repo Profile Root</td><td><code>~/.animus-dev/</code></td><td><code>~/.animus/</code></td></tr>
             <tr><td data-docs-i18n="channels.r3">Config File</td><td><code>~/.animus-dev/config.toml</code></td><td><code>~/.animus/config.toml</code></td></tr>
-            <tr><td data-docs-i18n="channels.r4">Relay Ed25519 Private Key</td><td><code>~/.animus-dev/keys/relay-ed25519.key</code> (<code>0600</code>)</td><td><code>~/.animus/keys/relay-ed25519.key</code> (<code>0600</code>)</td></tr>
+            <tr><td data-docs-i18n="channels.r4">Relay Ed25519 Private Key</td><td><code>~/.animus-dev/keys/<wbr/>relay-ed25519.key</code> (<code>0600</code>)</td><td><code>~/.animus/keys/<wbr/>relay-ed25519.key</code> (<code>0600</code>)</td></tr>
             <tr><td data-docs-i18n="channels.r5">ACP Isolated Directories</td><td><code>--gemini-dir ~/.animus-dev/gemini</code><br/><code>--app-data-dir antigravity-acp-dev</code></td><td><code>--gemini-dir ~/.animus/gemini</code><br/><code>--app-data-dir antigravity-acp-stable</code></td></tr>
-            <tr><td data-docs-i18n="channels.r6">Daemon UDS (<code>0600</code>)</td><td><code>~/.animus-dev/run/animus-daemon.sock</code></td><td><code>~/.animus/run/animus-daemon.sock</code></td></tr>
+            <tr><td data-docs-i18n="channels.r6">Daemon UDS (<code>0600</code>)</td><td><code>~/.animus-dev/run/<wbr/>animus-daemon.sock</code></td><td><code>~/.animus/run/<wbr/>animus-daemon.sock</code></td></tr>
             <tr><td data-docs-i18n="channels.r7">Local HTTP/2 + SSE Bind</td><td><code>127.0.0.1:17421</code></td><td><code>127.0.0.1:17420</code></td></tr>
-            <tr><td data-docs-i18n="channels.r8">macOS &amp; Android App ID</td><td><code>wiki.veritas.animus.dev</code> / <code>Animus Dev</code></td><td><code>wiki.veritas.animus</code> / <code>Animus</code></td></tr>
+            <tr><td data-docs-i18n="channels.r8">macOS &amp; Android App ID</td><td><code>wiki.veritas.animus.dev</code><br/><code>Animus Dev</code></td><td><code>wiki.veritas.animus</code><br/><code>Animus</code></td></tr>
             <tr><td data-docs-i18n="channels.r9">Linux systemd User Unit</td><td><code>animus-daemon-dev.service</code></td><td><code>animus-daemon.service</code></td></tr>
-            <tr><td data-docs-i18n="channels.r10">macOS LaunchAgent Plist</td><td><code>wiki.veritas.animus.dev.daemon.plist</code></td><td><code>wiki.veritas.animus.daemon.plist</code></td></tr>
-            <tr><td data-docs-i18n="channels.r11">Installed Binaries</td><td><code>~/.local/bin/animus-daemon-dev</code>, <code>animus-dev</code></td><td><code>~/.local/bin/animus-daemon</code>, <code>animus</code></td></tr>
+            <tr><td data-docs-i18n="channels.r10">macOS LaunchAgent Plist</td><td><code>${softDotBreak("wiki.veritas.animus.dev.daemon.plist")}</code></td><td><code>${softDotBreak("wiki.veritas.animus.daemon.plist")}</code></td></tr>
+            <tr><td data-docs-i18n="channels.r11">Installed Binaries</td><td><code>~/.local/bin/animus-daemon-dev</code><br/><code>animus-dev</code></td><td><code>~/.local/bin/animus-daemon</code><br/><code>animus</code></td></tr>
           </tbody>
         </table>
       </div>
