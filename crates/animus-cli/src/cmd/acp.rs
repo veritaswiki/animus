@@ -4,12 +4,12 @@
 //! inside the active channel's isolated directory (`~/.animus/gemini` or `~/.animus-dev/gemini`).
 //! Never copies or reads external credentials.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use animus_core::fs_util::ensure_private_dir;
 use animus_core::profile::load_profile_or_default;
+use animus_daemon::{inspect_gemini_auth_state, resolve_provider_binary};
 use animus_protocol::{AcpPermissionPolicy, Channel, ChannelSpec};
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
@@ -81,7 +81,10 @@ fn run_login(spec: &ChannelSpec, binary_override: Option<&str>) -> Result<()> {
         spec.app_data_dir
     );
 
-    let status = Command::new(&binary)
+    let executable = resolve_provider_binary(&binary)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| binary.clone());
+    let status = Command::new(&executable)
         .args(&args)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -172,7 +175,10 @@ fn resolve_binary_name(override_bin: Option<&str>, configured: &str) -> String {
 }
 
 fn probe_binary(binary: &str) -> (bool, Option<String>) {
-    let output = Command::new(binary)
+    let Some(resolved) = resolve_provider_binary(binary) else {
+        return (false, None);
+    };
+    let output = Command::new(&resolved)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -195,32 +201,10 @@ fn probe_binary(binary: &str) -> (bool, Option<String>) {
     }
 }
 
-/// Checks whether the isolated `gemini_dir` contains non-empty authentication/session state files
-/// without ever reading or printing secret contents.
-fn inspect_gemini_auth_state(gemini_dir: &Path) -> (bool, usize) {
-    let Ok(entries) = fs::read_dir(gemini_dir) else {
-        return (false, 0);
-    };
-    let mut count = 0usize;
-    let mut found_auth_artifact = false;
-    for entry in entries.flatten() {
-        count = count.saturating_add(1);
-        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if name.contains("oauth")
-            || name.contains("account")
-            || name.contains("cred")
-            || name.contains("token")
-            || name.contains("auth")
-            || name.contains("settings")
-        {
-            found_auth_artifact = true;
-        }
-    }
-    (found_auth_artifact || count > 0, count)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]

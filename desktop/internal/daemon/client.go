@@ -54,14 +54,6 @@ type (
 	ApprovalResponse     = protocol.ApprovalRecord
 )
 
-// SessionInfo represents a session descriptor returned by /api/v1/sessions.
-type SessionInfo struct {
-	SessionID string             `json:"session_id"`
-	Title     string             `json:"title,omitempty"`
-	GenUiMode protocol.GenUiMode `json:"genui_mode"`
-	Turn      uint32             `json:"turn,omitempty"`
-}
-
 // Client communicates with a channel-isolated local animus-daemon (0600 UDS or localhost HTTP+SSE)
 // or a remote daemon / app.animus.wiki A2A Relay.
 type Client struct {
@@ -295,18 +287,22 @@ func (c *Client) snapshotHTTP() (*http.Client, *http.Client, string, string, Tra
 }
 
 type jsonRequestOpts struct {
-	method    string
-	fullURL   string // if non-empty, dials fullURL directly (allowing offline check bypass only when explicit)
-	path      string // appended to client baseURL when fullURL == ""
-	headers   map[string]string
-	body      any
-	maxBytes  int64
-	errPrefix string
+	method          string
+	fullURL         string // if non-empty, dials fullURL directly (allowing offline check bypass only when explicit)
+	path            string // appended to client baseURL when fullURL == ""
+	headers         map[string]string
+	body            any
+	maxBytes        int64
+	errPrefix       string
+	noClientTimeout bool // use transport client without 8-10s timeout (ctx governs deadline)
 }
 
 // doJSON is the single canonical JSON HTTP/Auth/Error/Decode helper used by all daemon and A2A calls.
 func (c *Client) doJSON(ctx context.Context, opts jsonRequestOpts, respOut any) error {
-	hc, _, baseURL, token, mode := c.snapshotHTTP()
+	hc, sc, baseURL, token, mode := c.snapshotHTTP()
+	if opts.noClientTimeout && sc != nil {
+		hc = sc
+	}
 	targetURL := strings.TrimSpace(opts.fullURL)
 	if targetURL == "" {
 		if mode == ModeOffline {
@@ -405,21 +401,13 @@ func (c *Client) OpsStatus(ctx context.Context) (*OpsStatusResponse, error) {
 
 // CreateSession calls POST /api/v1/sessions.
 func (c *Client) CreateSession(ctx context.Context, mode protocol.GenUiMode) (*SessionInfo, error) {
-	var out SessionInfo
-	req := map[string]any{"genui_mode": mode}
-	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/sessions", body: req}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return c.CreateSessionWithOptions(ctx, mode, "", "")
 }
 
 // SendPrompt submits a user message to POST /api/v1/sessions/{sessionID}/prompt.
 func (c *Client) SendPrompt(ctx context.Context, sessionID, text string, mode protocol.GenUiMode) error {
-	req := map[string]any{
-		"prompt":     text,
-		"genui_mode": mode,
-	}
-	return c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/sessions/" + sessionID + "/prompt", body: req}, nil)
+	_, err := c.SendPromptWithOptions(ctx, sessionID, text, mode, "")
+	return err
 }
 
 // SetGenUiMode updates the active session's Always-On Generative UI mode.

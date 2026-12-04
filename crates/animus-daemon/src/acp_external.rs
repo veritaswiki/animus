@@ -1,0 +1,573 @@
+//! Multi-provider session prompt routing, streaming external headless CLI execution
+//! (`claude-code`, `codex`, `pi`, `opencode`, `custom`) under `SCRUB_ENV`, cancellable
+//! subprocess lifecycle, and estimated context meter telemetry.
+
+use std::collections::BTreeMap;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use animus_acp::{resolve_provider_binary, AcpError, AcpProviderRegistry};
+use animus_protocol::security::scrub_env;
+use animus_protocol::{AcpProviderKind, DaemonStreamEvent};
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+use tokio::sync::watch;
+
+use crate::acp_session::execute_live_acp_turn;
+use crate::error::DaemonError;
+use crate::state::DaemonState;
+
+/// Default timeout for non-Antigravity headless CLI subprocess execution.
+const EXTERNAL_PROVIDER_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Maximum stderr bytes retained per external provider turn to keep memory bounded.
+const MAX_EXTERNAL_STDERR_BYTES: usize = 65_536;
+
+/// Outcome of a single external provider or routed session prompt turn.
+#[derive(Debug, Clone)]
+pub struct ExternalTurnOutcome {
+    pub response_text: String,
+    pub stop_reason: String,
+}
+
+/// Routes a `POST /api/v1/sessions/{id}/prompt` turn to the active session provider with
+/// immediate `t = 0ms` `ThinkingDelta` feedback, automatic `-32000` auth fallback (when allowed),
+/// and real-time SSE streaming.
+pub async fn execute_session_prompt_turn(
+    state: &Arc<DaemonState>,
+    session_id: &str,
+    turn: u32,
+    cwd: &str,
+    provider: AcpProviderKind,
+    explicit_provider: Option<AcpProviderKind>,
+    prompt_text: &str,
+) -> Result<ExternalTurnOutcome, DaemonError> {
+    if provider == AcpProviderKind::Antigravity && state.acp_pool.is_none() {
+        let fallback = format!(
+            "Accepted prompt on channel '{}': {}",
+            state.spec.channel, prompt_text
+        );
+        state.emit_event(DaemonStreamEvent::TextDelta {
+            session_id: session_id.to_string(),
+            turn,
+            delta: fallback.clone(),
+        });
+        return Ok(ExternalTurnOutcome {
+            response_text: fallback,
+            stop_reason: "end_turn".to_string(),
+        });
+    }
+
+    let turn_id = format!("{session_id}:turn-{turn}");
+    state.emit_thinking_delta(
+        session_id.to_string(),
+        turn_id.clone(),
+        Some(format!("Connecting to {provider}…")),
+        "",
+        0,
+    );
+
+    if provider == AcpProviderKind::Antigravity {
+        match execute_live_acp_turn(state, session_id, turn, cwd, prompt_text).await {
+            Ok(outcome) => Ok(ExternalTurnOutcome {
+                response_text: outcome.response_text,
+                stop_reason: outcome.stop_reason,
+            }),
+            Err(err) if is_acp_auth_required_error(&err) => {
+                if explicit_provider != Some(AcpProviderKind::Antigravity) {
+                    if let Some(fallback_provider) = state
+                        .mesh
+                        .find_ready_fallback_provider(&[
+                            AcpProviderKind::Pi,
+                            AcpProviderKind::Codex,
+                        ])
+                        .await
+                    {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            fallback = %fallback_provider,
+                            "Antigravity ACP authentication required (-32000); falling back to ready local provider"
+                        );
+                        if let Some(sess) = state.sessions.write().await.get_mut(session_id) {
+                            sess.provider = fallback_provider;
+                        }
+                        state.emit_thinking_delta(
+                            session_id.to_string(),
+                            turn_id,
+                            Some(format!("Connecting to {fallback_provider}…")),
+                            "",
+                            0,
+                        );
+                        return execute_external_provider_turn(
+                            state,
+                            session_id,
+                            turn,
+                            cwd,
+                            fallback_provider,
+                            prompt_text,
+                        )
+                        .await
+                        .inspect_err(|fb_err| {
+                            state.emit_event(DaemonStreamEvent::Error {
+                                session_id: Some(session_id.to_string()),
+                                code: "external_provider_error".to_string(),
+                                message: fb_err.to_string(),
+                            });
+                        });
+                    }
+                }
+                state.emit_event(DaemonStreamEvent::Error {
+                    session_id: Some(session_id.to_string()),
+                    code: "acp_auth_required".to_string(),
+                    message: "Antigravity ACP requires authentication. Run `animus acp login` or switch to a ready provider (such as pi or codex).".to_string(),
+                });
+                Err(err)
+            }
+            Err(err) => {
+                state.emit_event(DaemonStreamEvent::Error {
+                    session_id: Some(session_id.to_string()),
+                    code: "acp_turn_failed".to_string(),
+                    message: err.to_string(),
+                });
+                Err(err)
+            }
+        }
+    } else {
+        execute_external_provider_turn(state, session_id, turn, cwd, provider, prompt_text)
+            .await
+            .inspect_err(|err| {
+                state.emit_event(DaemonStreamEvent::Error {
+                    session_id: Some(session_id.to_string()),
+                    code: "external_provider_error".to_string(),
+                    message: err.to_string(),
+                });
+            })
+    }
+}
+
+fn is_acp_auth_required_error(err: &DaemonError) -> bool {
+    match err {
+        DaemonError::Acp(AcpError::Rpc { code, message, .. }) => {
+            *code == -32000
+                || message
+                    .to_ascii_lowercase()
+                    .contains("authentication required")
+        }
+        other => {
+            let lower = other.to_string().to_ascii_lowercase();
+            lower.contains("-32000") || lower.contains("authentication required")
+        }
+    }
+}
+
+/// Executes a real headless CLI subprocess for non-Antigravity ACP providers (`claude-code`,
+/// `codex`, `pi`, `opencode`, `custom`) under `SCRUB_ENV`, streaming stdout chunks live over SSE.
+///
+/// Returns `503 ServiceUnavailable` if the provider binary is not installed locally (no fake echo!).
+pub async fn execute_external_provider_prompt(
+    state: &Arc<DaemonState>,
+    session_id: &str,
+    turn: u32,
+    cwd: &str,
+    provider: AcpProviderKind,
+    prompt_text: &str,
+) -> Result<String, DaemonError> {
+    let outcome =
+        execute_external_provider_turn(state, session_id, turn, cwd, provider, prompt_text).await?;
+    Ok(outcome.response_text)
+}
+
+/// Executes a streaming external CLI provider turn with real-time `TextDelta` SSE delivery,
+/// cancellable subprocess termination via `DaemonState::cancel_active_external_process`,
+/// and `ContextMeterUpdated` estimation.
+pub async fn execute_external_provider_turn(
+    state: &Arc<DaemonState>,
+    session_id: &str,
+    turn: u32,
+    cwd: &str,
+    provider: AcpProviderKind,
+    prompt_text: &str,
+) -> Result<ExternalTurnOutcome, DaemonError> {
+    let cfg = state.current_config();
+    let registry = AcpProviderRegistry::from_config(&cfg.acp)?;
+    let spec = registry.get_by_kind(provider).ok_or_else(|| {
+        DaemonError::ServiceUnavailable(format!(
+            "ACP provider '{provider}' is not registered on this host"
+        ))
+    })?;
+
+    let Some(binary_path) = resolve_provider_binary(&spec.binary) else {
+        return Err(DaemonError::ServiceUnavailable(format!(
+            "ACP provider '{}' executable '{}' is not installed on PATH",
+            spec.id, spec.binary
+        )));
+    };
+
+    let args: Vec<String> = match provider {
+        AcpProviderKind::ClaudeCode => vec![
+            "-p".to_string(),
+            prompt_text.to_string(),
+            "--output-format".to_string(),
+            "text".to_string(),
+        ],
+        AcpProviderKind::Codex => vec![
+            "exec".to_string(),
+            "--skip-git-repo-check".to_string(),
+            prompt_text.to_string(),
+        ],
+        AcpProviderKind::Pi => vec!["-p".to_string(), prompt_text.to_string()],
+        AcpProviderKind::OpenCode => vec!["run".to_string(), prompt_text.to_string()],
+        AcpProviderKind::Custom => {
+            let mut a = spec.base_args.clone();
+            a.push(prompt_text.to_string());
+            a
+        }
+        AcpProviderKind::Antigravity => {
+            return Err(DaemonError::Internal(
+                "Antigravity provider must execute via AcpWarmPool".to_string(),
+            ));
+        }
+    };
+
+    let mut overrides = BTreeMap::new();
+    overrides.insert(
+        animus_protocol::ENV_ANIMUS_CHANNEL.to_string(),
+        state.spec.channel.as_str().to_string(),
+    );
+    overrides.insert(
+        animus_acp::ENV_ANIMUS_ACP_PROVIDER.to_string(),
+        provider.as_str().to_string(),
+    );
+    let env_map = scrub_env(std::env::vars(), &[] as &[&str], &overrides);
+
+    let mut cmd = Command::new(&binary_path);
+    cmd.args(&args)
+        .env_clear()
+        .envs(env_map)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let trimmed_cwd = cwd.trim();
+    if !trimmed_cwd.is_empty() && std::path::Path::new(trimmed_cwd).is_dir() {
+        cmd.current_dir(trimmed_cwd);
+    }
+
+    let mut child = cmd.spawn().map_err(|err| {
+        DaemonError::ServiceUnavailable(format!(
+            "failed to spawn provider '{}' executable '{}': {err}",
+            spec.id, spec.binary
+        ))
+    })?;
+
+    let mut stdout = child.stdout.take().ok_or_else(|| {
+        DaemonError::Internal(format!("provider '{}' missing piped stdout", spec.id))
+    })?;
+    let stderr_handle = child.stderr.take().map(|mut err_pipe| {
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            let mut collected = Vec::new();
+            while let Ok(n) = err_pipe.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let remaining = MAX_EXTERNAL_STDERR_BYTES.saturating_sub(collected.len());
+                if remaining > 0 {
+                    collected.extend_from_slice(&buf[..n.min(remaining)]);
+                }
+            }
+            collected
+        })
+    });
+
+    let (cancel_tx, mut cancel_rx) = watch::channel(false);
+    state
+        .active_external_cancels
+        .write()
+        .await
+        .insert(session_id.to_string(), cancel_tx);
+
+    let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + EXTERNAL_PROVIDER_TIMEOUT;
+    let turn_id = format!("{session_id}:turn-{turn}");
+    let mut thinking_collapsed = false;
+    let mut response_text = String::new();
+    let mut utf8_carry = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut cancelled = false;
+    let mut timed_out = false;
+    let mut read_error: Option<String> = None;
+
+    loop {
+        if *cancel_rx.borrow() {
+            cancelled = true;
+            break;
+        }
+        tokio::select! {
+            biased;
+            changed = cancel_rx.changed() => {
+                if changed.is_ok() && *cancel_rx.borrow() {
+                    cancelled = true;
+                    break;
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                timed_out = true;
+                break;
+            }
+            res = stdout.read(&mut buf) => {
+                match res {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let chunk = decode_utf8_stream_chunk(&mut utf8_carry, &buf[..n]);
+                        if !chunk.is_empty() {
+                            if !thinking_collapsed {
+                                thinking_collapsed = true;
+                                emit_external_thinking_summary(state, session_id, &turn_id, provider, started);
+                            }
+                            response_text.push_str(&chunk);
+                            state.emit_event(DaemonStreamEvent::TextDelta {
+                                session_id: session_id.to_string(),
+                                turn,
+                                delta: chunk,
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        read_error = Some(err.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if !cancelled && !timed_out && read_error.is_none() && !utf8_carry.is_empty() {
+        let tail = String::from_utf8_lossy(&utf8_carry).into_owned();
+        utf8_carry.clear();
+        if !tail.is_empty() {
+            if !thinking_collapsed {
+                thinking_collapsed = true;
+                emit_external_thinking_summary(state, session_id, &turn_id, provider, started);
+            }
+            response_text.push_str(&tail);
+            state.emit_event(DaemonStreamEvent::TextDelta {
+                session_id: session_id.to_string(),
+                turn,
+                delta: tail,
+            });
+        }
+    }
+
+    let exit_status = if cancelled || timed_out || read_error.is_some() {
+        let _ = child.kill().await;
+        child.wait().await.ok()
+    } else {
+        tokio::select! {
+            biased;
+            changed = cancel_rx.changed() => {
+                if changed.is_ok() && *cancel_rx.borrow() {
+                    cancelled = true;
+                    let _ = child.kill().await;
+                    child.wait().await.ok()
+                } else {
+                    child.wait().await.ok()
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                timed_out = true;
+                let _ = child.kill().await;
+                child.wait().await.ok()
+            }
+            waited = child.wait() => {
+                match waited {
+                    Ok(st) => Some(st),
+                    Err(err) => {
+                        read_error = Some(err.to_string());
+                        None
+                    }
+                }
+            }
+        }
+    };
+
+    state
+        .active_external_cancels
+        .write()
+        .await
+        .remove(session_id);
+
+    let stderr_bytes = match stderr_handle {
+        Some(h) => match tokio::time::timeout(Duration::from_secs(2), h).await {
+            Ok(Ok(bytes)) => bytes,
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+
+    if !thinking_collapsed {
+        emit_external_thinking_summary(state, session_id, &turn_id, provider, started);
+    }
+
+    if timed_out {
+        return Err(DaemonError::ServiceUnavailable(format!(
+            "provider '{}' timed out after {}s",
+            spec.id,
+            EXTERNAL_PROVIDER_TIMEOUT.as_secs()
+        )));
+    }
+
+    if let Some(err_msg) = read_error {
+        return Err(DaemonError::Internal(format!(
+            "provider '{}' I/O failed: {err_msg}",
+            spec.id
+        )));
+    }
+
+    if cancelled {
+        let partial = response_text.trim().to_string();
+        update_estimated_session_meter(state, session_id, turn, prompt_text, &partial).await;
+        return Ok(ExternalTurnOutcome {
+            response_text: partial,
+            stop_reason: "cancelled".to_string(),
+        });
+    }
+
+    let status = exit_status.ok_or_else(|| {
+        DaemonError::Internal(format!("provider '{}' wait failed without status", spec.id))
+    })?;
+
+    let stdout_trimmed = response_text.trim().to_string();
+    if !status.success() {
+        return Err(DaemonError::Internal(format!(
+            "provider '{}' exited with code {:?}: {}",
+            spec.id,
+            status.code(),
+            if stderr.is_empty() {
+                &stdout_trimmed
+            } else {
+                &stderr
+            }
+        )));
+    }
+
+    let reply = if stdout_trimmed.is_empty() && !stderr.is_empty() {
+        state.emit_event(DaemonStreamEvent::TextDelta {
+            session_id: session_id.to_string(),
+            turn,
+            delta: stderr.clone(),
+        });
+        stderr
+    } else {
+        stdout_trimmed
+    };
+
+    update_estimated_session_meter(state, session_id, turn, prompt_text, &reply).await;
+    Ok(ExternalTurnOutcome {
+        response_text: reply,
+        stop_reason: "end_turn".to_string(),
+    })
+}
+
+fn emit_external_thinking_summary(
+    state: &DaemonState,
+    session_id: &str,
+    turn_id: &str,
+    provider: AcpProviderKind,
+    started: Instant,
+) {
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    state.emit_thinking_summary(
+        session_id.to_string(),
+        turn_id.to_string(),
+        format!("Connected to {provider}"),
+        elapsed_ms,
+        0,
+    );
+}
+
+async fn update_estimated_session_meter(
+    state: &DaemonState,
+    session_id: &str,
+    turn: u32,
+    prompt_text: &str,
+    reply_text: &str,
+) {
+    let est_input = ((prompt_text.len() as u64).saturating_add(3) / 4).max(1);
+    let est_output = if reply_text.is_empty() {
+        0
+    } else {
+        ((reply_text.len() as u64).saturating_add(3) / 4).max(1)
+    };
+    let mut sessions = state.sessions.write().await;
+    if let Some(sess) = sessions.get_mut(session_id) {
+        sess.meter.turn = turn;
+        sess.meter.input_tokens = sess.meter.input_tokens.saturating_add(est_input);
+        sess.meter.output_tokens = sess.meter.output_tokens.saturating_add(est_output);
+        sess.meter.rollover_recommended = sess
+            .meter
+            .evaluate_rollover(
+                state.current_config().memory.rollover_fallback_tokens,
+                sess.consecutive_low_cache_turns,
+            )
+            .is_some();
+        state.emit_event(DaemonStreamEvent::ContextMeterUpdated {
+            meter: sess.meter.clone(),
+        });
+    }
+}
+
+/// Decodes arbitrary byte chunks from a streaming pipe into UTF-8 text while retaining any
+/// incomplete trailing multi-byte sequence in `carry` for the next read.
+fn decode_utf8_stream_chunk(carry: &mut Vec<u8>, incoming: &[u8]) -> String {
+    carry.extend_from_slice(incoming);
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(carry) {
+            Ok(valid) => {
+                out.push_str(valid);
+                carry.clear();
+                break;
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if valid_up_to > 0 {
+                    if let Ok(valid) = std::str::from_utf8(&carry[..valid_up_to]) {
+                        out.push_str(valid);
+                    }
+                    carry.drain(..valid_up_to);
+                }
+                match err.error_len() {
+                    Some(bad_len) => {
+                        out.push('\u{FFFD}');
+                        let drain_len = bad_len.min(carry.len());
+                        carry.drain(..drain_len);
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_utf8_stream_chunk_handles_split_multibyte_cjk_boundaries() {
+        let full = "你好Animus世界";
+        let bytes = full.as_bytes();
+        let mut carry = Vec::new();
+        let mut out = String::new();
+        // Split right inside 3-byte UTF-8 CJK characters.
+        for chunk in bytes.chunks(2) {
+            out.push_str(&decode_utf8_stream_chunk(&mut carry, chunk));
+        }
+        assert!(carry.is_empty());
+        assert_eq!(out, full);
+    }
+}

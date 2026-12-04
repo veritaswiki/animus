@@ -1,5 +1,5 @@
 /**
- * Responsive shell layout, drawer visibility, topbar context, and static chrome helpers.
+ * Responsive shell layout, drawer visibility, topbar context, and Send/Stop button sync.
  */
 
 import { t } from "../i18n/index.js";
@@ -107,6 +107,20 @@ export function syncComposerSendState() {
   const sendBtn = $("composer-send-btn");
   const input = $("chat-input");
   if (!sendBtn) return;
+
+  if (state.activeRun) {
+    sendBtn.type = "button";
+    sendBtn.className = "btn btn-stop btn-sm";
+    sendBtn.textContent = t("composer.actionInterrupt");
+    sendBtn.dataset.mode = "stop";
+    sendBtn.disabled = false;
+    return;
+  }
+
+  sendBtn.type = "submit";
+  sendBtn.className = "btn btn-primary btn-sm";
+  sendBtn.textContent = t("composer.send");
+  sendBtn.dataset.mode = "send";
   const hasText = Boolean(input?.value?.trim());
   sendBtn.disabled = !hasText;
 }

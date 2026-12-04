@@ -1,15 +1,13 @@
 /**
- * Minimalist Left Sessions & Parallel Work Units Sidebar (Orca + T3 discipline).
- *
- * Each row shows ONLY:
- * - 6px semantic status dot
- * - Clear single-line title + muted secondary line (host · branch/channel · relative time)
- * - Hover/focus-within solid-background gradient fade mask revealing 1 `⋯` action button
- *   opening an anchored context menu popover (zero text collision, zero pill clutter).
+ * Minimalist Left Sessions Sidebar:
+ * - 6px semantic status dot + single-line title + muted secondary line
+ * - Live running indicator synchronized with active run stopwatch
+ * - Hover/focus `⋯` action menu including Rename, Fork, Health, Reconnect, and Delete session
  */
 
 import { t } from "../i18n/index.js";
 import { $, el, state } from "../store.js";
+import { formatElapsedTenths } from "./chat.js";
 import { createIcon } from "./icons.js";
 
 let openMenuSessionId = null;
@@ -94,9 +92,9 @@ function openSessionMenu(anchorBtn, session, handlers) {
     { label: t("sidebar.actionOpsStatus"), action: () => handlers.onOpsStatusSession?.(session) },
     { label: t("sidebar.actionReconnect"), action: () => handlers.onReconnectSession?.(session) },
     {
-      label: t("sidebar.actionArchive"),
+      label: t("sidebar.actionDelete"),
       danger: true,
-      action: () => handlers.onArchiveSession?.(session),
+      action: () => (handlers.onDeleteSession || handlers.onArchiveSession)?.(session),
     },
   ];
 
@@ -141,16 +139,18 @@ export function renderSessionsSidebar(handlers = {}) {
   );
 
   if (filtered.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "muted";
+    const empty = el(
+      "div",
+      "muted",
+      state.sessions.length > 0 ? t("sidebar.emptyFilter") : t("sidebar.empty"),
+    );
     empty.style.padding = "12px 8px";
-    empty.textContent =
-      state.sessions.length > 0 ? t("sidebar.emptyFilter") : t("sidebar.empty");
     container.appendChild(empty);
     return;
   }
 
   for (const sess of filtered) {
+    const isRunning = state.activeRun?.sessionId === sess.id || sess.status === "running";
     const row = document.createElement("div");
     const isSelected = state.activeSessionId === sess.id;
     row.className = `session-row${isSelected ? " selected" : ""}`;
@@ -208,7 +208,22 @@ export function renderSessionsSidebar(handlers = {}) {
     const metaEl = el("div", "session-row-meta tabular");
     const locSpan = el("span", "session-row-meta-loc truncate", locText);
     locSpan.title = locText;
-    metaEl.append(locSpan, el("span", "session-row-meta-time", formatRelativeTime(sess.updatedAt)));
+
+    if (isRunning) {
+      const started =
+        state.activeRun?.sessionId === sess.id
+          ? state.activeRun.startedAt
+          : sess.runStartedAt || Date.now();
+      const liveSpan = el(
+        "span",
+        "session-row-meta-time session-row-live",
+        `${t("sidebar.statusRunning")} · ${formatElapsedTenths(started)}`,
+      );
+      liveSpan.setAttribute("data-live-session", sess.id);
+      metaEl.append(locSpan, liveSpan);
+    } else {
+      metaEl.append(locSpan, el("span", "session-row-meta-time", formatRelativeTime(sess.updatedAt)));
+    }
     main.appendChild(metaEl);
 
     const moreWrap = el("div", "session-row-more-wrap");
@@ -222,7 +237,11 @@ export function renderSessionsSidebar(handlers = {}) {
     });
     moreWrap.appendChild(moreBtn);
 
-    row.append(el("span", `status-dot ${resolveDotClass(sess.status)}`.trim()), main, moreWrap);
+    row.append(
+      el("span", `status-dot ${resolveDotClass(isRunning ? "running" : sess.status)}`.trim()),
+      main,
+      moreWrap,
+    );
     row.addEventListener("click", () => {
       closeSessionMenu();
       handlers.onSelectSession?.(sess);

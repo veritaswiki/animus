@@ -40,9 +40,9 @@ func TestV03NoemaWorkbenchOfflineShowcaseAndActions(t *testing.T) {
 	// Use tall viewport so all Field panel cards are visible for click/assertion checks.
 	tt := ui.NewTester(studio.View, 1360, 1800)
 
-	// 1. De-cluttered left rail shows parallel units calmly without jargon cards.
-	if !tt.HasText("PARALLEL UNITS") {
-		t.Fatalf("missing PARALLEL UNITS section in left rail: %v", tt.Texts())
+	// 1. De-cluttered left rail shows parallel units calmly in sentence case without jargon cards.
+	if !tt.HasText("Parallel units") {
+		t.Fatalf("missing Parallel units section in left rail: %v", tt.Texts())
 	}
 
 	// 2. Click Field tab and verify core multi-active sections render cleanly.
@@ -231,20 +231,24 @@ func TestV03NoemaWorkbenchLiveDaemonIntegration(t *testing.T) {
 	if err := tt.Click("+5 Parallel"); err != nil {
 		t.Fatalf("click +5 Parallel: %v", err)
 	}
-	waitCondition(t, 2*time.Second, "POST /api/v1/noema/loci/spawn received", func() bool {
+	waitCondition(t, 2*time.Second, "POST /api/v1/noema/loci/spawn completed", func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return len(spawnCounts) == 1 && spawnCounts[0] == 5
+		ok := len(spawnCounts) == 1 && spawnCounts[0] == 5
+		mu.Unlock()
+		return ok && !studio.noemaBusy
 	})
+	tt.Frame()
 
 	if err := tt.Click("Promote to Prime"); err != nil {
 		t.Fatalf("click Promote to Prime: %v", err)
 	}
-	waitCondition(t, 2*time.Second, "POST /api/v1/noema/loci/*/promote received", func() bool {
+	waitCondition(t, 2*time.Second, "POST /api/v1/noema/loci/*/promote completed", func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return len(promotedPaths) == 1
+		ok := len(promotedPaths) == 1
+		mu.Unlock()
+		return ok && !studio.noemaBusy
 	})
+	tt.Frame()
 
 	if err := tt.Click("Retire"); err != nil {
 		t.Fatalf("click Retire: %v", err)
@@ -258,21 +262,23 @@ func TestV03NoemaWorkbenchLiveDaemonIntegration(t *testing.T) {
 	if err := tt.Click("Run Zero-Downtime Upgrade"); err != nil {
 		t.Fatalf("click Run Zero-Downtime Upgrade: %v", err)
 	}
-	waitCondition(t, 2*time.Second, "POST /api/v1/noema/mitosis (normal) received", func() bool {
+	waitCondition(t, 2*time.Second, "POST /api/v1/noema/mitosis (normal) applied", func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return len(mitosisFailures) == 1 && !mitosisFailures[0]
+		gotPost := len(mitosisFailures) == 1 && !mitosisFailures[0]
+		mu.Unlock()
+		return gotPost && studio.Snapshot().NoticeLevel == ToneSuccess
 	})
 
 	if err := tt.Click("Simulate Failover"); err != nil {
 		t.Fatalf("click Simulate Failover: %v", err)
 	}
-	waitCondition(t, 2*time.Second, "POST /api/v1/noema/mitosis (rollback) received", func() bool {
+	waitCondition(t, 2*time.Second, "POST /api/v1/noema/mitosis (rollback) applied", func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return len(mitosisFailures) == 2 && mitosisFailures[1]
+		gotPost := len(mitosisFailures) == 2 && mitosisFailures[1]
+		mu.Unlock()
+		return gotPost && studio.Snapshot().NoticeLevel == ToneWarning
 	})
-	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
 	if !tt.HasText("Rolled Back") || !tt.HasText("Handover: 11ms") {
 		t.Fatalf("expected rollback status rendered after simulated failure: %v", tt.Texts())
 	}

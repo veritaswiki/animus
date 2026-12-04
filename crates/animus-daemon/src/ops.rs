@@ -23,12 +23,15 @@ pub async fn build_ops_status(state: &Arc<DaemonState>) -> OpsStatusResponse {
     };
     let active_sessions = state.sessions.read().await.len();
     let active_tasks = state.a2a_tasks.read().await.len();
+    let now = Utc::now();
     let pending_approvals = state
         .approvals
         .read()
         .await
         .values()
-        .filter(|a| a.status == crate::state::ApprovalStatus::Pending)
+        .filter(|a| {
+            a.status == crate::state::ApprovalStatus::Pending && now <= a.challenge.expires_at
+        })
         .count();
     let relay = state.relay_status.read().await.clone();
     let uptime_secs = (Utc::now() - state.started_at).num_seconds().max(0);

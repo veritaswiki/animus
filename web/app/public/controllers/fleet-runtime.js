@@ -1,16 +1,18 @@
-/**
- * Runtime controller for live/demo fleet loading, WebSocket streams, approvals,
- * ops actions, context rollover, cross-host delegation, and demo streaming showcase.
- */
-
+// Dual-mode (Hub + Local Daemon) fleet loading, live SSE/WS streams, approvals & workspace changes.
 import {
   consumeSseResponse,
+  fetchDaemonApprovals,
   fetchFleetAndAcl,
   fetchHarnessApprovals,
   fetchHostAgents,
+  fetchMeshHosts,
+  fetchSessions,
+  fetchWorkspaceChanges,
+  openDaemonEventsSse,
   openHarnessWebSocket,
   postA2aFederate,
   postApprovalDecision,
+  postDaemonApprovalDecision,
   postOpsControl,
 } from "../api.js";
 import { getLocale, t } from "../i18n/index.js";
@@ -32,8 +34,50 @@ import {
 import { hideAppBanner, showAppBanner } from "../views/feedback.js";
 import { getSelectedAgentDescriptor } from "../views/mesh.js";
 import { setConnStatus } from "../views/sidebar.js";
-import { applyWorkbenchTab } from "../views/workbench.js";
 import { setComposerMode, updateDemoButtons, updateTopbarContext } from "./layout.js";
+
+function normalizeApprovalRecord(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const approvalId = raw.approvalId || raw.approval_id || raw.id || "";
+  if (!approvalId) return null;
+  return {
+    approvalId,
+    action: raw.action || "guarded_action",
+    status: String(raw.status || "pending").toLowerCase(),
+    channel: raw.channel || "dev",
+    diffSha256: raw.diffSha256 || raw.diff_sha256 || "",
+    challenge: raw.challenge || {
+      summary: raw.summary || raw.action || "",
+      diffPreview: raw.diffPreview || raw.diff_preview || raw.diff || raw.command || "",
+    },
+  };
+}
+
+function normalizeDaemonSession(raw, hostId, channel) {
+  const id = raw.sessionId || raw.session_id || raw.id || `sess-${Date.now().toString(36)}`;
+  const messages = (Array.isArray(raw.messages) ? raw.messages : []).map((m, idx) => ({
+    id: m.id || `${id}:msg-${idx}`,
+    role: m.role === "user" || m.role === "ROLE_USER" ? "ROLE_USER" : "ROLE_AGENT",
+    authorLabel: m.role === "user" ? t("chat.operator") : raw.provider || hostId,
+    text: m.text || "",
+    ts: m.timestamp ? Date.parse(m.timestamp) || Date.now() : Date.now(),
+  }));
+  const tsRaw = raw.updatedAt || raw.updated_at;
+  return {
+    id,
+    title: raw.title || (messages[0]?.text ? messages[0].text.slice(0, 44) : t("sidebar.newSession")),
+    hostId,
+    channel: raw.channel || channel || "dev",
+    branch: raw.branch || "main",
+    status: "ok",
+    remotePersisted: true,
+    updatedAt: tsRaw ? Date.parse(tsRaw) || Date.now() : Date.now(),
+    messages,
+    touchedFiles: [],
+    memoryItems: [],
+    contextMeter: createEmptyContextMeter(),
+  };
+}
 
 export function createFleetRuntime({
   appendMessage,
@@ -46,117 +90,160 @@ export function createFleetRuntime({
   getNoemaActions,
 }) {
   let cachedDemoTier2 = null;
+  const getCachedDemoTier2 = () => cachedDemoTier2;
 
-  function getCachedDemoTier2() {
-    return cachedDemoTier2;
+  function syncInlineApprovalsWithState() {
+    const byId = new Map((state.approvals || []).map((a) => [a.approvalId, a]));
+    let touched = false;
+    for (const msg of state.messages) {
+      if (!Array.isArray(msg.inlineApprovals)) continue;
+      for (let i = 0; i < msg.inlineApprovals.length; i += 1) {
+        const latest = byId.get(msg.inlineApprovals[i].approvalId);
+        if (latest && latest.status !== msg.inlineApprovals[i].status) {
+          msg.inlineApprovals[i] = { ...msg.inlineApprovals[i], ...latest };
+          touched = true;
+        }
+      }
+    }
+    const pendingList = (state.approvals || []).filter((a) => a.status === "pending");
+    if (pendingList.length > 0 && state.activeRun) {
+      const activeTurn = state.messages.find((m) => m.id === `turn:${state.activeRun.turnId}`);
+      if (activeTurn) {
+        const list = Array.isArray(activeTurn.inlineApprovals) ? [...activeTurn.inlineApprovals] : [];
+        for (const p of pendingList) {
+          if (!list.some((x) => x.approvalId === p.approvalId)) { list.push(p); touched = true; }
+        }
+        if (touched) { activeTurn.inlineApprovals = list; activeTurn.phase = "approval"; state.activeRun.phase = "approval"; }
+      }
+    }
+    if (touched) pacedStreamFlush.schedule();
   }
 
   function handleStreamPayload(harnessId, payload) {
     decodeStreamResponsePayload(harnessId, payload, {
-      onAppend: (entry) => {
-        upsertMessage(entry);
-        pacedStreamFlush.schedule();
-      },
-      onApprovalNeeded: () => {
-        if (state.selectedHarnessId && !state.demoMode) {
-          void refreshApprovals(state.selectedHarnessId);
+      onAppend: (entry) => { upsertMessage(entry); pacedStreamFlush.schedule(); },
+      onApprovalNeeded: (approvalObj) => {
+        const norm = approvalObj?.approvalId ? normalizeApprovalRecord(approvalObj) : null;
+        if (norm) {
+          const idx = state.approvals.findIndex((a) => a.approvalId === norm.approvalId);
+          if (idx >= 0) state.approvals[idx] = { ...state.approvals[idx], ...norm };
+          else state.approvals.unshift(norm);
+          refreshWorkbench();
         }
-        applyWorkbenchTab("approvals");
+        if (state.selectedHarnessId && !state.demoMode) void refreshApprovals(state.selectedHarnessId);
       },
-      onMeterUpdated: (meter) => {
+      onMeterUpdated: (m) => {
         state.contextMeter = {
           ...state.contextMeter,
-          inputTokens: meter.input_tokens ?? state.contextMeter.inputTokens,
-          outputTokens: meter.output_tokens ?? state.contextMeter.outputTokens,
-          cacheReadTokens: meter.cache_read_tokens ?? state.contextMeter.cacheReadTokens,
-          contextWindowTokens: meter.context_window_tokens ?? state.contextMeter.contextWindowTokens,
-          rolloverRecommended: Boolean(meter.rollover_recommended),
-          turn: meter.turn ?? state.contextMeter.turn,
+          inputTokens: m.input_tokens ?? m.inputTokens ?? state.contextMeter.inputTokens,
+          outputTokens: m.output_tokens ?? m.outputTokens ?? state.contextMeter.outputTokens,
+          cacheReadTokens: m.cache_read_tokens ?? m.cacheReadTokens ?? state.contextMeter.cacheReadTokens,
+          contextWindowTokens: m.context_window_tokens ?? m.contextWindowTokens ?? state.contextMeter.contextWindowTokens,
+          rolloverRecommended: Boolean(m.rollover_recommended ?? m.rolloverRecommended),
+          turn: m.turn ?? state.contextMeter.turn,
         };
         refreshWorkbench();
       },
     });
   }
 
-  async function refreshApprovals(harnessId) {
+  async function refreshWorkspaceChanges(sessionId = state.activeSessionId) {
+    if (state.demoMode) return;
+    const changes = await fetchWorkspaceChanges(sessionId);
+    if (!changes) return;
+    state.workspaceChanges = changes;
+    const active = getActiveSession();
+    if (active && changes.branch) active.branch = changes.branch;
+    state.touchedFiles = changes.files;
+    if (active) active.touchedFiles = changes.files;
+    refreshWorkbench();
+    refreshSidebar();
+  }
+
+  async function refreshApprovals(harnessId = state.selectedHarnessId) {
     try {
-      const approvals = await fetchHarnessApprovals(harnessId);
-      if (approvals) {
-        state.approvals = approvals;
+      const approvals = state.apiMode === "daemon"
+        ? await fetchDaemonApprovals()
+        : harnessId ? await fetchHarnessApprovals(harnessId) : null;
+      if (Array.isArray(approvals)) {
+        state.approvals = approvals.map(normalizeApprovalRecord).filter(Boolean);
+        syncInlineApprovalsWithState();
         refreshWorkbench();
       }
-    } catch {
-      // Ignore transient network errors
-    }
+    } catch { /* ignore */ }
   }
 
   async function refreshHostAgents(harnessId) {
     if (!harnessId || state.demoMode) return;
     try {
-      const agents = await fetchHostAgents(harnessId);
-      if (agents) {
-        state.hostAgents[harnessId] = agents;
-        refreshComposer();
-        refreshWorkbench();
+      if (state.apiMode === "daemon") {
+        const res = await fetchMeshHosts();
+        if (res.ok) {
+          for (const h of res.hosts) if (Array.isArray(h.agents)) state.hostAgents[h.hostId] = h.agents;
+          refreshComposer();
+          refreshWorkbench();
+        }
+        return;
       }
-    } catch {
-      // Ignore transient network errors
-    }
+      const agents = await fetchHostAgents(harnessId);
+      if (agents) { state.hostAgents[harnessId] = agents; refreshComposer(); refreshWorkbench(); }
+    } catch { /* ignore */ }
   }
 
   async function selectHarness(harnessId, explicitAgent = null) {
     state.selectedHarnessId = harnessId;
-    if (explicitAgent) {
-      state.selectedAgentId = explicitAgent.agentId;
-      state.selectedProvider = explicitAgent.provider;
-    } else {
-      const selected = getSelectedAgentDescriptor();
-      state.selectedAgentId = selected?.agentId || null;
-      state.selectedProvider = selected?.provider || "antigravity";
-    }
+    const selected = explicitAgent || getSelectedAgentDescriptor();
+    state.selectedAgentId = selected?.agentId || null;
+    state.selectedProvider = selected?.provider || "antigravity";
     updateTopbarContext();
     refreshComposer();
     refreshWorkbench();
     if (!state.demoMode && harnessId) {
-      await Promise.all([refreshApprovals(harnessId), refreshHostAgents(harnessId)]);
+      await Promise.all([refreshApprovals(harnessId), refreshHostAgents(harnessId), refreshWorkspaceChanges(state.activeSessionId)]);
     }
   }
 
-  async function decideApproval(approvalId, decision, reason) {
+  function applyLocalApprovalStatus(approvalId, decision) {
+    const next = decision === "approve" ? "approved" : "rejected";
+    const target = state.approvals.find((a) => a.approvalId === approvalId);
+    if (target) target.status = next;
+    for (const msg of state.messages) {
+      for (const a of msg.inlineApprovals || []) if (a.approvalId === approvalId) a.status = next;
+    }
+    if (state.activeRun?.phase === "approval") state.activeRun.phase = decision === "approve" ? "tool" : "generating";
+    pacedStreamFlush.schedule();
+    refreshWorkbench();
+  }
+
+  async function decideApproval(approvalId, decision, reason = "") {
     if (state.demoMode) {
-      const target = state.approvals.find((a) => a.approvalId === approvalId);
-      if (target) target.status = decision === "approve" ? "approved" : "rejected";
-      refreshWorkbench();
+      applyLocalApprovalStatus(approvalId, decision);
       appendMessage({
         role: "ROLE_AGENT",
         authorLabel: state.selectedHarnessId || t("chat.assistant"),
         state: decision === "approve" ? "TASK_STATE_COMPLETED" : "TASK_STATE_REJECTED",
-        text: t("demo.approvalRecorded", {
-          decision:
-            decision === "approve" ? t("approvals.statusApproved") : t("approvals.statusRejected"),
-          id: approvalId,
-        }),
+        text: t("demo.approvalRecorded", { decision: decision === "approve" ? t("approvals.statusApproved") : t("approvals.statusRejected"), id: approvalId }),
         ts: Date.now(),
       });
       return;
     }
-    if (!state.selectedHarnessId) return;
-    const { ok, status, data } = await postApprovalDecision(
-      state.selectedHarnessId,
-      approvalId,
-      decision,
-      reason,
-    );
+    const existing = state.approvals.find((a) => a.approvalId === approvalId);
+    const { ok, status, data } = state.apiMode === "daemon"
+      ? await postDaemonApprovalDecision(approvalId, decision, reason, existing?.diffSha256 || "")
+      : state.selectedHarnessId
+        ? await postApprovalDecision(state.selectedHarnessId, approvalId, decision, reason)
+        : { ok: false, status: 400, data: { error: "No host selected" } };
     if (!ok) {
       appendMessage({
         role: "ROLE_AGENT",
-        authorLabel: state.selectedHarnessId,
+        authorLabel: state.selectedHarnessId || t("chat.assistant"),
         state: "TASK_STATE_FAILED",
-        text: data.error?.message || data.error || t("banner.actionFailed", { status }),
+        errorDetail: data.detail || data.error?.message || data.error || t("banner.actionFailed", { status }),
         ts: Date.now(),
       });
       return;
     }
+    applyLocalApprovalStatus(approvalId, decision);
     await refreshApprovals(state.selectedHarnessId);
   }
 
@@ -167,36 +254,33 @@ export function createFleetRuntime({
       if (!releaseTag) return;
     }
     if (state.demoMode) {
-      appendMessage({
-        role: "ROLE_AGENT",
-        authorLabel: harness.harnessId,
-        state: "TASK_STATE_COMPLETED",
-        text: t("demo.opsDispatched", { op, host: harness.harnessId }),
-        ts: Date.now(),
-      });
+      appendMessage({ role: "ROLE_AGENT", authorLabel: harness.harnessId, state: "TASK_STATE_COMPLETED", text: t("demo.opsDispatched", { op, host: harness.harnessId }), ts: Date.now() });
       return;
     }
     const res = await postOpsControl(harness.harnessId, { op, releaseTag });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      appendMessage({
-        role: "ROLE_AGENT",
-        authorLabel: harness.harnessId,
-        state: "TASK_STATE_FAILED",
-        text: err.error?.message || err.error || t("banner.actionFailed", { status: res.status }),
-        ts: Date.now(),
-      });
+      appendMessage({ role: "ROLE_AGENT", authorLabel: harness.harnessId, state: "TASK_STATE_FAILED", errorDetail: err.error?.message || err.error || t("banner.actionFailed", { status: res.status }), ts: Date.now() });
       return;
     }
     await consumeSseResponse(res, (frame) => handleStreamPayload(harness.harnessId, frame));
   }
 
+  function connectDaemonSse() {
+    state.daemonEventsHandle?.close();
+    state.daemonEventsHandle = null;
+    if (state.demoMode || state.apiMode !== "daemon") return;
+    state.daemonEventsHandle = openDaemonEventsSse({
+      onOpen: () => setConnStatus("conn.live", true),
+      onEvent: (frame) => handleStreamPayload(state.selectedHarnessId || "local", frame),
+    });
+  }
+
   async function connectHarnessWebSocket() {
     if (state.demoMode || !state.selectedHarnessId) return;
-    if (state.sessionWsHandle) {
-      state.sessionWsHandle.close();
-      state.sessionWsHandle = null;
-    }
+    if (state.apiMode === "daemon") { connectDaemonSse(); return; }
+    state.sessionWsHandle?.close();
+    state.sessionWsHandle = null;
     const harnessId = state.selectedHarnessId;
     state.sessionWsHandle = await openHarnessWebSocket(harnessId, {
       onAuthError: () => setConnStatus("conn.authRequired", false),
@@ -206,52 +290,48 @@ export function createFleetRuntime({
         if (state.selectedHarnessId !== id) return;
         if (frame.type === "session.snapshot") {
           if (Array.isArray(frame.agents)) state.hostAgents[id] = frame.agents;
-          state.approvals = frame.pendingApprovals || [];
+          state.approvals = (frame.pendingApprovals || []).map(normalizeApprovalRecord).filter(Boolean);
+          syncInlineApprovalsWithState();
           refreshComposer();
           refreshWorkbench();
         } else if (frame.type === "presence.update" || frame.type === "card.update") {
-          if (Array.isArray(frame.agents)) {
-            state.hostAgents[id] = frame.agents;
-            refreshComposer();
-            refreshWorkbench();
-          }
+          if (Array.isArray(frame.agents)) { state.hostAgents[id] = frame.agents; refreshComposer(); refreshWorkbench(); }
         } else if (frame.type === "a2a.stream_event") {
           handleStreamPayload(id, frame.payload);
         } else if (frame.type === "approval.requested") {
           void refreshApprovals(id);
-        } else if (
-          frame.type === "noema.topology" ||
-          frame.type === "noema.control_applied" ||
-          frame.type === "noema.envelope_relayed"
-        ) {
-          void getNoemaActions()?.refreshNoemaTopology();
+        } else if (frame.type === "noema.topology" || frame.type === "noema.control_applied" || frame.type === "noema.envelope_relayed") {
+          void getNoemaActions()?.then?.((m) => m.refreshNoemaTopology());
         }
       },
     });
   }
 
   function resetLiveState() {
-    if (state.sessionWsHandle) {
-      state.sessionWsHandle.close();
-      state.sessionWsHandle = null;
-    }
-    state.harnesses = [];
-    state.hostAgents = {};
-    state.sessions = [];
-    state.selectedHarnessId = null;
-    state.selectedAgentId = null;
-    state.selectedProvider = "antigravity";
-    state.approvals = [];
-    state.selfPrRuns = [];
-    state.aclRules = [];
-    state.touchedFiles = [];
-    state.memoryItems = [];
+    state.sessionWsHandle?.close();
+    state.sessionWsHandle = null;
+    state.daemonEventsHandle?.close();
+    state.daemonEventsHandle = null;
+    Object.assign(state, {
+      harnesses: [],
+      hostAgents: {},
+      sessions: [],
+      selectedHarnessId: null,
+      selectedAgentId: null,
+      selectedProvider: "antigravity",
+      approvals: [],
+      selfPrRuns: [],
+      aclRules: [],
+      touchedFiles: [],
+      workspaceChanges: null,
+      memoryItems: [],
+      selectedToolStep: null,
+      noemaTopology: null,
+      noemaShowAllLoci: false,
+      noemaBusy: false,
+      stressMode: false,
+    });
     state.contextMeter = createEmptyContextMeter();
-    state.selectedToolStep = null;
-    state.noemaTopology = null;
-    state.noemaShowAllLoci = false;
-    state.noemaBusy = false;
-    state.stressMode = false;
     setComposerMode("prompt");
     clearChatStream(handleGenUiAction);
     refreshSidebar();
@@ -259,10 +339,44 @@ export function createFleetRuntime({
     refreshWorkbench();
   }
 
+  async function bootLocalDaemonMode() {
+    const meshRes = await fetchMeshHosts();
+    if (!meshRes.ok) return meshRes;
+    state.apiMode = "daemon";
+    hideAppBanner();
+    state.demoMode = false;
+    updateDemoButtons();
+    state.hostAgents = {};
+    state.contextMeter = createEmptyContextMeter();
+    state.harnesses = meshRes.hosts.map((h) => {
+      if (Array.isArray(h.agents)) state.hostAgents[h.hostId] = h.agents;
+      return { harnessId: h.hostId, displayName: h.hostname || h.hostId, channel: h.channel || "dev", status: h.online ? "online" : "offline", agents: Array.isArray(h.agents) ? h.agents : [], lastSeenAt: Date.now() };
+    });
+    const primary = state.harnesses[0];
+    const sessRes = await fetchSessions();
+    if (sessRes.ok && sessRes.sessions.length > 0) {
+      state.sessions = sessRes.sessions.map((s) => normalizeDaemonSession(s, primary?.harnessId || "local", primary?.channel || "dev"));
+    } else if (primary) {
+      state.sessions = [{ id: `sess-${Date.now().toString(36)}`, title: t("sidebar.newSession"), autoTitlePending: true, hostId: primary.harnessId, channel: primary.channel, branch: "main", status: "ok", remotePersisted: false, updatedAt: Date.now(), messages: [], touchedFiles: [], memoryItems: [], contextMeter: createEmptyContextMeter() }];
+    }
+    setConnStatus("conn.live", true);
+    if (state.sessions.length > 0) { state.activeSessionId = state.sessions[0].id; state.messages = state.sessions[0].messages; }
+    if (primary) { await selectHarness(primary.harnessId); connectDaemonSse(); }
+    refreshSidebar();
+    refreshComposer();
+    refreshWorkbench();
+    renderChatStream(handleGenUiAction);
+    return { ok: true };
+  }
+
   async function loadLiveFleet() {
     try {
       const result = await fetchFleetAndAcl();
       if (!result.ok) {
+        if (result.status === 404) {
+          const daemonRes = await bootLocalDaemonMode();
+          if (daemonRes.ok) return;
+        }
         state.demoMode = false;
         updateDemoButtons();
         resetLiveState();
@@ -270,16 +384,14 @@ export function createFleetRuntime({
         setConnStatus(isAuth ? "conn.authRequired" : "conn.httpError", false, { status: result.status });
         showAppBanner({
           severity: isAuth ? "warn" : "error",
-          title: isAuth
-            ? t("banner.authTitle", { status: result.status })
-            : t("banner.hubErrorTitle", { status: result.status }),
+          title: isAuth ? t("banner.authTitle", { status: result.status }) : t("banner.hubErrorTitle", { status: result.status }),
           detail: result.error || "",
           onRetry: () => void loadLiveFleet(),
           onOpenDemo: () => void enableDemoMode(true),
         });
         return;
       }
-
+      state.apiMode = "hub";
       hideAppBanner();
       state.demoMode = false;
       updateDemoButtons();
@@ -288,28 +400,11 @@ export function createFleetRuntime({
       state.contextMeter = createEmptyContextMeter();
       state.sessions = result.harnesses.map((h) => {
         if (Array.isArray(h.agents)) state.hostAgents[h.harnessId] = h.agents;
-        return {
-          id: `sess-${h.harnessId}`,
-          title: h.displayName || h.harnessId,
-          hostId: h.harnessId,
-          channel: h.channel,
-          branch: h.channel,
-          status: h.status === "online" ? "ok" : "offline",
-          updatedAt: h.lastSeenAt || Date.now(),
-          messages: [],
-          touchedFiles: [],
-          memoryItems: [],
-          contextMeter: createEmptyContextMeter(),
-        };
+        return { id: `sess-${h.harnessId}`, title: h.displayName || h.harnessId, autoTitlePending: true, hostId: h.harnessId, channel: h.channel, branch: h.channel, status: h.status === "online" ? "ok" : "offline", updatedAt: h.lastSeenAt || Date.now(), messages: [], touchedFiles: [], memoryItems: [], contextMeter: createEmptyContextMeter() };
       });
       state.aclRules = result.aclRules;
       setConnStatus("conn.live", true);
-
-      if (state.harnesses.length > 0) {
-        state.activeSessionId = state.sessions[0].id;
-        await selectHarness(state.harnesses[0].harnessId);
-        void getNoemaActions()?.refreshNoemaTopology();
-      }
+      if (state.harnesses.length > 0) { state.activeSessionId = state.sessions[0].id; await selectHarness(state.harnesses[0].harnessId); }
       refreshSidebar();
       refreshComposer();
       refreshWorkbench();
@@ -319,38 +414,18 @@ export function createFleetRuntime({
       updateDemoButtons();
       resetLiveState();
       setConnStatus("conn.networkError", false);
-      showAppBanner({
-        severity: "error",
-        title: t("banner.netErrorTitle"),
-        detail: err instanceof Error ? err.message : "",
-        onRetry: () => void loadLiveFleet(),
-        onOpenDemo: () => void enableDemoMode(true),
-      });
+      showAppBanner({ severity: "error", title: t("banner.netErrorTitle"), detail: err instanceof Error ? err.message : "", onRetry: () => void loadLiveFleet(), onOpenDemo: () => void enableDemoMode(true) });
     }
   }
 
   function syncDemoUrlParam(on, stress) {
-    if (
-      typeof history === "undefined" ||
-      typeof history.replaceState !== "function" ||
-      typeof location === "undefined"
-    ) {
-      return;
-    }
+    if (typeof history === "undefined" || typeof history.replaceState !== "function" || typeof location === "undefined") return;
     try {
       const url = new URL(location.href);
-      if (on) {
-        url.searchParams.set("demo", "1");
-        if (stress) url.searchParams.set("break_ui", "1");
-        else url.searchParams.delete("break_ui");
-      } else {
-        url.searchParams.delete("demo");
-        url.searchParams.delete("break_ui");
-      }
+      if (on) { url.searchParams.set("demo", "1"); if (stress) url.searchParams.set("break_ui", "1"); else url.searchParams.delete("break_ui"); }
+      else { url.searchParams.delete("demo"); url.searchParams.delete("break_ui"); }
       history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-    } catch {
-      // Ignore non-standard location environments
-    }
+    } catch { /* ignore */ }
   }
 
   async function enableDemoMode(on, { stress = state.stressMode } = {}) {
@@ -361,30 +436,30 @@ export function createFleetRuntime({
     if (on) {
       hideAppBanner();
       const { createDemoFixtures } = await import("../demo-fixtures.js");
-      const base = createDemoFixtures(location.origin, getLocale());
-      let fixtures = base;
+      let fixtures = createDemoFixtures(location.origin, getLocale());
       if (state.stressMode) {
         const { createBreakUiStressFixtures } = await import("../demo-stress.js");
-        fixtures = createBreakUiStressFixtures(base);
+        fixtures = createBreakUiStressFixtures(fixtures);
       }
       cachedDemoTier2 = fixtures.tier2Widget;
       state.harnesses = fixtures.harnesses;
       state.hostAgents = {};
-      for (const h of fixtures.harnesses) {
-        if (Array.isArray(h.agents)) state.hostAgents[h.harnessId] = h.agents;
-      }
-      state.approvals = fixtures.approvals;
-      state.selfPrRuns = fixtures.selfPrRuns || [];
-      state.aclRules = fixtures.aclRules;
-      state.sessions = fixtures.sessions;
-      state.activeSessionId = fixtures.sessions[0]?.id || "sess-flagship-01";
-      state.messages = fixtures.messages;
-      state.touchedFiles = fixtures.touchedFiles || [];
-      state.memoryItems = fixtures.memoryItems || [];
-      state.contextMeter = { ...fixtures.contextMeter };
-      state.noemaTopology = fixtures.noemaTopology || null;
-      state.noemaShowAllLoci = false;
-      state.noemaBusy = false;
+      for (const h of fixtures.harnesses) if (Array.isArray(h.agents)) state.hostAgents[h.harnessId] = h.agents;
+      Object.assign(state, {
+        approvals: fixtures.approvals,
+        selfPrRuns: fixtures.selfPrRuns || [],
+        aclRules: fixtures.aclRules,
+        sessions: fixtures.sessions,
+        activeSessionId: fixtures.sessions[0]?.id || "sess-flagship-01",
+        messages: fixtures.messages,
+        touchedFiles: fixtures.touchedFiles || [],
+        workspaceChanges: null,
+        memoryItems: fixtures.memoryItems || [],
+        contextMeter: { ...fixtures.contextMeter },
+        noemaTopology: fixtures.noemaTopology || null,
+        noemaShowAllLoci: false,
+        noemaBusy: false,
+      });
       setConnStatus("conn.demo", true);
       await selectHarness("cloud-dev");
       refreshSidebar();
@@ -398,23 +473,15 @@ export function createFleetRuntime({
   }
 
   async function triggerDemoStream() {
-    if (!state.demoMode) {
-      await enableDemoMode(true);
-    }
+    if (!state.demoMode) await enableDemoMode(true);
     const { runDemoStreamShowcase } = await import("../demo-stream.js");
     await runDemoStreamShowcase({
-      onStart: () => {
-        getStickyScroll()?.pinAndScroll({ smooth: false });
-        getStickyScroll()?.setStreaming(true);
-      },
+      onStart: () => { getStickyScroll()?.pinAndScroll({ smooth: false }); getStickyScroll()?.setStreaming(true); },
       onEvent: (frame) => handleStreamPayload(state.selectedHarnessId || "cloud-dev", frame),
       onComplete: (turnId) => {
         getStickyScroll()?.setStreaming(false);
         const msg = state.messages.find((m) => m.id === `turn:${turnId}`);
-        if (msg) {
-          msg.streaming = false;
-          msg.state = "TASK_STATE_COMPLETED";
-        }
+        if (msg) { msg.streaming = false; msg.state = "TASK_STATE_COMPLETED"; }
         pacedStreamFlush.flushNow();
         syncActiveSessionSnapshot();
         refreshWorkbench();
@@ -426,34 +493,17 @@ export function createFleetRuntime({
     if (!state.demoMode && state.harnesses.length === 0) return;
     const cur = getActiveSession();
     const nextId = `sess-rollover-${Date.now().toString(36)}`;
-    state.contextMeter = {
-      ...state.contextMeter,
-      inputTokens: 12_400,
-      outputTokens: 640,
-      cacheReadTokens: 11_800,
-      rolloverRecommended: false,
-      turn: 1,
-    };
+    state.contextMeter = { ...state.contextMeter, inputTokens: 12_400, outputTokens: 640, cacheReadTokens: 11_800, rolloverRecommended: false, turn: 1 };
     if (cur) cur.contextMeter = { ...state.contextMeter };
     refreshWorkbench();
-    appendMessage({
-      role: "ROLE_AGENT",
-      authorLabel: state.selectedHarnessId || t("chat.assistant"),
-      state: "TASK_STATE_COMPLETED",
-      text: t("pulse.rolloverDone", { session: nextId }),
-      ts: Date.now(),
-    });
+    appendMessage({ role: "ROLE_AGENT", authorLabel: state.selectedHarnessId || t("chat.assistant"), state: "TASK_STATE_COMPLETED", text: t("pulse.rolloverDone", { session: nextId }), ts: Date.now() });
   }
 
   async function handleRunFederation(sourceHarnessId, targetHarnessId, prompt) {
     if (!targetHarnessId || !prompt) return;
     const log = $("a2a-sse-log");
     if (log) log.textContent = "";
-    if (state.demoMode) {
-      appendSseLog(`${sourceHarnessId} → ${targetHarnessId}: ${prompt}`);
-      appendSseLog(`${targetHarnessId}: completed`);
-      return;
-    }
+    if (state.demoMode) { appendSseLog(`${sourceHarnessId} → ${targetHarnessId}: ${prompt}`); appendSseLog(`${targetHarnessId}: completed`); return; }
     const res = await postA2aFederate(sourceHarnessId, targetHarnessId, prompt);
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -467,6 +517,8 @@ export function createFleetRuntime({
     getCachedDemoTier2,
     selectHarness,
     decideApproval,
+    refreshApprovals,
+    refreshWorkspaceChanges,
     triggerOpsControl,
     connectHarnessWebSocket,
     loadLiveFleet,

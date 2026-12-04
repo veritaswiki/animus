@@ -40,13 +40,16 @@ func TestV02MeshTopologyHostExpandAgentSwitchAndComposerDock(t *testing.T) {
 	// Use tall viewport so Field hosts & agents and Composer dock are all visible.
 	tt := ui.NewTester(studio.View, 1360, 1600)
 
-	// Composer dock contains integrated Target selector and Prompt/Steer/Interrupt/Fork verbs.
+	// Minimal Composer dock contains integrated Target selector, Thinking toggle, and Send (zero 4-button wall).
 	if !tt.HasText("local-dev · Antigravity") {
 		t.Fatalf("missing initial locked target in composer dock: %v", tt.Texts())
 	}
-	for _, verb := range []string{"Prompt", "Steer", "Interrupt", "Fork"} {
-		if !tt.HasText(verb) {
-			t.Fatalf("missing composer mode verb %q", verb)
+	if !tt.HasText("Thinking: Summary") || !tt.HasText("Send") {
+		t.Fatalf("missing minimal composer controls: %v", tt.Texts())
+	}
+	for _, txt := range tt.Texts() {
+		if txt == "Prompt" || txt == "Steer" || txt == "Interrupt" {
+			t.Fatalf("legacy composer button-wall verb %q should not clutter idle composer dock", txt)
 		}
 	}
 
@@ -76,9 +79,9 @@ func TestV02MeshTopologyHostExpandAgentSwitchAndComposerDock(t *testing.T) {
 		t.Fatalf("composer target did not update after agent switch: %v", tt.Texts())
 	}
 
-	// Click Fork in composer dock -> creates forked session + renders GenUI summary card.
-	if err := tt.Click("Fork"); err != nil {
-		t.Fatalf("click Fork: %v", err)
+	// Click Fork on left rail session row -> creates forked session + renders GenUI summary card.
+	if err := tt.Click("Fork Workspace Bootstrap"); err != nil {
+		t.Fatalf("click Fork session in rail: %v", err)
 	}
 	if !strings.HasPrefix(studio.activeSession().ID, "sess-fork-") {
 		t.Fatalf("expected forked session ID, got %q", studio.activeSession().ID)
@@ -94,10 +97,34 @@ func TestV02MeshLiveDispatchControlBarAndGenUiCardFlow(t *testing.T) {
 		controlPaths   []string
 	)
 
+	// Build a 2-host topology (local-dev + remote host-01) so explicit remote targeting routes through /api/v1/mesh/dispatch.
+	var hostsDoc protocol.MeshHostsResponse
+	if err := json.Unmarshal(golden["meshHostsResponse"], &hostsDoc); err != nil {
+		t.Fatalf("unmarshal meshHostsResponse: %v", err)
+	}
+	hostsDoc.LocalHostID = "local-dev"
+	hostsDoc.Hosts = append([]protocol.MeshHostSummary{
+		{
+			HostID:  "local-dev",
+			Online:  true,
+			Channel: channel.Dev,
+			Agents: []protocol.MeshAgentDescriptor{
+				{
+					AgentID:   "local-dev:antigravity",
+					HostID:    "local-dev",
+					Provider:  protocol.AcpProviderAntigravity,
+					Available: true,
+					Status:    protocol.MeshAgentReady,
+				},
+			},
+		},
+	}, hostsDoc.Hosts...)
+	hostsPayload, _ := json.Marshal(hostsDoc)
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mesh/hosts":
-			_, _ = w.Write(golden["meshHostsResponse"])
+			_, _ = w.Write(hostsPayload)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mesh/hosts/host-01/agents":
 			_, _ = w.Write(golden["meshAgentsResponse"])
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/mesh/dispatch":
@@ -135,9 +162,13 @@ func TestV02MeshLiveDispatchControlBarAndGenUiCardFlow(t *testing.T) {
 
 	studio.syncConnectedDaemonMetadata(context.Background())
 	waitCondition(t, 2*time.Second, "live Mesh hosts synced", func() bool {
-		return studio.Snapshot().MeshConnected && studio.Snapshot().SelectedMeshHostID == "host-01"
+		return studio.Snapshot().MeshConnected && studio.Snapshot().SelectedMeshHostID == "local-dev"
 	})
 
+	// Explicitly target remote Mesh host host-01 -> routes via /api/v1/mesh/dispatch.
+	studio.RunOnUI(func() {
+		studio.selectMeshHost("host-01")
+	})
 	studio.sendUserMessage("Audit cross-host protocol invariants")
 	waitCondition(t, 2*time.Second, "Mesh dispatch card rendered into timeline", func() bool {
 		found := false
@@ -153,6 +184,11 @@ func TestV02MeshLiveDispatchControlBarAndGenUiCardFlow(t *testing.T) {
 
 	studio.setMeshComposerVerb(protocol.MeshActionSteer)
 	studio.sendUserMessage("Focus strictly on schema budget bounds")
+	waitCondition(t, 2*time.Second, "steer control verb dispatched", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(controlPaths) >= 1
+	})
 	studio.controlActiveMeshSession(protocol.MeshActionInterrupt)
 	studio.controlActiveMeshSession(protocol.MeshActionFork)
 

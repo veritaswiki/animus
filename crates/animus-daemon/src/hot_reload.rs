@@ -63,7 +63,11 @@ pub async fn execute_hot_reload(
     if req.reload_harness {
         let _ = state
             .mesh
-            .refresh_local_agents(&active_cfg.acp, state.acp_pool.is_some())
+            .refresh_local_agents(
+                &active_cfg.acp,
+                &state.spec.gemini_dir,
+                state.has_mock_acp_pool(),
+            )
             .await;
         reloaded_components.push("harness".to_string());
         reloaded_components.push("acp_providers".to_string());

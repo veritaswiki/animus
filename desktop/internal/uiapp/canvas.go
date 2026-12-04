@@ -2,6 +2,7 @@ package uiapp
 
 import (
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -42,10 +43,13 @@ func (s *Studio) renderTitleBar(c *ui.Context, loc i18n.Locale) {
 
 			ui.Spacer(c)
 
-			if s.streaming {
+			if elapsed, phase, phaseTone, active := s.sessionActiveElapsed(sess, loc); active {
 				ui.Row(c.Key("top-streaming-ind")).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
-					renderStatusDot(c, ToneAccent)
-					ui.Text(c, i18n.T(loc, "topbar.streaming")).FontSize(FontCaption).TextColor(t.Accent).SingleLine()
+					renderPulsingDot(c, phaseTone, s.tickSeq)
+					ui.Text(c, phase).FontSize(FontCaption).TextColor(toneColor(t, phaseTone)).SingleLine().MaxWidth(220)
+					if elapsed > 0 {
+						ui.Text(c, formatElapsedTenths(elapsed)).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
+					}
 				})
 			} else if mode == daemon.ModeOffline && !s.reconnecting {
 				ui.ButtonBase(c.Key("top-retry-conn")).
@@ -78,7 +82,7 @@ func (s *Studio) renderTitleBar(c *ui.Context, loc i18n.Locale) {
 				Label(i18n.T(loc, "topbar.terminal")).
 				Tooltip(i18n.T(loc, "cmdk.toggle_terminal")).
 				OnClick(func() {
-					s.showTerminalDrawer = !s.showTerminalDrawer
+					s.openOrToggleTerminalDrawer()
 				}).
 				Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
@@ -146,38 +150,55 @@ func (s *Studio) renderCenterCanvas(c *ui.Context, loc i18n.Locale) {
 				})
 		}
 
-		// Editorial reading stage with virtualized list + Smart Sticky Scroll jump affordance
+		// Editorial reading stage: centered Welcome Stage when empty, virtualized stream otherwise.
 		items := sess.Items
-		ui.List(c.Key("chat-list"), &s.chatList, len(items), func(i int) {
-			if i >= 0 && i < len(items) {
-				s.renderTimelineItem(c, loc, items[i])
-			}
-		}).Grow(1).FillWidth().Padding(SpaceXL, SpaceXL, Space2XL, SpaceXL).Gap(SpaceXL)
+		if len(items) == 0 {
+			s.renderWelcomeStage(c, loc)
+		} else {
+			ui.List(c.Key("chat-list"), &s.chatList, len(items), func(i int) {
+				if i >= 0 && i < len(items) {
+					s.renderTimelineItem(c, loc, sess, items[i], i == len(items)-1)
+				}
+			}).Grow(1).FillWidth().Padding(SpaceXL, SpaceXL, Space2XL, SpaceXL).Gap(Space2XL)
 
-		first, last := s.chatList.Visible()
-		if len(items) > 0 && last >= first && !s.chatList.AtEnd() {
-			ui.Row(c.Key("jump-to-bottom-bar")).
-				FillWidth().
-				Padding(SpaceXS, SpaceXL).
-				Justify(ui.Center).
-				AlignItems(ui.Center).
-				Children(func() {
-					ui.ButtonBase(c.Key("jump-to-bottom-btn")).
-						Padding(SpaceXS, SpaceLG).
-						Radius(RadiusLG).
-						Background(t.Surface).
-						Border(1, t.Border).
-						Label(i18n.T(loc, "canvas.jump_to_bottom")).
-						OnClick(func() {
-							s.chatList.ScrollToEnd()
-						}).
-						Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
-								renderIcon(c, iconArrowDown, 13, t.Text)
-								ui.Text(c, i18n.T(loc, "canvas.jump_to_bottom")).FontSize(FontCaption).TextColor(t.Text).SingleLine()
-							})
+			// Ensure pending approvals remain visible even if the latest item is not an assistant turn.
+			lastItem := items[len(items)-1]
+			if (lastItem.Kind != TimelineMarkdown || lastItem.IsUser || lastItem.IsSystem) && s.hasPendingApprovalForSession(sess) {
+				ui.Box(c.Key("tail-approvals-wrap")).
+					FillWidth().
+					Padding(0, SpaceXL, SpaceMD, SpaceXL).
+					Children(func() {
+						ui.Column(c).FillWidth().MaxWidth(EditorialMaxWidth).Margin(0, ui.Auto).Children(func() {
+							s.renderInlinePendingApprovals(c, loc, sess, "tail")
 						})
-				})
+					})
+			}
+
+			first, last := s.chatList.Visible()
+			if last >= first && !s.chatList.AtEnd() {
+				ui.Row(c.Key("jump-to-bottom-bar")).
+					FillWidth().
+					Padding(SpaceXS, SpaceXL).
+					Justify(ui.Center).
+					AlignItems(ui.Center).
+					Children(func() {
+						ui.ButtonBase(c.Key("jump-to-bottom-btn")).
+							Padding(SpaceXS, SpaceLG).
+							Radius(RadiusLG).
+							Background(t.Surface).
+							Border(1, t.Border).
+							Label(i18n.T(loc, "canvas.jump_to_bottom")).
+							OnClick(func() {
+								s.chatList.ScrollToEnd()
+							}).
+							Children(func() {
+								ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+									renderIcon(c, iconArrowDown, 13, t.Text)
+									ui.Text(c, i18n.T(loc, "canvas.jump_to_bottom")).FontSize(FontCaption).TextColor(t.Text).SingleLine()
+								})
+							})
+					})
+			}
 		}
 
 		if s.showTerminalDrawer {
@@ -188,7 +209,7 @@ func (s *Studio) renderCenterCanvas(c *ui.Context, loc i18n.Locale) {
 	})
 }
 
-func (s *Studio) renderTimelineItem(c *ui.Context, loc i18n.Locale, item *TimelineItem) {
+func (s *Studio) renderTimelineItem(c *ui.Context, loc i18n.Locale, sess *SessionRecord, item *TimelineItem, isLast bool) {
 	ui.Column(c.Key("tl-wrap-"+item.ID)).
 		FillWidth().
 		MaxWidth(EditorialMaxWidth).
@@ -201,7 +222,7 @@ func (s *Studio) renderTimelineItem(c *ui.Context, loc i18n.Locale, item *Timeli
 					s.renderUserMessage(c, loc, item)
 					return
 				}
-				s.renderAssistantTurn(c, loc, item)
+				s.renderAssistantTurn(c, loc, sess, item, isLast)
 
 			case TimelineCard:
 				RenderCardSchema(c, "tl-"+item.ID, loc, item.Card, s.cardState, s.submitApproval, s.handleCardAction)
@@ -216,11 +237,10 @@ func (s *Studio) renderUserMessage(c *ui.Context, loc i18n.Locale, item *Timelin
 	t := c.Theme()
 	ui.Column(c.Key("tl-"+item.ID)).
 		FillWidth().
-		Padding(SpaceMD, SpaceLG).
+		Padding(SpaceLG, SpaceXL).
 		Gap(SpaceXS).
 		Radius(RadiusLG).
-		Background(t.Surface).
-		Border(1, t.Border).
+		Background(t.SurfaceHover).
 		Children(func() {
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, i18n.T(loc, "canvas.author_you")).Bold().FontSize(FontCaption).TextColor(t.TextMuted)
@@ -230,7 +250,7 @@ func (s *Studio) renderUserMessage(c *ui.Context, loc i18n.Locale, item *Timelin
 		})
 }
 
-func (s *Studio) renderAssistantTurn(c *ui.Context, loc i18n.Locale, item *TimelineItem) {
+func (s *Studio) renderAssistantTurn(c *ui.Context, loc i18n.Locale, sess *SessionRecord, item *TimelineItem, isLast bool) {
 	t := c.Theme()
 	author := item.Author
 	if author == "" || author == "Animus" {
@@ -239,19 +259,41 @@ func (s *Studio) renderAssistantTurn(c *ui.Context, loc i18n.Locale, item *Timel
 		author = i18n.T(loc, "canvas.author_system")
 	}
 
+	elapsedText := ""
+	if !item.Done && !item.StartedAt.IsZero() {
+		elapsedText = formatElapsedTenths(time.Since(item.StartedAt))
+	}
+	phase := strings.TrimSpace(item.PhaseLabel)
+	turnTone := ToneAccent
+	if !item.Done && (sess.Status == "awaiting_approval" || s.hasPendingApprovalForSession(sess)) {
+		turnTone = ToneWarning
+		if phase == "" {
+			phase = i18n.T(loc, "canvas.phase_approval")
+		}
+	} else if !item.Done && phase == "" {
+		phase = i18n.T(loc, "topbar.streaming")
+	}
+
 	ui.Column(c.Key("tl-"+item.ID)).
 		FillWidth().
 		Padding(SpaceXS, SpaceXS).
-		Gap(SpaceSM).
+		Gap(SpaceMD).
 		Children(func() {
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
 					if !item.Done {
-						renderStatusDot(c, ToneAccent)
+						renderPulsingDot(c, turnTone, s.tickSeq)
 					}
 					ui.Text(c, author).Bold().FontSize(FontCaption).TextColor(t.TextMuted)
+					if !item.Done && phase != "" {
+						ui.Text(c, phase).FontSize(FontCaption).TextColor(toneColor(t, turnTone)).SingleLine()
+					}
 				})
-				ui.Text(c, item.Timestamp).FontSize(FontMicro).TextColor(t.TextMuted)
+				if !item.Done && elapsedText != "" {
+					ui.Text(c, elapsedText).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
+				} else {
+					ui.Text(c, item.Timestamp).FontSize(FontMicro).TextColor(t.TextMuted)
+				}
 			})
 
 			if item.Thinking != nil && item.Thinking.IsVisible(s.prefs.ThinkingDisplay) {
@@ -260,6 +302,11 @@ func (s *Studio) renderAssistantTurn(c *ui.Context, loc i18n.Locale, item *Timel
 
 			for _, grp := range item.ToolGroups {
 				s.renderToolActivityGroup(c, loc, item.ID, grp)
+			}
+
+			// Surface pending approvals directly inline inside the active or latest assistant turn.
+			if !item.Done || isLast {
+				s.renderInlinePendingApprovals(c, loc, sess, "inline-"+item.ID)
 			}
 
 			if strings.TrimSpace(item.Markdown) != "" {
@@ -274,6 +321,20 @@ func (s *Studio) renderAssistantTurn(c *ui.Context, loc i18n.Locale, item *Timel
 				if item.Done && markdown.Revealed(mdEl) && item.ArtifactRef != nil {
 					ui.Text(c, item.ArtifactRef.Summary).FontSize(FontMicro).TextColor(t.TextMuted)
 				}
+			} else if !item.Done && item.Thinking == nil && len(item.ToolGroups) == 0 && !s.hasPendingApprovalForSession(sess) {
+				// 0ms immediate live response feedback before the first token arrives.
+				liveLine := phase
+				if elapsedText != "" {
+					liveLine = phase + " · " + elapsedText
+				}
+				ui.Text(c, liveLine).FontSize(FontBody).TextColor(t.TextMuted)
+			}
+
+			if item.ErrorMessage != "" {
+				s.renderActiveTurnError(c, loc, item)
+			}
+			if item.Interrupted {
+				ui.Text(c, i18n.T(loc, "canvas.stopped_by_user")).FontSize(FontCaption).TextColor(t.TextMuted)
 			}
 		})
 }
@@ -286,10 +347,11 @@ func (s *Studio) renderTier2WidgetCard(c *ui.Context, loc i18n.Locale, item *Tim
 	}
 
 	renderCard(c, "tl-w-"+item.ID, cardOpts{
-		Surface: true,
-		Padding: SpaceLG,
-		Gap:     SpaceMD,
-		Radius:  RadiusLG,
+		Surface:   true,
+		HasBorder: true,
+		Padding:   SpaceLG,
+		Gap:       SpaceMD,
+		Radius:    RadiusLG,
 	}, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceMD).Wrap().Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {

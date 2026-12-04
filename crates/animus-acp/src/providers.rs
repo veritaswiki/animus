@@ -15,6 +15,7 @@ use animus_protocol::{
     MeshAgentStatus,
 };
 
+use crate::auth::build_effective_search_path;
 use crate::config::{assert_no_agent_flag, AcpLaunchSpec, AcpProcessConfig};
 use crate::error::AcpError;
 
@@ -454,13 +455,14 @@ impl AcpProviderRegistry {
 }
 
 /// Non-invasively discovers locally available ACP providers on the current process `PATH`
-/// (plus any configured `AcpConfig.custom_providers`).
+/// and standard user/system install fallback directories (plus any configured `AcpConfig.custom_providers`).
 ///
 /// Returned [`MeshAgentDescriptor`] fields are strictly sanitized and NEVER expose absolute
 /// host filesystem paths.
 pub fn discover_local_agents(host_id: &str, acp_cfg: &AcpConfig) -> Vec<MeshAgentDescriptor> {
     let path_env = std::env::var_os("PATH");
-    discover_local_agents_with_path(host_id, acp_cfg, path_env.as_deref(), true)
+    let effective_path = build_effective_search_path(path_env.as_deref());
+    discover_local_agents_with_path(host_id, acp_cfg, effective_path.as_deref(), true)
 }
 
 /// Deterministic variant of [`discover_local_agents`] allowing explicit `PATH` and version-probing
@@ -483,10 +485,13 @@ pub fn discover_local_agents_with_path(
     }
 }
 
-/// Resolves an ACP provider executable binary on the current process `PATH` (or as a direct path).
+/// Resolves an ACP provider executable binary on the current process `PATH`, standard fallback
+/// installation directories (`$HOME/.local/bin`, `$HOME/.npm-global/bin`, `$HOME/.bun/bin`,
+/// `$HOME/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`), or as a direct path.
 pub fn resolve_provider_binary(binary: &str) -> Option<PathBuf> {
     let path_env = std::env::var_os("PATH");
-    find_executable(binary, path_env.as_deref())
+    let effective_path = build_effective_search_path(path_env.as_deref());
+    find_executable(binary, effective_path.as_deref())
 }
 
 fn find_executable(binary: &str, search_path: Option<&OsStr>) -> Option<PathBuf> {

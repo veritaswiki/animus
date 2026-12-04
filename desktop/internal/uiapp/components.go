@@ -3,6 +3,7 @@ package uiapp
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -30,11 +31,12 @@ type cardOpts struct {
 	Clip        bool
 }
 
-// renderCard renders a restrained 90/10 hairline container using design tokens.
+// renderCard renders a restrained single-layer container using design tokens.
+// Borders are omitted by default unless opts.HasBorder is explicitly set (prevents nested card cages).
 // Pure immediate-mode function: never caches ui.Element or *ui.Context.
 func renderCard(c *ui.Context, key string, opts cardOpts, children func()) {
 	t := c.Theme()
-	bg := t.Background
+	bg := t.SurfaceHover
 	if opts.Surface {
 		bg = t.Surface
 	}
@@ -54,18 +56,20 @@ func renderCard(c *ui.Context, key string, opts cardOpts, children func()) {
 	if radius == 0 {
 		radius = RadiusMD
 	}
-	border := t.Border
-	if opts.HasBorder {
-		border = opts.BorderColor
-	}
 
 	col := ui.Column(c.Key(key)).
 		FillWidth().
 		Padding(padV, padH).
 		Gap(gap).
 		Radius(radius).
-		Background(bg).
-		Border(1, border)
+		Background(bg)
+	if opts.HasBorder {
+		border := opts.BorderColor
+		if border == (ui.Color{}) {
+			border = t.Border
+		}
+		col.Border(1, border)
+	}
 	if opts.Elevated {
 		col.Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.06))
 	}
@@ -75,10 +79,29 @@ func renderCard(c *ui.Context, key string, opts cardOpts, children func()) {
 	col.Children(children)
 }
 
+// renderInspectorSection renders a flat, borderless inspector section grouped with whitespace and dividers.
+func renderInspectorSection(c *ui.Context, key string, gap float32, children func()) {
+	if gap == 0 {
+		gap = SpaceMD
+	}
+	ui.Column(c.Key(key)).
+		FillWidth().
+		Gap(gap).
+		Children(children)
+}
+
 // renderStatusDot renders a crisp 6px semantic indicator dot (Zero-Pill Iron Law).
 func renderStatusDot(c *ui.Context, tone Tone) {
 	t := c.Theme()
 	ui.Box(c).Size(6, 6).Radius(3).Background(toneColor(t, tone)).Shrink(0)
+}
+
+// renderPulsingDot renders a live pulsing 7px semantic indicator driven by tickSeq.
+func renderPulsingDot(c *ui.Context, tone Tone, tickSeq uint64) {
+	t := c.Theme()
+	alphas := [4]float32{1.0, 0.72, 0.35, 0.72}
+	alpha := alphas[tickSeq%4]
+	ui.Box(c).Size(7, 7).Radius(3.5).Background(toneColor(t, tone).Alpha(alpha)).Shrink(0)
 }
 
 // renderMinimalRow renders a flat, breathable navigation/list row with zero card-in-card borders.
@@ -191,17 +214,17 @@ func renderDangerButton(c *ui.Context, key, label string, disabled bool, onClick
 		OnClick(onClick)
 }
 
-// renderSectionHeader renders a quiet uppercase section label.
+// renderSectionHeader renders a calm sentence-case section heading.
 func renderSectionHeader(c *ui.Context, text string) {
 	t := c.Theme()
-	ui.Text(c, text).Bold().FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
+	ui.Text(c, text).Bold().FontSize(FontCaption).TextColor(t.TextMuted).SingleLine()
 }
 
-// renderEmptyState renders a calm empty/standby container.
+// renderEmptyState renders a calm, borderless empty/standby placeholder.
 func renderEmptyState(c *ui.Context, key, title, body string) {
 	t := c.Theme()
-	renderCard(c, key, cardOpts{Surface: false, Padding: SpaceLG, Gap: SpaceXS, Radius: RadiusSM}, func() {
-		ui.Text(c, title).Bold().FontSize(FontBody)
+	ui.Column(c.Key(key)).FillWidth().Padding(SpaceMD, SpaceXS).Gap(SpaceXS).Children(func() {
+		ui.Text(c, title).Bold().FontSize(FontBody).TextColor(t.Text)
 		ui.Text(c, body).FontSize(FontCaption).TextColor(t.TextMuted)
 	})
 }
@@ -262,6 +285,20 @@ func formatDurationMs(ms uint64) string {
 	mins := int(secs) / 60
 	rem := int(secs) % 60
 	return fmt.Sprintf("%dm%ds", mins, rem)
+}
+
+// formatElapsedTenths formats a live stopwatch duration cleanly ("0.2s", "3.4s", "1m04s").
+func formatElapsedTenths(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	secs := d.Seconds()
+	if secs < 60 {
+		return fmt.Sprintf("%.1fs", secs)
+	}
+	mins := int(secs) / 60
+	rem := int(secs) % 60
+	return fmt.Sprintf("%dm%02ds", mins, rem)
 }
 
 // formatTokenCount formats token counts cleanly ("76k", "1.0M", "642").

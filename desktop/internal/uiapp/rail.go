@@ -81,7 +81,11 @@ func (s *Studio) renderRailSessions(c *ui.Context, loc i18n.Locale) {
 				sessKey = sess.ID
 			}
 			dotTone := sessionStatusTone(sess, selected && s.streaming)
+			elapsed, _, liveTone, sessActive := s.sessionActiveElapsed(sess, loc)
 			meta := joinMeta(sess.HostLabel, sess.Branch, sess.UpdatedAt)
+			if sessActive && elapsed > 0 {
+				meta = joinMeta(formatElapsedTenths(elapsed), sess.HostLabel, sess.Branch)
+			}
 			if meta == "" {
 				meta = sess.ID
 			}
@@ -96,7 +100,11 @@ func (s *Studio) renderRailSessions(c *ui.Context, loc i18n.Locale) {
 							s.activeSessIdx = idx
 						}, func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(SpaceMD).Children(func() {
-								renderStatusDot(c, dotTone)
+								if sessActive {
+									renderPulsingDot(c, liveTone, s.tickSeq)
+								} else {
+									renderStatusDot(c, dotTone)
+								}
 								ui.Column(c).Grow(1).Gap(SpaceXXS).Children(func() {
 									titleEl := ui.Text(c, sess.Title).FontSize(FontBody).SingleLine()
 									if selected {
@@ -110,7 +118,7 @@ func (s *Studio) renderRailSessions(c *ui.Context, loc i18n.Locale) {
 						})
 					})
 
-					// Single clean trailing action: fork active/hovered session cleanly.
+					// Compact trailing session actions: Fork & Delete
 					ui.ButtonBase(c.Key("sess-fork-"+sessKey)).
 						Padding(SpaceXS, SpaceXS).
 						Radius(RadiusSM).
@@ -122,6 +130,18 @@ func (s *Studio) renderRailSessions(c *ui.Context, loc i18n.Locale) {
 						}).
 						Children(func() {
 							renderIcon(c, iconFork, 13, t.TextMuted)
+						})
+
+					ui.ButtonBase(c.Key("sess-del-"+sessKey)).
+						Padding(SpaceXS, SpaceXS).
+						Radius(RadiusSM).
+						Tooltip(i18n.T(loc, "rail.delete_action")).
+						Label(i18n.T(loc, "rail.delete_action") + " " + sess.Title).
+						OnClick(func() {
+							s.deleteSession(idx)
+						}).
+						Children(func() {
+							renderIcon(c, iconTrash, 13, t.TextMuted)
 						})
 				})
 		}
@@ -251,10 +271,7 @@ func (s *Studio) renderRailFooter(c *ui.Context, loc i18n.Locale) {
 						s.toggleCommandPalette()
 					}).
 					Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(SpaceXXS).Children(func() {
-							renderIcon(c, iconCommand, 12, t.TextMuted)
-							ui.Text(c, i18n.T(loc, "rail.cmdk_hint")).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
-						})
+						ui.Text(c, i18n.T(loc, "rail.cmdk_hint")).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
 					})
 
 				ui.ButtonBase(c.Key("rail-settings-btn")).

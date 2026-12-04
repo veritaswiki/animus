@@ -17,7 +17,9 @@ import (
 // Pure view function: zero goroutines or network I/O; zero ui.Hex() literals.
 func (s *Studio) renderApprovalsPanel(c *ui.Context, loc i18n.Locale) {
 	s.renderPinnedApprovalsSection(c, loc)
+	ui.Divider(c)
 	s.renderActiveMemorySection(c, loc)
+	ui.Divider(c)
 	s.renderPermissionBoundariesCard(c, loc)
 }
 
@@ -32,17 +34,7 @@ func (s *Studio) renderPinnedApprovalsSection(c *ui.Context, loc i18n.Locale) {
 		revCol = t.Warning
 	}
 
-	borderCol := t.Border
-	if pending > 0 {
-		borderCol = t.Warning.Alpha(AlphaBorder)
-	}
-
-	renderCard(c, "approvals-pinned-card", cardOpts{
-		Padding:     SpaceLG,
-		Gap:         SpaceMD,
-		BorderColor: borderCol,
-		HasBorder:   true,
-	}, func() {
+	renderInspectorSection(c, "approvals-pinned-section", SpaceMD, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
 				if pending > 0 {
@@ -100,13 +92,17 @@ func (s *Studio) renderPinnedApprovalsSection(c *ui.Context, loc i18n.Locale) {
 		diffSHA := cached.diffSHA256
 		ds := cached.state
 
+		detailBorder := t.Border
+		if pending > 0 {
+			detailBorder = t.Warning.Alpha(AlphaBorder)
+		}
 		ui.Column(c.Key("evo-detail-"+prop.ProposalID)).
 			FillWidth().
 			Padding(SpaceMD).
 			Gap(SpaceSM).
-			Radius(RadiusSM).
-			Background(t.Surface).
-			Border(1, t.Border).
+			Radius(RadiusMD).
+			Background(t.Background).
+			Border(1, detailBorder).
 			Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceXS).Children(func() {
 					ui.Text(c, prop.Title).Bold().FontSize(FontBody).SingleLine()
@@ -151,7 +147,7 @@ func (s *Studio) renderPinnedApprovalsSection(c *ui.Context, loc i18n.Locale) {
 func (s *Studio) renderActiveMemorySection(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
 
-	renderCard(c, "mem-frame-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
+	renderInspectorSection(c, "mem-frame-section", SpaceMD, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceSM).Children(func() {
 			ui.Text(c, i18n.T(loc, "approvals.memory_heading")).Bold().FontSize(FontSubhead)
 			ui.Button(c.Key("mem-refresh-btn"), i18n.T(loc, "common.refresh")).OnClick(func() {
@@ -219,8 +215,7 @@ func (s *Studio) renderActiveMemorySection(c *ui.Context, loc i18n.Locale) {
 								Padding(SpaceSM, SpaceMD).
 								Gap(SpaceXXS).
 								Radius(RadiusSM).
-								Background(t.Surface).
-								Border(1, t.Border).
+								Background(t.SurfaceHover).
 								Children(func() {
 									src := string(slot.Kind)
 									if slot.SourceRef != nil && *slot.SourceRef != "" {
@@ -250,8 +245,7 @@ func (s *Studio) renderActiveMemorySection(c *ui.Context, loc i18n.Locale) {
 				Padding(SpaceSM, SpaceMD).
 				Gap(SpaceXXS).
 				Radius(RadiusSM).
-				Background(t.Surface).
-				Border(1, t.Border).
+				Background(t.SurfaceHover).
 				Children(func() {
 					modeText := i18n.T(loc, "approvals.decay_applied")
 					if rep.DryRun {
@@ -281,8 +275,7 @@ func (s *Studio) renderActiveMemorySection(c *ui.Context, loc i18n.Locale) {
 					Padding(SpaceSM, SpaceMD).
 					Gap(SpaceXXS).
 					Radius(RadiusSM).
-					Background(t.Surface).
-					Border(1, t.Border).
+					Background(t.SurfaceHover).
 					Children(func() {
 						ui.Text(c, edge.Invariant).Bold().FontSize(FontCaption).TextColor(t.Text)
 						ui.Text(c, i18n.T(loc, "approvals.prevented_count", edge.PreventedFailures, edge.UtilityScore)).
@@ -294,7 +287,7 @@ func (s *Studio) renderActiveMemorySection(c *ui.Context, loc i18n.Locale) {
 }
 
 func (s *Studio) renderPermissionBoundariesCard(c *ui.Context, loc i18n.Locale) {
-	renderCard(c, "approvals-boundaries-card", cardOpts{Padding: SpaceLG, Gap: SpaceXS}, func() {
+	renderInspectorSection(c, "approvals-boundaries-section", SpaceXS, func() {
 		renderSectionHeader(c, i18n.T(loc, "approvals.boundaries_heading"))
 		renderHairlineKV(c, "bnd-ch", i18n.T(loc, "approvals.boundary_channel"), "~/"+s.spec.Channel.ProfileDirName(), true)
 		renderHairlineKV(c, "bnd-sb", i18n.T(loc, "approvals.boundary_sandbox"), i18n.T(loc, "approvals.boundary_sandbox_val"), false)

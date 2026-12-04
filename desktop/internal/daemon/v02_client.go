@@ -96,9 +96,10 @@ func (c *Client) DispatchMesh(ctx context.Context, req MeshDispatchRequest) (*Me
 	}
 	var out MeshDispatchResponse
 	if err := c.doJSON(ctx, jsonRequestOpts{
-		method: http.MethodPost,
-		path:   "/api/v1/mesh/dispatch",
-		body:   req,
+		method:          http.MethodPost,
+		path:            "/api/v1/mesh/dispatch",
+		body:            req,
+		noClientTimeout: true,
 	}, &out); err != nil {
 		return nil, err
 	}
@@ -137,9 +138,10 @@ func (c *Client) ControlMeshSession(
 		url.PathEscape(string(action)),
 	)
 	if err := c.doJSON(ctx, jsonRequestOpts{
-		method: http.MethodPost,
-		path:   path,
-		body:   body,
+		method:          http.MethodPost,
+		path:            path,
+		body:            body,
+		noClientTimeout: true,
 	}, &out); err != nil {
 		return nil, err
 	}
@@ -219,9 +221,10 @@ func (c *Client) TriggerSelfImprove(ctx context.Context, req SelfImproveRequest)
 	}
 	var out SelfImproveResponse
 	if err := c.doJSON(ctx, jsonRequestOpts{
-		method: http.MethodPost,
-		path:   "/api/v1/evolve/self-improve",
-		body:   req,
+		method:          http.MethodPost,
+		path:            "/api/v1/evolve/self-improve",
+		body:            req,
+		noClientTimeout: true,
 	}, &out); err != nil {
 		return nil, err
 	}

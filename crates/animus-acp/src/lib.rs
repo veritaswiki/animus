@@ -7,6 +7,7 @@
 //! 2. Always isolate `--gemini-dir` and `--app-data-dir` per [`animus_protocol::Channel`].
 //! 3. NEVER pass `--agent <custom>` (hard-code assertion against quota-consumption traps).
 
+pub mod auth;
 pub mod client;
 pub mod config;
 pub mod error;
@@ -17,6 +18,7 @@ pub mod transcript;
 pub mod transport;
 mod wire;
 
+pub use auth::{build_effective_search_path, fallback_binary_dirs, inspect_gemini_auth_state};
 pub use client::{
     sync_permission_handler, AcpClient, AcpPromptOutcome, AcpWarmPool, AsyncPermissionHandler,
     PermissionFuture, PermissionHandler,

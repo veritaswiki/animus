@@ -39,29 +39,33 @@ func (s *Studio) createNewSession() {
 	loc := s.activeLocale()
 	id := nextSessionSeqID("sess", len(s.sessions))
 	mode := s.activeSession().GenUiMode
-	sess := newSessionRecord(id, i18n.T(loc, "rail.session_numbered", len(s.sessions)+1), mode)
-	sess.HostLabel = s.selectedMeshHostID
-	sess.Items = []*TimelineItem{
-		{
-			ID:        "init-" + id,
-			Kind:      TimelineMarkdown,
-			Author:    "Animus",
-			Timestamp: time.Now().Format("15:04"),
-			Markdown:  fmt.Sprintf("%s (`%s`)", i18n.T(loc, "notice.session_created", id), localizedGenUiMode(loc, mode)),
-			Done:      true,
-		},
+	if s.client.Mode() != daemon.ModeOffline {
+		mode = protocol.GenUiModePlain
 	}
+	sess := newSessionRecord(id, i18n.T(loc, "rail.session_default"), mode)
+	sess.HostLabel = s.selectedMeshHostID
+	sess.Provider = s.selectedMeshProvider
+	sess.Items = nil
 	s.sessions = append([]*SessionRecord{sess}, s.sessions...)
 	s.activeSessIdx = 0
 	s.setNotice(ToneInfo, i18n.T(loc, "notice.session_created", id))
 
 	if s.client.Mode() != daemon.ModeOffline {
+		provider := s.selectedMeshProvider
+		cwd := ""
+		if s.workspaceChanges != nil {
+			cwd = s.workspaceChanges.Cwd
+		}
 		s.runAsync(5*time.Second, func(ctx context.Context) {
-			if created, err := s.client.CreateSession(ctx, mode); err == nil && created != nil && created.SessionID != "" {
+			if created, err := s.client.CreateSessionWithOptions(ctx, mode, provider, cwd); err == nil && created != nil && created.SessionID != "" {
 				s.RunOnUI(func() {
 					// Preserve immutable sess.Key while updating daemon-assigned sess.ID.
 					sess.ID = created.SessionID
 					sess.Meter.SessionID = created.SessionID
+					sess.Synced = true
+					if created.Cwd != "" {
+						sess.Cwd = created.Cwd
+					}
 					s.setNotice(ToneSuccess, i18n.T(s.activeLocale(), "notice.session_synced", created.SessionID))
 				})
 			}
@@ -70,6 +74,10 @@ func (s *Studio) createNewSession() {
 }
 
 func (s *Studio) sendUserMessage(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
 	sess := s.activeSession()
 	nowLabel := time.Now().Format("15:04")
 	sess.Items = append(sess.Items, &TimelineItem{
@@ -81,12 +89,13 @@ func (s *Studio) sendUserMessage(text string) {
 		Markdown:  text,
 		Done:      true,
 	})
+	s.maybeAutoTitleSession(sess, text)
 	sess.UpdatedAt = nowLabel
 	sess.Status = "running"
 	sess.Meter.Turn++
-	sess.Meter.InputTokens += uint64(len(text)*4 + 320)
 
 	if s.client.Mode() == daemon.ModeOffline {
+		sess.Meter.InputTokens += uint64(len(text)*4 + 320)
 		if s.meshTargetLocked {
 			s.dispatchMeshPrompt(s.selectedMeshAction, text)
 			return
@@ -96,23 +105,18 @@ func (s *Studio) sendUserMessage(text string) {
 		return
 	}
 
-	if s.meshConnected || s.meshTargetLocked {
-		s.dispatchMeshPrompt(s.selectedMeshAction, text)
+	// Route via remote Mesh ONLY when a non-local Mesh host is explicitly targeted (or explicit Steer verb).
+	if s.isRemoteMeshTargetSelected() || s.selectedMeshAction == protocol.MeshActionSteer {
+		action := s.selectedMeshAction
+		if action == "" {
+			action = protocol.MeshActionPrompt
+		}
+		s.selectedMeshAction = protocol.MeshActionPrompt
+		s.dispatchMeshPrompt(action, text)
 		return
 	}
 
-	s.streaming = true
-	sessID := sess.ID
-	mode := sess.GenUiMode
-	s.runAsync(30*time.Second, func(ctx context.Context) {
-		if err := s.client.SendPrompt(ctx, sessID, text, mode); err != nil {
-			s.RunOnUI(func() {
-				s.streaming = false
-				sess.Status = "error"
-				s.setNotice(ToneDanger, i18n.T(s.activeLocale(), "notice.prompt_failed", err.Error()))
-			})
-		}
-	})
+	s.sendLocalPromptTurn(sess, text)
 }
 
 func (s *Studio) submitApproval(proposalID, actionID, decision, diffSHA string) {
@@ -209,6 +213,16 @@ func (s *Studio) submitApproval(proposalID, actionID, decision, diffSHA string) 
 					id = resp.Challenge.ApprovalID
 				}
 				s.setNotice(ToneSuccess, i18n.T(s.activeLocale(), "notice.approval_synced", id, resp.Status))
+				if sess := s.activeSession(); sess != nil && sess.Status == "awaiting_approval" && !s.hasPendingApprovalForSession(sess) {
+					if s.hasActiveTurn() {
+						sess.Status = "running"
+						if active := s.activeTurnItem(sess); active != nil {
+							active.PhaseLabel = i18n.T(s.activeLocale(), "canvas.phase_generating")
+						}
+					} else {
+						sess.Status = "completed"
+					}
+				}
 			}
 		})
 	})

@@ -1,22 +1,34 @@
 /**
  * Right 4-Panel Context Workbench (`pulse` | `changes` | `field` | `approvals`).
  *
- * - High signal-to-noise hairline design with tabular telemetry and zero pill clutter.
- * - Pending approvals surface an amber count & topbar dot and support contextual auto-focus.
+ * - High signal-to-noise hairline design with whitespace dividers and zero nested card cages.
+ * - Changes panel integrates live Git branch & file diffs from `GET /api/v1/workspace/changes`.
+ * - Field panel (`views/noema.js`) loads lazily on demand to keep initial boot lean.
  */
 
 import { renderDiffPreview } from "../genui.js";
 import { t } from "../i18n/index.js";
 import { $, el, getActiveSession, state } from "../store.js";
 import { createIcon } from "./icons.js";
-import { renderNoemaField } from "./noema.js";
-import { renderSelfPrCard } from "./self-pr.js";
 import { appendDiffSummary } from "./streaming.js";
+
+let noemaViewPromise = null;
+let selfPrModPromise = null;
+let lastFieldHandlers = {};
+
+function loadNoemaView() {
+  if (!noemaViewPromise) noemaViewPromise = import("./noema.js");
+  return noemaViewPromise;
+}
+
+function loadSelfPrMod() {
+  if (!selfPrModPromise) selfPrModPromise = import("./self-pr.js");
+  return selfPrModPromise;
+}
 
 function formatCompactCount(n) {
   const num = Number(n) || 0;
   if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
-  if (num >= 10_000) return `${(num / 1000).toFixed(1)}k`;
   if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
   return num.toLocaleString();
 }
@@ -43,6 +55,9 @@ export function applyWorkbenchTab(tab) {
     const active = name === valid;
     tabBtn?.setAttribute("aria-selected", String(active));
     panel?.classList.toggle("hidden", !active);
+  }
+  if (valid === "field") {
+    void loadNoemaView().then((m) => m.renderNoemaField(lastFieldHandlers));
   }
 }
 
@@ -73,14 +88,13 @@ export function renderPulsePanel({ onRollover } = {}) {
     sec.appendChild(el("div", "muted", t("pulse.empty")));
     container.appendChild(sec);
   } else {
-    // Context window progress bar
     const ctxBlock = el("div", "meter-block");
     const ctxTop = el("div", "meter-row-top");
     ctxTop.appendChild(el("span", "muted", t("pulse.contextUsage")));
     ctxTop.appendChild(
       el(
         "span",
-        "mono tabular",
+        "tabular",
         `${ctxPct}% · ${t("pulse.tokensDetail", {
           used: formatCompactCount(usedTokens),
           total: formatCompactCount(maxTokens),
@@ -94,7 +108,6 @@ export function renderPulsePanel({ onRollover } = {}) {
     ctxBlock.append(ctxTop, track);
     sec.appendChild(ctxBlock);
 
-    // KV-cache & telemetry KV rows
     const kv = el("div", "kv-list");
     for (const [key, val] of [
       [t("pulse.cacheHit"), hasInput ? `${cachePct.toFixed(1)}%` : "—"],
@@ -122,7 +135,6 @@ export function renderPulsePanel({ onRollover } = {}) {
     container.appendChild(sec);
   }
 
-  // Context Rollover Handoff
   const rollSec = el("section", `wb-section${rolloverRecommended ? " pulse-rollover-alert" : ""}`);
   const rollHead = el("div", "wb-section-head");
   rollHead.appendChild(el("h3", "wb-section-title", t("pulse.rolloverTitle")));
@@ -145,22 +157,40 @@ export function renderPulsePanel({ onRollover } = {}) {
   container.appendChild(rollSec);
 }
 
-export function renderChangesPanel() {
+function resolveGitStatusClass(code) {
+  const c = String(code || "").toUpperCase();
+  if (c.startsWith("A") || c.startsWith("?")) return "st-a";
+  if (c.startsWith("D")) return "st-d";
+  if (c.startsWith("M") || c.startsWith("R")) return "st-m";
+  return "";
+}
+
+export function renderChangesPanel({ onRefreshChanges } = {}) {
   const container = $("panel-changes");
   if (!container) return;
   container.textContent = "";
 
   const activeSess = getActiveSession();
   const latestSelfPr = (state.selfPrRuns || [])[0] || null;
+  const gitBranch =
+    state.workspaceChanges?.branch || activeSess?.branch || latestSelfPr?.worktreeBranch || "main";
 
-  // Branch & PR metadata
   const metaSec = el("section", "wb-section");
-  metaSec.appendChild(el("h3", "wb-section-title", t("changes.heading")));
+  const metaHead = el("div", "wb-section-head");
+  metaHead.appendChild(el("h3", "wb-section-title", t("changes.heading")));
+  if (!state.demoMode && onRefreshChanges) {
+    const refreshBtn = el("button", "btn btn-ghost btn-sm", t("changes.refresh"));
+    refreshBtn.type = "button";
+    refreshBtn.addEventListener("click", () => onRefreshChanges());
+    metaHead.appendChild(refreshBtn);
+  }
+  metaSec.appendChild(metaHead);
+
   const kv = el("div", "kv-list");
   const branchRow = el("div", "kv-row");
   branchRow.appendChild(el("span", "kv-key", t("changes.branch")));
-  const branchVal = el("span", "kv-val", activeSess?.branch || latestSelfPr?.worktreeBranch || "main");
-  branchVal.title = branchVal.textContent;
+  const branchVal = el("span", "kv-val mono", gitBranch);
+  branchVal.title = gitBranch;
   branchRow.appendChild(branchVal);
   kv.appendChild(branchRow);
 
@@ -179,15 +209,12 @@ export function renderChangesPanel() {
   metaSec.appendChild(kv);
   container.appendChild(metaSec);
 
-  // Selected Tool Step Detail (Layer 3 deep dive when clicked from chat timeline)
   if (state.selectedToolStep) {
     const step = state.selectedToolStep;
     const stepSec = el("section", "wb-section");
     stepSec.appendChild(el("h3", "wb-section-title", t("changes.selectedStep")));
     stepSec.appendChild(el("div", "", step.title || step.step_id));
-    if (step.target) {
-      stepSec.appendChild(el("div", "mono muted", step.target));
-    }
+    if (step.target) stepSec.appendChild(el("div", "mono muted", step.target));
     if (step.diff_summary || step.diffSummary) {
       const diffEl = el("div", "mono tabular");
       appendDiffSummary(diffEl, step.diff_summary || step.diffSummary);
@@ -196,7 +223,6 @@ export function renderChangesPanel() {
     container.appendChild(stepSec);
   }
 
-  // Touched Files with expandable unified diff preview
   const filesSec = el("section", "wb-section");
   const files = state.touchedFiles || [];
   filesSec.appendChild(
@@ -214,6 +240,11 @@ export function renderChangesPanel() {
 
       const left = el("span", "file-row-left");
       left.appendChild(createIcon(file.expanded ? "chevronDown" : "chevronRight", 13));
+      if (file.status) {
+        left.appendChild(
+          el("span", `file-git-code ${resolveGitStatusClass(file.status)}`.trim(), file.status),
+        );
+      }
       const pathEl = el("span", "file-path", file.path);
       pathEl.title = file.path;
       left.appendChild(pathEl);
@@ -224,7 +255,7 @@ export function renderChangesPanel() {
 
       btn.addEventListener("click", () => {
         file.expanded = !file.expanded;
-        renderChangesPanel();
+        renderChangesPanel({ onRefreshChanges });
       });
       row.appendChild(btn);
 
@@ -236,7 +267,6 @@ export function renderChangesPanel() {
   }
   container.appendChild(filesSec);
 
-  // 4-Layer Verification Gate Status
   if (latestSelfPr?.verificationLayers?.length) {
     const gateSec = el("section", "wb-section");
     gateSec.appendChild(el("h3", "wb-section-title", t("changes.gatesHeading")));
@@ -246,7 +276,7 @@ export function renderChangesPanel() {
       const left = el("div", "gate-row-left");
       left.appendChild(el("span", `status-dot ${g.passed ? "ok" : "danger"}`));
       left.appendChild(el("span", "truncate", g.summary || g.layer));
-      const right = el("span", "mono muted tabular", `${g.durationMs ?? 0}ms`);
+      const right = el("span", "muted tabular", `${g.durationMs ?? 0}ms`);
       row.append(left, right);
       list.appendChild(row);
     }
@@ -268,7 +298,6 @@ export function renderApprovalsPanel({ onDecideApproval, selfPrHandlers } = {}) 
   }
   $("workbench-alert-dot")?.classList.toggle("hidden", pendingTotal === 0);
 
-  // Priority Section 1: Pending & Recent Approvals (deduplicated by approvalChallengeId)
   const apprSec = el("section", "wb-section");
   const apprHead = el("div", "wb-section-head");
   apprHead.appendChild(el("h3", "wb-section-title", t("approvals.heading")));
@@ -279,17 +308,24 @@ export function renderApprovalsPanel({ onDecideApproval, selfPrHandlers } = {}) 
   if (standaloneApprovals.length === 0 && selfPrRuns.length === 0) {
     apprSec.appendChild(el("div", "muted", t("approvals.empty")));
   } else {
-    for (const run of selfPrRuns) {
-      const linkedApproval = run.approvalChallengeId
-        ? state.approvals.find((a) => a.approvalId === run.approvalChallengeId) || null
-        : null;
-      apprSec.appendChild(
-        renderSelfPrCard(run, {
-          ...(selfPrHandlers || {}),
-          linkedApproval,
-          renderDiff: renderDiffPreview,
-        }),
-      );
+    if (selfPrRuns.length > 0) {
+      const selfPrHost = el("div", "");
+      apprSec.appendChild(selfPrHost);
+      void loadSelfPrMod().then(({ renderSelfPrCard }) => {
+        selfPrHost.textContent = "";
+        for (const run of selfPrRuns) {
+          const linkedApproval = run.approvalChallengeId
+            ? state.approvals.find((a) => a.approvalId === run.approvalChallengeId) || null
+            : null;
+          selfPrHost.appendChild(
+            renderSelfPrCard(run, {
+              ...(selfPrHandlers || {}),
+              linkedApproval,
+              renderDiff: renderDiffPreview,
+            }),
+          );
+        }
+      });
     }
 
     for (const item of standaloneApprovals) {
@@ -348,10 +384,8 @@ export function renderApprovalsPanel({ onDecideApproval, selfPrHandlers } = {}) 
   }
   container.appendChild(apprSec);
 
-  // Section 2: Active Memory Snippets & Tool Permission Boundaries
   const memSec = el("section", "wb-section");
   memSec.appendChild(el("h3", "wb-section-title", t("approvals.memoryHeading")));
-
   const mems = state.memoryItems || [];
   if (mems.length === 0) {
     memSec.appendChild(el("div", "muted", t("approvals.memoryEmpty")));
@@ -360,7 +394,7 @@ export function renderApprovalsPanel({ onDecideApproval, selfPrHandlers } = {}) 
       const det = el("details", "memory-item");
       const sum = el("summary", "");
       sum.appendChild(el("span", "truncate", mem.title));
-      sum.appendChild(el("span", "mono subtle", mem.source || "memory"));
+      sum.appendChild(el("span", "subtle", mem.source || "memory"));
       det.appendChild(sum);
       det.appendChild(el("div", "memory-body", mem.content));
       memSec.appendChild(det);
@@ -371,11 +405,7 @@ export function renderApprovalsPanel({ onDecideApproval, selfPrHandlers } = {}) 
   const permSec = el("section", "wb-section");
   permSec.appendChild(el("h3", "wb-section-title", t("approvals.permissionsHeading")));
   const permList = el("div", "gate-list");
-  for (const key of [
-    "approvals.permWorkspace",
-    "approvals.permPreview",
-    "approvals.permChannel",
-  ]) {
+  for (const key of ["approvals.permWorkspace", "approvals.permPreview", "approvals.permChannel"]) {
     const row = el("div", "gate-row");
     const left = el("div", "gate-row-left");
     left.appendChild(el("span", "status-dot ok"));
@@ -388,9 +418,12 @@ export function renderApprovalsPanel({ onDecideApproval, selfPrHandlers } = {}) 
 }
 
 export function renderAllWorkbenchPanels(handlers = {}) {
+  lastFieldHandlers = handlers.noemaHandlers || {};
   renderPulsePanel({ onRollover: handlers.onRollover });
-  renderChangesPanel();
-  renderNoemaField(handlers.noemaHandlers || {});
+  renderChangesPanel({ onRefreshChanges: handlers.onRefreshChanges });
+  if (state.workbenchTab === "field") {
+    void loadNoemaView().then((m) => m.renderNoemaField(lastFieldHandlers));
+  }
   renderApprovalsPanel({
     onDecideApproval: handlers.onDecideApproval,
     selfPrHandlers: handlers.selfPrHandlers,

@@ -13,29 +13,29 @@ import (
 const (
 	SpaceXXS float32 = 2
 	SpaceXS  float32 = 4
-	SpaceSM  float32 = 6
-	SpaceMD  float32 = 8
-	SpaceLG  float32 = 12
-	SpaceXL  float32 = 16
-	Space2XL float32 = 24
+	SpaceSM  float32 = 8
+	SpaceMD  float32 = 10
+	SpaceLG  float32 = 14
+	SpaceXL  float32 = 20
+	Space2XL float32 = 28
 
 	RadiusSM float32 = 6
-	RadiusMD float32 = 8
-	RadiusLG float32 = 10
+	RadiusMD float32 = 10
+	RadiusLG float32 = 14
 
-	FontMicro   float32 = 10.5
-	FontCaption float32 = 11.5
-	FontBody    float32 = 12.5
-	FontSubhead float32 = 13.5
-	FontTitle   float32 = 14.5
-	FontMetric  float32 = 17
+	FontMicro   float32 = 11.5
+	FontCaption float32 = 12.5
+	FontBody    float32 = 14
+	FontSubhead float32 = 15.5
+	FontTitle   float32 = 18
+	FontMetric  float32 = 24
 
 	AlphaSubtle float32 = 0.06
 	AlphaTint   float32 = 0.10
 	AlphaBadge  float32 = 0.14
 	AlphaBorder float32 = 0.42
 
-	EditorialMaxWidth float32 = 760
+	EditorialMaxWidth float32 = 780
 )
 
 // Tone represents semantic color intent mapped consistently onto light and dark themes.
@@ -106,44 +106,43 @@ func ApplyChannelTheme(c *ui.Context, mode ThemeMode, spec channel.Spec) *ui.The
 	}
 
 	var base *ui.Theme
+	var accent ui.Color
 	if useDark {
 		base = ui.DarkTheme()
+		// Deep Obsidian Ink — crisp cobalt accent.
+		accent = ui.Hex("#4F8CFF")
 	} else {
 		base = ui.LightTheme()
+		// Warm Architectural Paper & Ink — deep ultramarine accent.
+		accent = ui.Hex("#1D4ED8")
 	}
-
-	accent := ui.Hex(spec.AccentHex)
-	if spec.Channel == channel.Stable && useDark {
-		accent = ui.Hex("#38bdf8")
-	} else if spec.Channel == channel.Dev && useDark {
-		accent = ui.Hex("#fbbf24")
-	}
+	_ = spec
 
 	derived := *base.WithPreferences(c.Preferences()).WithAccent(accent)
 	if useDark {
-		// 90/10 Obsidian Graphite neutral canvas (WCAG AA >= 4.5:1 for primary & muted text).
-		derived.Background = ui.Hex("#090b10")
-		derived.Surface = ui.Hex("#10131a")
-		derived.SurfaceHover = ui.Hex("#161b26")
-		derived.SurfacePressed = ui.Hex("#1e2534")
-		derived.Border = ui.Hex("#202736")
-		derived.Text = ui.Hex("#f1f5f9")
-		derived.TextMuted = ui.Hex("#94a3b8")
-		derived.Success = ui.Hex("#34d399")
-		derived.Warning = ui.Hex("#fbbf24")
-		derived.Danger = ui.Hex("#f87171")
+		// Deep Obsidian Ink neutral canvas (WCAG AA >5.5:1 muted, >14:1 primary).
+		derived.Background = ui.Hex("#111110")
+		derived.Surface = ui.Hex("#181816")
+		derived.SurfaceHover = ui.Hex("#22221F")
+		derived.SurfacePressed = ui.Hex("#2B2B27")
+		derived.Border = ui.Hex("#282824")
+		derived.Text = ui.Hex("#EEEDE8")
+		derived.TextMuted = ui.Hex("#9B9991")
+		derived.Success = ui.Hex("#34D399")
+		derived.Warning = ui.Hex("#FBBF24")
+		derived.Danger = ui.Hex("#F87171")
 	} else {
-		// 90/10 Warm Porcelain neutral canvas (WCAG AA >= 4.5:1 for primary & muted text).
-		derived.Background = ui.Hex("#fafaf9")
-		derived.Surface = ui.Hex("#ffffff")
-		derived.SurfaceHover = ui.Hex("#f4f4f6")
-		derived.SurfacePressed = ui.Hex("#e7e9ef")
-		derived.Border = ui.Hex("#e2e6ee")
-		derived.Text = ui.Hex("#0c0f16")
-		derived.TextMuted = ui.Hex("#4b5563")
-		derived.Success = ui.Hex("#059669")
-		derived.Warning = ui.Hex("#b45309")
-		derived.Danger = ui.Hex("#dc2626")
+		// Warm Architectural Paper & Ink neutral canvas (WCAG AA >5.5:1 muted, >14:1 primary).
+		derived.Background = ui.Hex("#F7F6F2")
+		derived.Surface = ui.Hex("#FFFFFF")
+		derived.SurfaceHover = ui.Hex("#EFECE6")
+		derived.SurfacePressed = ui.Hex("#E5E2DA")
+		derived.Border = ui.Hex("#E2DFD7")
+		derived.Text = ui.Hex("#161615")
+		derived.TextMuted = ui.Hex("#62605A")
+		derived.Success = ui.Hex("#15803D")
+		derived.Warning = ui.Hex("#B45309")
+		derived.Danger = ui.Hex("#DC2626")
 	}
 	derived.Radius = RadiusMD
 	derived.Spacing = SpaceXS

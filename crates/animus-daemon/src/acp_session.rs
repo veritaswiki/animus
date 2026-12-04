@@ -1,25 +1,20 @@
-//! Persistent multi-turn ACP session binding, live millisecond SSE streaming,
-//! and real non-Antigravity headless CLI subprocess execution with `SCRUB_ENV`.
+//! Persistent multi-turn ACP session binding and live millisecond SSE streaming.
+//!
+//! External non-Antigravity streaming CLI execution & multi-provider session routing live in
+//! [`crate::acp_external`] and are re-exported here for backwards compatibility.
 
-use std::collections::BTreeMap;
-use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
 
-use animus_acp::{
-    resolve_provider_binary, AcpClient, AcpContentBlock, AcpError, AcpProviderRegistry,
-    AcpSessionUpdate, SessionNewRequest,
-};
-use animus_protocol::security::scrub_env;
+use animus_acp::{AcpClient, AcpContentBlock, AcpError, AcpSessionUpdate, SessionNewRequest};
 use animus_protocol::{AcpProviderKind, DaemonStreamEvent, DEFAULT_LOW_CACHE_HIT_THRESHOLD};
-use tokio::process::Command;
 use tokio::sync::{broadcast, oneshot, Mutex as AsyncMutex};
 
+pub use crate::acp_external::{
+    execute_external_provider_prompt, execute_external_provider_turn, execute_session_prompt_turn,
+    ExternalTurnOutcome,
+};
 use crate::error::DaemonError;
 use crate::state::{DaemonState, TurnStreamTracker};
-
-/// Default timeout for non-Antigravity headless CLI subprocess execution.
-const EXTERNAL_PROVIDER_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Persistent live binding between an Animus `session_id` and an active [`AcpClient`] + `acp_session_id`.
 ///
@@ -295,120 +290,4 @@ async fn apply_acp_update(
         }
         _ => {}
     }
-}
-
-/// Executes a real headless CLI subprocess for non-Antigravity ACP providers (`claude-code`,
-/// `codex`, `pi`, `opencode`, `custom`) under `SCRUB_ENV`.
-///
-/// Returns `503 ServiceUnavailable` if the provider binary is not installed locally (no fake echo!).
-pub async fn execute_external_provider_prompt(
-    state: &Arc<DaemonState>,
-    session_id: &str,
-    turn: u32,
-    cwd: &str,
-    provider: AcpProviderKind,
-    prompt_text: &str,
-) -> Result<String, DaemonError> {
-    let cfg = state.current_config();
-    let registry = AcpProviderRegistry::from_config(&cfg.acp)?;
-    let spec = registry.get_by_kind(provider).ok_or_else(|| {
-        DaemonError::ServiceUnavailable(format!(
-            "ACP provider '{provider}' is not registered on this host"
-        ))
-    })?;
-
-    let Some(binary_path) = resolve_provider_binary(&spec.binary) else {
-        return Err(DaemonError::ServiceUnavailable(format!(
-            "ACP provider '{}' executable '{}' is not installed on PATH",
-            spec.id, spec.binary
-        )));
-    };
-
-    let args: Vec<String> = match provider {
-        AcpProviderKind::ClaudeCode => vec![
-            "-p".to_string(),
-            prompt_text.to_string(),
-            "--output-format".to_string(),
-            "text".to_string(),
-        ],
-        AcpProviderKind::Codex => vec!["exec".to_string(), prompt_text.to_string()],
-        AcpProviderKind::Pi => vec!["-p".to_string(), prompt_text.to_string()],
-        AcpProviderKind::OpenCode => vec!["run".to_string(), prompt_text.to_string()],
-        AcpProviderKind::Custom => {
-            let mut a = spec.base_args.clone();
-            a.push(prompt_text.to_string());
-            a
-        }
-        AcpProviderKind::Antigravity => {
-            return Err(DaemonError::Internal(
-                "Antigravity provider must execute via AcpWarmPool".to_string(),
-            ));
-        }
-    };
-
-    let mut overrides = BTreeMap::new();
-    overrides.insert(
-        animus_protocol::ENV_ANIMUS_CHANNEL.to_string(),
-        state.spec.channel.as_str().to_string(),
-    );
-    overrides.insert(
-        animus_acp::ENV_ANIMUS_ACP_PROVIDER.to_string(),
-        provider.as_str().to_string(),
-    );
-    let env_map = scrub_env(std::env::vars(), &[] as &[&str], &overrides);
-
-    let mut cmd = Command::new(&binary_path);
-    cmd.args(&args)
-        .env_clear()
-        .envs(env_map)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let trimmed_cwd = cwd.trim();
-    if !trimmed_cwd.is_empty() && std::path::Path::new(trimmed_cwd).is_dir() {
-        cmd.current_dir(trimmed_cwd);
-    }
-
-    let child = cmd.spawn().map_err(|err| {
-        DaemonError::ServiceUnavailable(format!(
-            "failed to spawn provider '{}' executable '{}': {err}",
-            spec.id, spec.binary
-        ))
-    })?;
-
-    let output = tokio::time::timeout(EXTERNAL_PROVIDER_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| {
-            DaemonError::ServiceUnavailable(format!(
-                "provider '{}' timed out after {}s",
-                spec.id,
-                EXTERNAL_PROVIDER_TIMEOUT.as_secs()
-            ))
-        })?
-        .map_err(|err| {
-            DaemonError::Internal(format!("provider '{}' wait failed: {err}", spec.id))
-        })?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-
-    if !output.status.success() {
-        return Err(DaemonError::Internal(format!(
-            "provider '{}' exited with code {:?}: {}",
-            spec.id,
-            output.status.code(),
-            if stderr.is_empty() { &stdout } else { &stderr }
-        )));
-    }
-
-    let reply = if stdout.is_empty() { stderr } else { stdout };
-    if !reply.is_empty() {
-        state.emit_event(DaemonStreamEvent::TextDelta {
-            session_id: session_id.to_string(),
-            turn,
-            delta: reply.clone(),
-        });
-    }
-    Ok(reply)
 }

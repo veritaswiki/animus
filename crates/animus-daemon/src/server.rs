@@ -25,10 +25,10 @@ use crate::a2a::{
     post_a2a_jsonrpc, post_message_send_http, post_message_stream_http, post_task_action_http,
 };
 use crate::api::{
-    create_approval, create_session, decide_approval, delete_session, get_artifact, get_health,
-    get_healthz, get_ops_status, get_preferences, get_session, handle_hook, list_approvals,
-    list_sessions, patch_preferences, post_artifact_action, post_ops_action, prompt_session,
-    rollover_session, set_session_genui_mode, stream_events,
+    cancel_session, create_approval, create_session, decide_approval, delete_session, get_artifact,
+    get_health, get_healthz, get_ops_status, get_preferences, get_session, handle_hook,
+    list_approvals, list_sessions, patch_preferences, post_artifact_action, post_ops_action,
+    prompt_session, rollover_session, set_session_genui_mode, stream_events,
 };
 use crate::error::DaemonError;
 use crate::goal_loop::post_session_goal;
@@ -49,6 +49,7 @@ use crate::state::{DaemonState, OpsAuditEntry};
 use crate::v02_routes::{
     get_memory_frame, get_memory_graph, get_self_improve, post_memory_decay, post_self_improve,
 };
+use crate::workspace_changes::get_workspace_changes;
 
 /// Builds the complete `animus-daemon` Axum router combining Control Plane MCP,
 /// Desktop/Web Control API, Agent Mesh, Hot-Reload, v0.2 Memory/Self-Improve,
@@ -71,7 +72,9 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
             get(get_session).delete(delete_session),
         )
         .route("/api/v1/sessions/{id}/prompt", post(prompt_session))
+        .route("/api/v1/sessions/{id}/cancel", post(cancel_session))
         .route("/api/v1/sessions/{id}/goal", post(post_session_goal))
+        .route("/api/v1/workspace/changes", get(get_workspace_changes))
         .route(
             "/api/v1/sessions/{id}/genui-mode",
             patch(set_session_genui_mode).post(set_session_genui_mode),

@@ -165,13 +165,33 @@ func (s *Studio) buildPaletteCommands(loc i18n.Locale) []paletteCommand {
 	cmds := make([]paletteCommand, 0, 32)
 
 	// 1. Sessions & Parallel Work Units
-	cmds = append(cmds, paletteCommand{
-		id:       "new-session",
-		category: catSessions,
-		title:    i18n.T(loc, "cmdk.new_session"),
-		keywords: "new session create 新建 会话",
-		run:      s.createNewSession,
-	})
+	cmds = append(cmds,
+		paletteCommand{
+			id:       "new-session",
+			category: catSessions,
+			title:    i18n.T(loc, "cmdk.new_session"),
+			keywords: "new session create 新建 会话",
+			run:      s.createNewSession,
+		},
+		paletteCommand{
+			id:       "fork-session",
+			category: catSessions,
+			title:    i18n.T(loc, "cmdk.fork_session"),
+			keywords: "fork branch session 分叉 分支 会话",
+			run: func() {
+				s.controlActiveMeshSession(protocol.MeshActionFork)
+			},
+		},
+		paletteCommand{
+			id:       "delete-session",
+			category: catSessions,
+			title:    i18n.T(loc, "cmdk.delete_session"),
+			keywords: "delete remove session 删除 会话",
+			run: func() {
+				s.deleteSession(s.activeSessIdx)
+			},
+		},
+	)
 	for i, sess := range s.sessions {
 		idx := i
 		cmds = append(cmds, paletteCommand{
@@ -255,9 +275,7 @@ func (s *Studio) buildPaletteCommands(loc i18n.Locale) []paletteCommand {
 			category: catOps,
 			title:    i18n.T(loc, "cmdk.toggle_terminal"),
 			keywords: "terminal shell pty ghostty 终端",
-			run: func() {
-				s.showTerminalDrawer = !s.showTerminalDrawer
-			},
+			run:      s.openOrToggleTerminalDrawer,
 		},
 		paletteCommand{
 			id:       "op-updates",

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -127,6 +128,14 @@ type Studio struct {
 	noemaBusy     bool
 	noemaSeq      int
 
+	// Live runtime, workspace changes & inline approval state
+	liveSanitized           bool
+	initialCwd              string
+	workspaceChanges        *daemon.WorkspaceChangesResponse
+	workspaceChangesLoading bool
+	expandedApprovalIDs     map[string]bool
+	tickSeq                 uint64
+
 	// Approval queue & updater state
 	proposals          []protocol.EvolutionProposal
 	approvalChallenges map[string]protocol.ApprovalChallenge
@@ -137,16 +146,22 @@ type Studio struct {
 	term       terminalBackend
 	termStatus string
 
-	// Lifecycle cancellation for root app context, SSE stream, and derived async tasks
-	appCtx         context.Context
-	appCancel      context.CancelFunc
-	closed         atomic.Bool
-	headlessMu     sync.Mutex
-	sseMu          sync.Mutex
-	sseCancel      context.CancelFunc
-	sseBackoffBase time.Duration
-	sseBackoffMax  time.Duration
-	asyncWg        sync.WaitGroup
+	// Lifecycle cancellation for root app context, SSE stream, active turn, live ticker & async tasks
+	appCtx              context.Context
+	appCancel           context.CancelFunc
+	closed              atomic.Bool
+	headlessMu          sync.Mutex
+	sseMu               sync.Mutex
+	sseCancel           context.CancelFunc
+	turnMu              sync.Mutex
+	turnCancel          context.CancelFunc
+	turnGen             uint64
+	activeTurnSessionID string
+	tickerMu            sync.Mutex
+	tickerCancel        context.CancelFunc
+	sseBackoffBase      time.Duration
+	sseBackoffMax       time.Duration
+	asyncWg             sync.WaitGroup
 }
 
 // NewStudio constructs a Studio hydrated with channel-isolated preferences,
@@ -165,6 +180,7 @@ func NewStudio(spec channel.Spec, version, commit string, client *daemon.Client,
 		prefs = protocol.DefaultUiPreferences()
 	}
 	initLocale := i18n.ResolveLocale(i18n.Locale(prefs.Language), "")
+	initCwd, _ := os.Getwd()
 
 	s := &Studio{
 		spec:                 spec,
@@ -180,6 +196,8 @@ func NewStudio(spec channel.Spec, version, commit string, client *daemon.Client,
 		inspectorTab:         InspectorTabPulse,
 		settingsSection:      settingsSecAppearance,
 		expandedStepIDs:      map[string]bool{},
+		expandedApprovalIDs:  map[string]bool{},
+		initialCwd:           initCwd,
 		connBanner:           i18n.T(initLocale, "notice.conn_offline_init", string(spec.Channel)),
 		relayURL:             spec.DefaultRelayOrigin,
 		fleetTargets:         defaultFleetTargets(spec),
@@ -279,10 +297,12 @@ func (s *Studio) RunOnUI(fn func()) {
 	}
 }
 
-// Close releases active SSE loops, derived async goroutines, Ghostty terminals, and embedded WebViews.
+// Close releases active SSE loops, live ticker, in-flight turns, Ghostty terminals, and embedded WebViews.
 func (s *Studio) Close() {
 	s.closed.Store(true)
 	s.win.Store(nil)
+	s.stopLiveTicker()
+	s.cancelActiveTurnRequest()
 	s.cancelSSE()
 	if s.appCancel != nil {
 		s.appCancel()
@@ -391,6 +411,10 @@ func (s *Studio) registerWindowShortcuts(c *ui.Context) {
 		}
 		if s.previewArtifactItemID != "" {
 			s.previewArtifactItemID = ""
+			return
+		}
+		if s.hasActiveTurn() {
+			s.stopActiveTurn()
 		}
 	})
 }
