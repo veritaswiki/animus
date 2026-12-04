@@ -31,6 +31,10 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
 use crate::error::DaemonError;
+pub use crate::noema::{
+    get_noema_topology, post_noema_envelopes, post_noema_handshake, post_noema_loci_spawn,
+    post_noema_locus_promote, post_noema_locus_retire, post_noema_mitosis,
+};
 use crate::ops::{build_ops_status, execute_ops_action};
 use crate::state::{DaemonState, SessionMessage};
 
@@ -478,6 +482,15 @@ pub async fn handle_hook(
         .get("x-animus-acp-provider")
         .and_then(|v| v.to_str().ok())
         .and_then(|raw| AcpProviderKind::parse(raw).ok());
+    let hook_noema_locus = headers
+        .get("x-animus-noema-locus")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(ToString::to_string);
+    if let Some(ref locus_id) = hook_noema_locus {
+        state.noema.touch_locus_heartbeat(locus_id).await;
+    }
     let live_cfg = state.current_config();
 
     let conv_id = payload
@@ -497,13 +510,17 @@ pub async fn handle_hook(
                     hook_provider,
                 )
                 .await;
+            let locus_suffix = hook_noema_locus
+                .as_deref()
+                .map(|l| format!(" noema_locus={l}"))
+                .unwrap_or_default();
             serde_json::json!({
                 "injectSteps": [
                     {
                         "systemMessage": {
                             "systemMessage": format!(
-                                "[animus-session] channel={} provider={} session={} genui_mode={:?}",
-                                sess.channel, sess.provider, sess.session_id, sess.genui_mode
+                                "[animus-session] channel={} provider={} session={} genui_mode={:?}{}",
+                                sess.channel, sess.provider, sess.session_id, sess.genui_mode, locus_suffix
                             )
                         }
                     }

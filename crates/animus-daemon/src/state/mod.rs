@@ -38,6 +38,7 @@ use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock};
 use crate::crypto::DeviceIdentity;
 use crate::error::DaemonError;
 use crate::mesh::MeshRegistry;
+use crate::noema::NoemaFieldSupervisor;
 use crate::security_mw::is_local_auth_required_env;
 
 pub use approvals::{ApprovalDecisionInput, ApprovalRecord, ApprovalStatus, BoundedNonceSet};
@@ -136,6 +137,7 @@ pub struct DaemonState {
     pub evolution: EvolutionEngine,
     pub gene_store: GeneStore,
     pub mesh: MeshRegistry,
+    pub noema: NoemaFieldSupervisor,
     pub memory_store_lock: AsyncMutex<()>,
     pub self_improve_store_lock: AsyncMutex<()>,
     self_improve_override: StdRwLock<Option<Arc<SelfImproveOrchestrator>>>,
@@ -194,6 +196,7 @@ impl DaemonState {
         let config = core.config.clone();
         let harness_id = format!("{}-{}", config.a2a.agent_name, spec.channel.as_str());
         let mesh = MeshRegistry::new(harness_id.clone(), &config.acp, acp_pool.is_some());
+        let noema = NoemaFieldSupervisor::new(&core, harness_id.clone(), bind_addr.clone())?;
         let local_auth_token = generate_per_boot_bearer_token()?;
         let local_auth_token_path = spec.run_dir.join("daemon.token");
         write_private_file(&local_auth_token_path, &format!("{local_auth_token}\n"))?;
@@ -226,6 +229,7 @@ impl DaemonState {
             evolution,
             gene_store,
             mesh,
+            noema,
             memory_store_lock: AsyncMutex::new(()),
             self_improve_store_lock: AsyncMutex::new(()),
             self_improve_override: StdRwLock::new(None),

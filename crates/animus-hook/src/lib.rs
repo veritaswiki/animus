@@ -26,6 +26,12 @@ pub const ENV_ANIMUS_ACP_PROVIDER: &str = "ANIMUS_ACP_PROVIDER";
 /// HTTP header forwarded over `0600` UDS to inform `animus-daemon` of the calling ACP provider.
 pub const HEADER_ANIMUS_ACP_PROVIDER: &str = "X-Animus-Acp-Provider";
 
+/// Environment variable identifying the active Project NOEMA locus (e.g. `locus-prime-01`).
+pub const ENV_ANIMUS_NOEMA_LOCUS_ID: &str = "ANIMUS_NOEMA_LOCUS_ID";
+
+/// HTTP header forwarded over `0600` UDS to bind hook telemetry to a specific NOEMA locus.
+pub const HEADER_ANIMUS_NOEMA_LOCUS: &str = "X-Animus-Noema-Locus";
+
 /// Parses an optional `ANIMUS_ACP_PROVIDER` context string fail-safely (returns `None` on empty/unknown).
 pub fn parse_acp_provider_hint(raw: Option<&str>) -> Option<AcpProviderKind> {
     let trimmed = raw?.trim();
@@ -39,6 +45,28 @@ pub fn parse_acp_provider_hint(raw: Option<&str>) -> Option<AcpProviderKind> {
 pub fn resolve_acp_provider_from_env() -> Option<AcpProviderKind> {
     let raw = std::env::var(ENV_ANIMUS_ACP_PROVIDER).ok();
     parse_acp_provider_hint(raw.as_deref())
+}
+
+/// Sanitizes an optional `ANIMUS_NOEMA_LOCUS_ID` value for safe HTTP/1.1 header forwarding
+/// (rejecting empty values, whitespace, control characters, or oversized IDs).
+pub fn parse_noema_locus_hint(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Reads the optional `ANIMUS_NOEMA_LOCUS_ID` context variable from the current process environment.
+pub fn resolve_noema_locus_from_env() -> Option<String> {
+    let raw = std::env::var(ENV_ANIMUS_NOEMA_LOCUS_ID).ok();
+    parse_noema_locus_hint(raw.as_deref())
 }
 
 /// Validates that a resolved [`ChannelSpec`] obeys out-of-repo isolation (including symlink
@@ -110,7 +138,7 @@ pub fn dispatch_hook(
 }
 
 /// Sends a lightweight HTTP/1.1 `POST /api/v1/hooks/{event}` request directly over a Unix Domain Socket,
-/// forwarding `X-Animus-Acp-Provider` whenever `ANIMUS_ACP_PROVIDER` is set in the environment.
+/// forwarding `X-Animus-Acp-Provider` and `X-Animus-Noema-Locus` whenever set in the environment.
 pub fn post_hook_over_uds(
     socket_path: &Path,
     event: HookEvent,
@@ -118,7 +146,15 @@ pub fn post_hook_over_uds(
     timeout: Duration,
 ) -> Result<serde_json::Value, String> {
     let provider = resolve_acp_provider_from_env();
-    post_hook_over_uds_with_provider(socket_path, event, body, timeout, provider)
+    let noema_locus = resolve_noema_locus_from_env();
+    post_hook_over_uds_with_context(
+        socket_path,
+        event,
+        body,
+        timeout,
+        provider,
+        noema_locus.as_deref(),
+    )
 }
 
 /// Deterministic variant of [`post_hook_over_uds`] accepting an explicit optional [`AcpProviderKind`].
@@ -128,6 +164,18 @@ pub fn post_hook_over_uds_with_provider(
     body: &serde_json::Value,
     timeout: Duration,
     provider: Option<AcpProviderKind>,
+) -> Result<serde_json::Value, String> {
+    post_hook_over_uds_with_context(socket_path, event, body, timeout, provider, None)
+}
+
+/// Deterministic variant of [`post_hook_over_uds`] accepting explicit ACP provider and NOEMA locus headers.
+pub fn post_hook_over_uds_with_context(
+    socket_path: &Path,
+    event: HookEvent,
+    body: &serde_json::Value,
+    timeout: Duration,
+    provider: Option<AcpProviderKind>,
+    noema_locus_id: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let mut stream = UnixStream::connect(socket_path).map_err(|e| format!("uds connect: {e}"))?;
     stream
@@ -142,8 +190,11 @@ pub fn post_hook_over_uds_with_provider(
     let provider_header = provider
         .map(|p| format!("{HEADER_ANIMUS_ACP_PROVIDER}: {}\r\n", p.as_str()))
         .unwrap_or_default();
+    let locus_header = parse_noema_locus_hint(noema_locus_id)
+        .map(|id| format!("{HEADER_ANIMUS_NOEMA_LOCUS}: {id}\r\n"))
+        .unwrap_or_default();
     let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n{provider_header}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n{provider_header}{locus_header}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body_bytes.len()
     );
 
@@ -426,6 +477,53 @@ mod tests {
             Some(AcpProviderKind::ClaudeCode),
         )
         .expect("UDS hook with provider header should succeed");
+        handle.join().unwrap();
+        assert_eq!(out["decision"], "allow");
+    }
+
+    #[test]
+    fn noema_locus_hint_sanitizes_crlf_and_forwards_over_uds() {
+        assert_eq!(
+            parse_noema_locus_hint(Some("locus-shadow-d1-01")),
+            Some("locus-shadow-d1-01".to_string())
+        );
+        assert_eq!(parse_noema_locus_hint(Some("")), None);
+        assert_eq!(parse_noema_locus_hint(Some("bad\r\nX-Injected: 1")), None);
+        assert_eq!(parse_noema_locus_hint(Some("locus with space")), None);
+
+        let dir = tempfile::Builder::new()
+            .prefix("ah-noema-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock_path = dir.path().join("noema-locus.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let handle = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.contains("X-Animus-Noema-Locus: locus-fork-d2-07\r\n"),
+                "expected NOEMA locus header in UDS request: {req}"
+            );
+            let body = r#"{"decision":"allow"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            conn.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let out = post_hook_over_uds_with_context(
+            &sock_path,
+            HookEvent::SessionStart,
+            &serde_json::json!({"conversationId": "c-noema"}),
+            Duration::from_millis(500),
+            Some(AcpProviderKind::Antigravity),
+            Some("locus-fork-d2-07"),
+        )
+        .expect("UDS hook with NOEMA locus header should succeed");
         handle.join().unwrap();
         assert_eq!(out["decision"], "allow");
     }

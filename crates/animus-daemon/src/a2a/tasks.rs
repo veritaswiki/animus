@@ -69,6 +69,13 @@ pub(crate) async fn execute_send_message(
         .clone()
         .unwrap_or_else(|| format!("ctx-{}", uuid::Uuid::new_v4().simple()));
 
+    // Check for Project NOEMA relay-blind envelope or control operations (`noema.*`).
+    if let Some(noema_outcome) =
+        crate::noema::try_handle_a2a_noema_send_message(state, &req).await?
+    {
+        return Ok(noema_outcome);
+    }
+
     // Check for ops-control/v1 structured command payload.
     if let Some(ops_req) = extract_ops_action_request(&req.message) {
         return execute_a2a_ops_task(state, task_id, context_id, req.message, ops_req).await;

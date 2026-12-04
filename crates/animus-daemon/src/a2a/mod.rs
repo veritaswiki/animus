@@ -111,6 +111,8 @@ pub fn negotiate_extensions(requested: &[String]) -> Vec<String> {
         extensions::GENUI_V1,
         extensions::GUARDED_APPROVAL_V1,
         extensions::OPS_CONTROL_V1,
+        crate::noema::NOEMA_FIELD_EXTENSION_URI,
+        crate::noema::NOEMA_CIPHER_EXTENSION_URI,
     ];
     let mut active = Vec::new();
     for raw in requested {
