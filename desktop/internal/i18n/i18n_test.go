@@ -52,6 +52,8 @@ func TestCatalogKeyParityNonEmptyAndFormatPlaceholders(t *testing.T) {
 		"TIER 2 UNTRUSTED WEBVIEW",
 		"FreeHand",
 		"NSRP",
+		"NOEMA",
+		"NOEMA-CIPHER",
 		"TASK_STATE_",
 	}
 

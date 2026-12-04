@@ -163,6 +163,8 @@ test("Zero Jargon & Docs i18n Parity: forbids raw engineering banners in UI and 
     "A2A v1.0.1 Relay",
     "Zero-Port WebSocket Hibernation",
     "TIER 2 UNTRUSTED WEBVIEW",
+    "NOEMA",
+    "NOEMA-CIPHER",
     "TASK_STATE_WORKING",
     "TASK_STATE_COMPLETED",
   ]) {

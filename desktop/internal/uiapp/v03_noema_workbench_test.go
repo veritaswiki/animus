@@ -50,7 +50,7 @@ func TestV03NoemaWorkbenchOfflineShowcaseAndActions(t *testing.T) {
 		t.Fatalf("click Field tab: %v", err)
 	}
 	for _, want := range []string{
-		"Multi-Active Field",
+		"Animus Field",
 		"Epoch",
 		"Active Units",
 		"Max Depth",
@@ -79,6 +79,10 @@ func TestV03NoemaWorkbenchOfflineShowcaseAndActions(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Fatalf("Field panel missing expected text %q (texts: %v)", want, tt.Texts())
 		}
+	}
+
+	if studio.noemaTopology == nil || studio.noemaTopology.EntityName != protocol.AnimusEntitySpecies {
+		t.Fatalf("expected offline showcase EntityName == %q, got %+v", protocol.AnimusEntitySpecies, studio.noemaTopology)
 	}
 
 	// 3. One-click Parallel Field Fission.

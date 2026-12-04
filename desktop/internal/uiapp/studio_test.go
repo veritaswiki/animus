@@ -212,7 +212,7 @@ func TestInspectorFourPanelsCollapseTerminalDrawerAndGenUiMode(t *testing.T) {
 	if err := tt.Click("Field"); err != nil {
 		t.Fatalf("click Field tab: %v", err)
 	}
-	if !tt.HasText("Multi-Active Field") || !tt.HasText("Hosts & Agents") {
+	if !tt.HasText("Animus Field") || !tt.HasText("Hosts & Agents") {
 		t.Fatalf("Field panel missing expected content: %v", tt.Texts())
 	}
 

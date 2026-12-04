@@ -17,6 +17,8 @@ import { resolve } from "node:path";
 import test from "node:test";
 import type { RelayEnvelope } from "../src/shared/a2a.ts";
 import {
+  ANIMUS_CIPHER_PROTOCOL,
+  ANIMUS_ENTITY_SPECIES,
   CAPABILITY_PRESETS,
   NOEMA_CIPHER_PROTOCOL,
   NOEMA_ENTITY_SPECIES,
@@ -198,14 +200,20 @@ test("NOEMA multi-host topology aggregation, Relay-Blind E2EE envelope forwardin
   assert.equal(topo.maxLineageDepth, 2);
   assert.equal(topo.mitosisRuns.length, 1);
 
-  // Verify `/api/v1/noema/topology` alias parity
-  const aliasRes = await worker.fetch(
-    new Request("https://app.animus.wiki/api/v1/noema/topology"),
-    env,
-  );
-  assert.equal(aliasRes.status, 200);
-  const aliasTopo = (await aliasRes.json()) as NoemaTopologyResponse;
-  assert.equal(aliasTopo.loci.length, 3);
+  // Verify `/api/v1/noema/topology`, `/api/field/topology`, and `/api/v1/field/topology` alias parity
+  for (const aliasPath of [
+    "/api/v1/noema/topology",
+    "/api/field/topology",
+    "/api/v1/field/topology",
+  ]) {
+    const aliasRes = await worker.fetch(new Request(`https://app.animus.wiki${aliasPath}`), env);
+    assert.equal(aliasRes.status, 200, `Expected 200 on ${aliasPath}`);
+    const aliasTopo = (await aliasRes.json()) as NoemaTopologyResponse;
+    assert.equal(aliasTopo.entityName, ANIMUS_ENTITY_SPECIES);
+    assert.equal(aliasTopo.entityName, "Animus");
+    assert.equal(aliasTopo.protocol, ANIMUS_CIPHER_PROTOCOL);
+    assert.equal(aliasTopo.loci.length, 3);
+  }
 
   // Relay-Blind E2EE: forward valid golden NoemaSealedEnvelope to locus-shadow-01 on shadow-host
   const incomingTrace = "00-aa11bb22cc33dd44ee55ff6677889900-1122334455667788-01";
@@ -651,6 +659,8 @@ test("NOEMA frontend demo fixture & pure field summarizer parity (3 hosts, 10 pa
   };
 
   const demoTopo = demoMod.createDemoNoemaTopology();
+  assert.equal(demoTopo.entityName, "Animus");
+  assert.equal(demoTopo.loci.every((l) => l.entityName === "Animus"), true);
   const summary = viewMod.summarizeNoemaField(demoTopo);
   assert.equal(summary.connected, true);
   assert.equal(summary.hostCount, 3);

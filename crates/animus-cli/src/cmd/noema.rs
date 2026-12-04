@@ -1,6 +1,6 @@
-//! `animus noema` subcommand for Project NOEMA polycentric intelligence field
+//! `animus field` (alias `animus noema`) subcommand for Animus Polycentric Field
 //! governance, Living Mitosis zero-downtime hot upgrades, and local zero-network
-//! NOEMA-CIPHER v1 (NSRP) cryptographic self-testing.
+//! Animus Sovereign Cipher (`noema-cipher/v1`) cryptographic self-testing.
 
 use animus_core::noema::run_cipher_selftest;
 use animus_protocol::{
@@ -50,11 +50,11 @@ pub struct NoemaMitosisArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum NoemaCommand {
-    /// Display live NOEMA polycentric field topology, fencing epoch, and active loci.
+    /// Display live Animus Polycentric Field topology, fencing epoch, and active loci.
     Topology,
-    /// Spawn one or more parallel NOEMA loci (`fork`, `shadow`, or `standby`).
+    /// Spawn one or more parallel Animus loci (`fork`, `shadow`, or `standby`).
     Spawn(NoemaSpawnArgs),
-    /// Promote an eligible NOEMA locus to active Prime sovereignty.
+    /// Promote an eligible Animus locus to active Prime sovereignty.
     Promote {
         /// Identifier of the locus to promote to Prime.
         locus_id: String,
@@ -62,7 +62,7 @@ pub enum NoemaCommand {
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Gracefully drain and retire a non-sovereign NOEMA locus.
+    /// Gracefully drain and retire a non-sovereign Animus locus.
     Retire {
         /// Identifier of the locus to retire.
         locus_id: String,
@@ -72,8 +72,8 @@ pub enum NoemaCommand {
     },
     /// Execute a Living Mitosis zero-downtime shadow-handover hot upgrade.
     Mitosis(NoemaMitosisArgs),
-    /// Run a local zero-network NOEMA-CIPHER v1 (NSRP) handshake, 20-round double ratchet,
-    /// X25519 DH rekey, and adversarial attack-rejection self-test (emits structured JSON).
+    /// Run a local zero-network Animus Sovereign Cipher (`noema-cipher/v1`) handshake,
+    /// 20-round double ratchet, X25519 DH rekey, and adversarial attack-rejection self-test.
     CipherSelftest,
 }
 
@@ -90,8 +90,14 @@ pub async fn run(spec: &ChannelSpec, action: NoemaCommand, json: bool) -> Result
             if json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
+                let entity = if resp.entity_name.trim().is_empty() {
+                    "Animus"
+                } else {
+                    resp.entity_name.as_str()
+                };
                 println!(
-                    "NOEMA Field {} [{}] epoch={} prime={} parallel_loci={} max_depth={}",
+                    "{} Field {} [{}] epoch={} prime={} parallel_loci={} max_depth={}",
+                    entity,
                     resp.field_root_id,
                     resp.protocol,
                     resp.current_fencing_epoch,
@@ -230,12 +236,12 @@ pub async fn run(spec: &ChannelSpec, action: NoemaCommand, json: bool) -> Result
     Ok(())
 }
 
-/// Runs the local zero-network NSRP cryptographic self-test and prints structured JSON.
+/// Runs the local zero-network Animus Sovereign Cipher (`noema-cipher/v1`) self-test and prints structured JSON.
 pub fn run_local_cipher_selftest() -> Result<()> {
     let report = run_cipher_selftest()?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     if !report.all_passed {
-        bail!("NOEMA-CIPHER v1 cryptographic self-test reported failure");
+        bail!("Animus Sovereign Cipher (noema-cipher/v1) cryptographic self-test reported failure");
     }
     Ok(())
 }

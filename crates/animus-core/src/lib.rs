@@ -18,8 +18,8 @@
 //!   compiler, Episodic Causal Graph, Progressive L0/L1/L2 Skill Index, Federated Gated Bridge)
 //! - [`self_improve`]: Autonomous self-critique scanner, isolated worktree patching, 4-layer
 //!   verification gates, self-PR publication, and post-reload watchdog auto-revert
-//! - [`noema`]: Project NOEMA Field Root identity, offline recursive lineage delegation,
-//!   NOEMA-CIPHER v1 (NSRP) double-ratchet E2EE, and encrypted cognitive checkpoints
+//! - [`noema`]: Animus Polycentric Field Root identity, offline recursive lineage delegation,
+//!   Animus Sovereign Cipher (`noema-cipher/v1` / NSRP) double-ratchet E2EE, and encrypted cognitive checkpoints
 
 pub mod ai_memory;
 pub mod context;
@@ -468,8 +468,8 @@ impl CoreRuntime {
             )
     }
 
-    /// Opens or initializes this profile's out-of-repo `0600` NOEMA Field Root keystore
-    /// (`<profile_dir>/noema/root-identity.json`).
+    /// Opens or initializes this profile's out-of-repo `0600` Animus Field Root keystore
+    /// (`<profile_dir>/noema/root-identity.json`, preserved path for v0.3.0 compatibility).
     pub fn noema_root_keystore(&self) -> Result<noema::FieldRootKeystore, CoreError> {
         noema::FieldRootKeystore::open_or_create(&self.spec.profile_dir)
     }

@@ -1,5 +1,5 @@
-//! Project NOEMA cryptographic sovereignty, offline recursive lineage delegation,
-//! NOEMA-CIPHER v1 (NSRP: Noetic Sovereign Ratchet Protocol) double-ratchet E2EE,
+//! Animus Polycentric Field cryptographic sovereignty, offline recursive lineage delegation,
+//! Animus Sovereign Cipher (`noema-cipher/v1` / NSRP) double-ratchet E2EE,
 //! and encrypted cognitive checkpoint transfer for zero-downtime Living Mitosis.
 //!
 //! All secret key material is zeroized on drop (`zeroize::Zeroizing`) and never

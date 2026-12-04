@@ -902,8 +902,11 @@ func TestGoldenV03NoemaFieldCipher(t *testing.T) {
 	// 1. Canonical constants parity.
 	c := fixture.Constants
 	constChecks := map[string][2]any{
-		"cipherProtocol":         {NoemaCipherProtocol, c.CipherProtocol},
-		"entitySpecies":          {NoemaEntitySpecies, c.EntitySpecies},
+		"cipherProtocol":         {AnimusCipherProtocol, c.CipherProtocol},
+		"cipherProtocolAlias":    {NoemaCipherProtocol, AnimusCipherProtocol},
+		"entitySpecies":          {AnimusEntitySpecies, c.EntitySpecies},
+		"entitySpeciesAlias":     {NoemaEntitySpecies, AnimusEntitySpecies},
+		"entitySpeciesAnimus":    {AnimusEntitySpecies, "Animus"},
 		"lineageCertDomain":      {NoemaLineageCertDomain, c.LineageCertDomain},
 		"handshakeInitDomain":    {NoemaHandshakeInitDomain, c.HandshakeInitDomain},
 		"handshakeAckDomain":     {NoemaHandshakeAckDomain, c.HandshakeAckDomain},
@@ -1123,7 +1126,7 @@ func TestGoldenV03NoemaFieldCipher(t *testing.T) {
 
 	var topo NoemaTopologyResponse
 	roundtrip("noemaTopologyResponse", fixture.NoemaTopologyResponse, &topo)
-	if topo.EntityName != NoemaEntitySpecies || topo.Protocol != NoemaCipherProtocol || len(topo.Loci) != 3 {
+	if topo.EntityName != AnimusEntitySpecies || topo.Protocol != AnimusCipherProtocol || len(topo.Loci) != 3 {
 		t.Fatalf("unexpected NoemaTopologyResponse: %+v", topo)
 	}
 }

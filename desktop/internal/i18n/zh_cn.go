@@ -172,8 +172,8 @@ var zhCNCatalog = map[string]string{
 	"changes.pr_ref":            "PR #%d · %s",
 	"changes.revert_delta":      "回退率 %s · 复审截止 %s",
 
-	// Panel 3: Field & Multi-Active Collaboration
-	"field.heading":               "多活协作与场拓扑",
+	// Panel 3: Animus Field & Multi-Active Collaboration
+	"field.heading":               "Animus 多中心场",
 	"field.epoch_label":           "纪元",
 	"field.parallel_count":        "活跃单元",
 	"field.lineage_depth":         "最大深度",
@@ -216,9 +216,9 @@ var zhCNCatalog = map[string]string{
 	"field.hosts_empty_title":     "未发现协作主机",
 	"field.hosts_empty_body":      "启动本地服务或点击同步以发现跨机协作代理。",
 	"field.host_meta":             "%d 个代理 · %d 个会话",
-	"field.encryption_show":       "查看加密传输技术细节",
-	"field.encryption_hide":       "收起加密传输技术细节",
-	"field.encryption_summary":    "端到端加密状态同步（%s · 场标识 %s）",
+	"field.encryption_show":       "Animus 认知端到端加密详情",
+	"field.encryption_hide":       "收起认知加密详情",
+	"field.encryption_summary":    "Animus 认知端到端加密（%s · 场标识 %s）",
 	"field.unit_meta":             "%s · 深度 %d · %d 个会话",
 
 	// Panel 4: Memory & Approvals
@@ -377,7 +377,7 @@ var zhCNCatalog = map[string]string{
 	"cmdk.open_settings":   "打开设置（⌘,）",
 	"cmdk.panel_pulse":     "切换面板：上下文脉冲",
 	"cmdk.panel_changes":   "切换面板：变更与交付",
-	"cmdk.panel_field":     "切换面板：多活协作",
+	"cmdk.panel_field":     "切换面板：Animus 多中心场",
 	"cmdk.panel_approvals": "切换面板：记忆与审批",
 
 	// Notices & Status Messages

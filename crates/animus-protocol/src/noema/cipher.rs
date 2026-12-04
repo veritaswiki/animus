@@ -1,4 +1,4 @@
-//! NOEMA-CIPHER v1 (NSRP: Noetic Sovereign Ratchet Protocol) wire contracts:
+//! Animus Sovereign Cipher (`noema-cipher/v1` / NSRP) wire contracts:
 //! mutual ephemeral X25519 + Ed25519 handshakes with a reserved post-quantum
 //! hybrid KEM slot, and relay-blind ChaCha20-Poly1305 cognitive envelopes.
 
@@ -287,7 +287,7 @@ impl NoemaSealedEnvelope {
     }
 }
 
-/// Response body returned by `POST /api/v1/noema/envelopes`.
+/// Response body returned by `POST /api/v1/field/envelopes` (and `/api/v1/noema/envelopes`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoemaEnvelopeAck {

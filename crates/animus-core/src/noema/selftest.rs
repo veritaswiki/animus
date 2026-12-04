@@ -1,5 +1,5 @@
-//! Local zero-network NOEMA-CIPHER v1 (NSRP) cryptographic self-test runner
-//! invoked by `animus noema cipher-selftest`.
+//! Local zero-network Animus Sovereign Cipher (`noema-cipher/v1` / NSRP) cryptographic
+//! self-test runner invoked by `animus field cipher-selftest` (alias `animus noema cipher-selftest`).
 //!
 //! Exercises live in-memory Field Root identity generation, multi-depth offline
 //! lineage delegation, mutual X25519 + Ed25519 NSRP handshake, 20-round double
@@ -30,7 +30,7 @@ pub struct AttackCheckOutcome {
     pub detail: String,
 }
 
-/// Structured JSON report emitted by [`run_cipher_selftest`] (`animus noema cipher-selftest`).
+/// Structured JSON report emitted by [`run_cipher_selftest`] (`animus field cipher-selftest`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoemaCipherSelfTestReport {
@@ -48,8 +48,8 @@ pub struct NoemaCipherSelfTestReport {
     pub duration_ms: u64,
 }
 
-/// Runs a complete, zero-network NOEMA-CIPHER v1 (NSRP) cryptographic self-test
-/// in memory and returns a structured [`NoemaCipherSelfTestReport`].
+/// Runs a complete, zero-network Animus Sovereign Cipher (`noema-cipher/v1`) cryptographic
+/// self-test in memory and returns a structured [`NoemaCipherSelfTestReport`].
 pub fn run_cipher_selftest() -> Result<NoemaCipherSelfTestReport, CoreError> {
     let started = Instant::now();
 

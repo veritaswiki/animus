@@ -1,16 +1,18 @@
 openapi: 3.1.0
 info:
-  title: Animus Daemon Control, NOEMA Polycentric Field, MCP, Mesh, Memory, Self-Improve & A2A v1.0.1 API
+  title: Animus Daemon Control, Animus Polycentric Field, MCP, Mesh, Memory, Self-Improve & A2A v1.0.1 API
   version: 0.3.0
   license:
     name: MIT OR Apache-2.0
   description: >
     Authoritative OpenAPI 3.1 contract for `animus-daemon` (dual-channel isolated
     `0600` UDS + localhost TCP HTTP with DNS-rebinding & CSRF guards, RFC 9457
-    Problem Details errors, W3C Trace Context `traceparent` propagation, v0.2.0
-    multi-ACP Agent Mesh, AI cognitive memory fabric, autonomous self-improvement,
-    zero-downtime hot-reload, and v0.3.0 Project NOEMA polycentric field, Living
-    Mitosis hot-upgrade, and relay-blind NOEMA-CIPHER v1 NSRP control endpoints).
+    Problem Details errors, W3C Trace Context `traceparent` propagation, multi-ACP
+    Agent Mesh, AI cognitive memory fabric, autonomous self-improvement,
+    zero-downtime hot-reload, and Animus Polycentric Field, Living Mitosis
+    hot-upgrade, and relay-blind Animus Sovereign Cipher `noema-cipher/v1`
+    control endpoints exposed on `/api/v1/field/*` and backwards-compatible
+    `/api/v1/noema/*`).
 servers:
   - url: http://127.0.0.1:17420
     description: Stable channel loopback daemon
@@ -53,7 +55,7 @@ components:
       name: locusId
       in: path
       required: true
-      description: Canonical NOEMA locus identifier within the polycentric field.
+      description: Canonical Animus locus identifier within the polycentric field.
       schema:
         type: string
         minLength: 1
@@ -632,7 +634,7 @@ components:
       properties:
         locusId: { type: string, minLength: 1 }
         fieldRootId: { type: string, minLength: 1 }
-        entityName: { type: string, default: NOEMA }
+        entityName: { type: string, default: Animus }
         hostId: { type: string, minLength: 1 }
         role: { $ref: "#/components/schemas/LocusRole" }
         fencingEpoch: { type: integer, minimum: 0 }
@@ -887,7 +889,7 @@ components:
         - totalParallelLoci
         - maxLineageDepth
       properties:
-        entityName: { type: string, default: NOEMA }
+        entityName: { type: string, default: Animus }
         fieldRootId: { type: string, minLength: 1 }
         protocol: { type: string, const: "noema-cipher/v1" }
         currentFencingEpoch: { type: integer, minimum: 0 }
@@ -1301,12 +1303,12 @@ paths:
   /api/v1/noema/topology:
     get:
       operationId: getNoemaTopology
-      summary: Inspect the polycentric NOEMA autonomous field topology, sovereignty lease, and mitosis runs
+      summary: Inspect the Animus Polycentric Field topology, sovereignty lease, and mitosis runs (also aliased at /api/v1/field/topology)
       parameters:
         - $ref: "#/components/parameters/TraceparentHeader"
       responses:
         "200":
-          description: Current NOEMA field topology and active sovereignty epoch
+          description: Current Animus field topology and active sovereignty epoch
           content:
             application/json:
               schema:
@@ -1320,7 +1322,7 @@ paths:
   /api/v1/noema/loci/spawn:
     post:
       operationId: spawnNoemaLoci
-      summary: Spawn one or more parallel NOEMA loci with offline attenuated lineage delegation
+      summary: Spawn one or more parallel Animus loci with offline attenuated lineage delegation (also aliased at /api/v1/field/loci/spawn)
       parameters:
         - $ref: "#/components/parameters/TraceparentHeader"
       requestBody:
@@ -1331,7 +1333,7 @@ paths:
               $ref: "#/components/schemas/LocusSpawnRequest"
       responses:
         "200":
-          description: Spawned NOEMA loci and updated active count
+          description: Spawned Animus loci and updated active count
           content:
             application/json:
               schema:
@@ -1345,7 +1347,7 @@ paths:
   /api/v1/noema/loci/{locusId}/promote:
     post:
       operationId: promoteNoemaLocus
-      summary: Promote a NOEMA locus to Prime sovereignty under a strictly monotonic Fencing Epoch lease
+      summary: Promote an Animus locus to Prime sovereignty under a strictly monotonic Fencing Epoch lease (also aliased at /api/v1/field/loci/{locusId}/promote)
       parameters:
         - $ref: "#/components/parameters/TraceparentHeader"
         - $ref: "#/components/parameters/LocusIdPath"
@@ -1377,7 +1379,7 @@ paths:
   /api/v1/noema/loci/{locusId}/retire:
     post:
       operationId: retireNoemaLocus
-      summary: Drain and retire a non-sovereign NOEMA locus from the active polycentric field
+      summary: Drain and retire a non-sovereign Animus locus from the active polycentric field (also aliased at /api/v1/field/loci/{locusId}/retire)
       parameters:
         - $ref: "#/components/parameters/TraceparentHeader"
         - $ref: "#/components/parameters/LocusIdPath"
@@ -1465,7 +1467,7 @@ paths:
   /api/v1/noema/envelopes:
     post:
       operationId: deliverNoemaEnvelope
-      summary: Deliver and verify a relay-blind NOEMA-CIPHER v1 ChaCha20-Poly1305 cognitive envelope
+      summary: Deliver and verify a relay-blind Animus Sovereign Cipher (noema-cipher/v1) ChaCha20-Poly1305 cognitive envelope (also aliased at /api/v1/field/envelopes)
       parameters:
         - $ref: "#/components/parameters/TraceparentHeader"
       requestBody:

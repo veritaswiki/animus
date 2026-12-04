@@ -73,6 +73,8 @@ import {
   type SkillIndexEntry,
 } from "../src/shared/mesh.ts";
 import {
+  ANIMUS_CIPHER_PROTOCOL,
+  ANIMUS_ENTITY_SPECIES,
   CAPABILITY_PRESETS,
   LOCUS_ROLES,
   MITOSIS_STAGES,
@@ -699,8 +701,11 @@ test("Golden Contract [7/7]: v03-noema-field-cipher.json locks Polycentric NOEMA
   assert.ok(golden.sourceOfTruth.includes("noema.rs"));
 
   // 1. Constants, 7 LocusRoles, 10 MitosisStages & Capability Presets
-  assert.equal(NOEMA_CIPHER_PROTOCOL, golden.constants.cipherProtocol);
-  assert.equal(NOEMA_ENTITY_SPECIES, golden.constants.entitySpecies);
+  assert.equal(ANIMUS_CIPHER_PROTOCOL, NOEMA_CIPHER_PROTOCOL);
+  assert.equal(ANIMUS_CIPHER_PROTOCOL, golden.constants.cipherProtocol);
+  assert.equal(ANIMUS_ENTITY_SPECIES, "Animus");
+  assert.equal(NOEMA_ENTITY_SPECIES, ANIMUS_ENTITY_SPECIES);
+  assert.equal(ANIMUS_ENTITY_SPECIES, golden.constants.entitySpecies);
   assert.equal(NOEMA_LINEAGE_CERT_DOMAIN, golden.constants.lineageCertDomain);
   assert.equal(NOEMA_HANDSHAKE_INIT_DOMAIN, golden.constants.handshakeInitDomain);
   assert.equal(NOEMA_HANDSHAKE_ACK_DOMAIN, golden.constants.handshakeAckDomain);
@@ -827,8 +832,9 @@ test("Golden Contract [7/7]: v03-noema-field-cipher.json locks Polycentric NOEMA
   assert.equal(golden.locusPromoteResponse.lease.fencingEpoch, 9);
   assert.equal(golden.locusRetireRequest.drainActiveSessions, true);
   assert.equal(golden.locusRetireResponse.retired.role, "retired");
-  assert.equal(golden.noemaTopologyResponse.entityName, NOEMA_ENTITY_SPECIES);
-  assert.equal(golden.noemaTopologyResponse.protocol, NOEMA_CIPHER_PROTOCOL);
+  assert.equal(golden.noemaTopologyResponse.entityName, ANIMUS_ENTITY_SPECIES);
+  assert.equal(golden.noemaTopologyResponse.entityName, "Animus");
+  assert.equal(golden.noemaTopologyResponse.protocol, ANIMUS_CIPHER_PROTOCOL);
   assert.equal(golden.noemaTopologyResponse.totalParallelLoci, 3);
   assert.equal(golden.noemaTopologyResponse.loci.length, 3);
 });

@@ -1,9 +1,9 @@
-//! NOEMA Field Root identity (`NoemaKeypair`) and out-of-repo atomic `0600`
+//! Animus Polycentric Field Root identity (`NoemaKeypair`) and out-of-repo atomic `0600`
 //! keystore (`FieldRootKeystore`).
 //!
 //! - Stores Ed25519 + X25519 Field Root key material under
-//!   `<profile>/noema/root-identity.json` with strict `0700`/`0600` permissions
-//!   and out-of-repo boundary enforcement.
+//!   `<profile>/noema/root-identity.json` (kept for v0.3.0 backwards compatibility)
+//!   with strict `0700`/`0600` permissions and out-of-repo boundary enforcement.
 //! - Zeroizes all secret key material on drop (`Zeroizing`) and redacts private
 //!   keys in `Debug` output.
 //! - Supports ephemeral diskless generation for tests and child Locus derivation.
@@ -31,7 +31,7 @@ use crate::profile;
 /// Filename for persisted Field Root identity inside `<profile>/noema/`.
 pub const NOEMA_ROOT_IDENTITY_FILENAME: &str = "root-identity.json";
 
-/// Canonical default Prime locus identifier for a newly initialized NOEMA field.
+/// Canonical default Prime locus identifier for a newly initialized Animus Polycentric Field.
 pub const DEFAULT_PRIME_LOCUS_ID: &str = "locus-prime-01";
 
 /// Default validity period (in days) for a self-signed root lineage certificate.
@@ -39,8 +39,10 @@ pub const DEFAULT_ROOT_CERT_VALIDITY_DAYS: i64 = 365;
 
 const ROOT_IDENTITY_FILE_VERSION: u32 = 1;
 
-/// Derives the canonical deterministic `field_root_id` from a 32-byte Root Ed25519 public key:
-/// `noema-field-<first 16 lowercase hex chars of SHA-256(root_ed25519_pk)>`.
+/// Derives the canonical deterministic `field_root_id` for an Animus Polycentric Field
+/// from a 32-byte Root Ed25519 public key:
+/// `noema-field-<first 16 lowercase hex chars of SHA-256(root_ed25519_pk)>`
+/// (prefix preserved for strict v0.3.0 wire & persisted keystore backwards compatibility).
 pub fn derive_field_root_id(root_ed25519_pk: &[u8; 32]) -> String {
     let digest = sha256_hex(root_ed25519_pk);
     format!("noema-field-{}", &digest[..16])

@@ -1,11 +1,11 @@
 /**
- * High-fidelity Demo Preview fixtures for Project NOEMA (3 hosts, 10 parallel loci,
+ * High-fidelity Demo Preview fixtures for the Animus Polycentric Field (3 hosts, 10 parallel loci,
  * and a completed zero-downtime Living Mitosis hot-upgrade record).
  * Strictly isolated from live state and cleared completely on Exit Demo.
  */
 
 const DEMO_PREFIX_HASH = "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555";
-const DEMO_FIELD_ROOT = "field-noema-demo-01";
+const DEMO_FIELD_ROOT = "field-animus-demo-01";
 
 const FULL_CAPS = {
   canSpawn: true,
@@ -37,7 +37,7 @@ export function createDemoNoemaTopology() {
     {
       locusId: "locus-prime-01",
       fieldRootId: DEMO_FIELD_ROOT,
-      entityName: "NOEMA",
+      entityName: "Animus",
       hostId: "cloud-dev",
       role: "prime",
       fencingEpoch: 9,
@@ -57,7 +57,7 @@ export function createDemoNoemaTopology() {
     {
       locusId: "locus-shadow-01",
       fieldRootId: DEMO_FIELD_ROOT,
-      entityName: "NOEMA",
+      entityName: "Animus",
       hostId: "macbook-stable",
       role: "shadow",
       fencingEpoch: 9,
@@ -78,7 +78,7 @@ export function createDemoNoemaTopology() {
     {
       locusId: "locus-standby-02",
       fieldRootId: DEMO_FIELD_ROOT,
-      entityName: "NOEMA",
+      entityName: "Animus",
       hostId: "edge-runner",
       role: "standby",
       fencingEpoch: 9,
@@ -113,7 +113,7 @@ export function createDemoNoemaTopology() {
     loci.push({
       locusId: `locus-fork-${n}`,
       fieldRootId: DEMO_FIELD_ROOT,
-      entityName: "NOEMA",
+      entityName: "Animus",
       hostId: cfg.hostId,
       role: "fork",
       fencingEpoch: 9,
@@ -134,7 +134,7 @@ export function createDemoNoemaTopology() {
   });
 
   return {
-    entityName: "NOEMA",
+    entityName: "Animus",
     fieldRootId: DEMO_FIELD_ROOT,
     protocol: "noema-cipher/v1",
     currentFencingEpoch: 9,
@@ -169,7 +169,7 @@ export function createDemoNoemaTopology() {
         steps: [
           { stage: "preparing", timestamp: "2026-06-01T12:01:00Z", detail: "Snapshot cognitive frame and verify shadow host", fencingEpoch: 7, durationMs: 4 },
           { stage: "shadow_spawning", timestamp: "2026-06-01T12:01:00Z", detail: "Spawned standby shadow locus with attenuated lineage cert", fencingEpoch: 7, durationMs: 12 },
-          { stage: "checkpoint_streaming", timestamp: "2026-06-01T12:01:01Z", detail: "Streamed relay-blind NSRP ChaCha20-Poly1305 checkpoint", fencingEpoch: 7, durationMs: 9 },
+          { stage: "checkpoint_streaming", timestamp: "2026-06-01T12:01:01Z", detail: "Streamed relay-blind Animus Sovereign Cipher ChaCha20-Poly1305 checkpoint", fencingEpoch: 7, durationMs: 9 },
           { stage: "shadow_verifying", timestamp: "2026-06-01T12:01:01Z", detail: "Verified cognitive prefix hash and session state parity", fencingEpoch: 7, durationMs: 5 },
           { stage: "shadow_acting_prime", timestamp: "2026-06-01T12:01:02Z", detail: "Issued Fencing Epoch #8 lease to locus-shadow-01", fencingEpoch: 8, durationMs: 6 },
           { stage: "primary_upgrading", timestamp: "2026-06-01T12:01:03Z", detail: "Upgraded primary daemon while shadow served live traffic", fencingEpoch: 8, durationMs: 420 },
@@ -204,7 +204,7 @@ export function demoSpawnLoci(topo, count = 1, role = "fork") {
     created.push({
       locusId: `unit-${role}-${seq}`,
       fieldRootId: topo.fieldRootId,
-      entityName: "NOEMA",
+      entityName: "Animus",
       hostId: hosts[i % hosts.length],
       role,
       fencingEpoch: topo.currentFencingEpoch,

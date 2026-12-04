@@ -59,7 +59,7 @@ func (s *Studio) seedV03NoemaShowcaseFixtures(now time.Time) {
 			{
 				Stage:        protocol.MitosisStageCheckpointStreaming,
 				Timestamp:    ts,
-				Detail:       "Streamed relay-blind NSRP ChaCha20-Poly1305 checkpoint envelope",
+				Detail:       "Streamed relay-blind Animus Sovereign Cipher ChaCha20-Poly1305 checkpoint envelope",
 				FencingEpoch: 7,
 				DurationMs:   9,
 			},
@@ -95,9 +95,9 @@ func (s *Studio) seedV03NoemaShowcaseFixtures(now time.Time) {
 	}
 
 	s.noemaTopology = &protocol.NoemaTopologyResponse{
-		EntityName:          protocol.NoemaEntitySpecies,
+		EntityName:          protocol.AnimusEntitySpecies,
 		FieldRootID:         fieldRootID,
-		Protocol:            protocol.NoemaCipherProtocol,
+		Protocol:            protocol.AnimusCipherProtocol,
 		CurrentFencingEpoch: 9,
 		PrimeLocusID:        "locus-prime-01",
 		ActiveLease:         lease,
@@ -108,7 +108,7 @@ func (s *Studio) seedV03NoemaShowcaseFixtures(now time.Time) {
 			{
 				LocusID:             "locus-prime-01",
 				FieldRootID:         fieldRootID,
-				EntityName:          protocol.NoemaEntitySpecies,
+				EntityName:          protocol.AnimusEntitySpecies,
 				HostID:              "prime-01.example.com",
 				Role:                protocol.LocusRolePrime,
 				FencingEpoch:        9,
@@ -128,7 +128,7 @@ func (s *Studio) seedV03NoemaShowcaseFixtures(now time.Time) {
 			{
 				LocusID:             "locus-shadow-01",
 				FieldRootID:         fieldRootID,
-				EntityName:          protocol.NoemaEntitySpecies,
+				EntityName:          protocol.AnimusEntitySpecies,
 				HostID:              "shadow-01.example.com",
 				Role:                protocol.LocusRoleStandby,
 				FencingEpoch:        9,
@@ -149,7 +149,7 @@ func (s *Studio) seedV03NoemaShowcaseFixtures(now time.Time) {
 			{
 				LocusID:             "locus-fork-01",
 				FieldRootID:         fieldRootID,
-				EntityName:          protocol.NoemaEntitySpecies,
+				EntityName:          protocol.AnimusEntitySpecies,
 				HostID:              "prime-01.example.com",
 				Role:                protocol.LocusRoleFork,
 				FencingEpoch:        9,
@@ -219,7 +219,7 @@ func (s *Studio) simulateOfflineNoemaSpawn(count uint16, role protocol.LocusRole
 		topo.Loci = append(topo.Loci, protocol.NoemaLocusDescriptor{
 			LocusID:             locusID,
 			FieldRootID:         topo.FieldRootID,
-			EntityName:          protocol.NoemaEntitySpecies,
+			EntityName:          protocol.AnimusEntitySpecies,
 			HostID:              host,
 			Role:                role,
 			FencingEpoch:        topo.CurrentFencingEpoch,
@@ -349,7 +349,7 @@ func (s *Studio) simulateOfflineMitosisUpgrade(simulateFailure bool) protocol.Mi
 			Summary:                "Simulated primary readiness failure; shadow retained ActingPrime with 0 dropped requests",
 			Steps: []protocol.MitosisStepRecord{
 				{Stage: protocol.MitosisStageShadowSpawning, Timestamp: ts, Detail: "Verified hot-standby shadow locus " + shadowID, FencingEpoch: startEpoch, DurationMs: 6},
-				{Stage: protocol.MitosisStageCheckpointStreaming, Timestamp: ts, Detail: "Streamed NSRP ChaCha20-Poly1305 cognitive checkpoint", FencingEpoch: startEpoch, DurationMs: 8},
+				{Stage: protocol.MitosisStageCheckpointStreaming, Timestamp: ts, Detail: "Streamed Animus Sovereign Cipher ChaCha20-Poly1305 cognitive checkpoint", FencingEpoch: startEpoch, DurationMs: 8},
 				{Stage: protocol.MitosisStageShadowActingPrime, Timestamp: ts, Detail: fmt.Sprintf("Shadow assumed ActingPrime at epoch=%d", actingEpoch), FencingEpoch: actingEpoch, DurationMs: 5},
 				{Stage: protocol.MitosisStagePrimaryUpgrading, Timestamp: ts, Detail: "Simulated candidate readiness probe failure on primary", FencingEpoch: actingEpoch, DurationMs: 42},
 				{Stage: protocol.MitosisStageRolledBackToShadow, Timestamp: ts, Detail: "Rolled back cleanly; shadow retained ActingPrime with 0 dropped requests", FencingEpoch: actingEpoch, DurationMs: 11},
@@ -392,10 +392,10 @@ func (s *Studio) simulateOfflineMitosisUpgrade(simulateFailure bool) protocol.Mi
 		Summary:                fmt.Sprintf("Living Mitosis completed with 0 dropped requests across epochs %d->%d->%d", startEpoch, actingEpoch, finalEpoch),
 		Steps: []protocol.MitosisStepRecord{
 			{Stage: protocol.MitosisStageShadowSpawning, Timestamp: ts, Detail: "Verified standby shadow locus " + shadowID, FencingEpoch: startEpoch, DurationMs: 9},
-			{Stage: protocol.MitosisStageCheckpointStreaming, Timestamp: ts, Detail: "Streamed relay-blind NSRP ChaCha20-Poly1305 checkpoint", FencingEpoch: startEpoch, DurationMs: 8},
+			{Stage: protocol.MitosisStageCheckpointStreaming, Timestamp: ts, Detail: "Streamed relay-blind Animus Sovereign Cipher ChaCha20-Poly1305 checkpoint", FencingEpoch: startEpoch, DurationMs: 8},
 			{Stage: protocol.MitosisStageShadowActingPrime, Timestamp: ts, Detail: fmt.Sprintf("Shadow assumed ActingPrime at epoch=%d", actingEpoch), FencingEpoch: actingEpoch, DurationMs: 6},
 			{Stage: protocol.MitosisStagePrimaryUpgrading, Timestamp: ts, Detail: "Hot-upgraded primary binary while shadow served live sessions", FencingEpoch: actingEpoch, DurationMs: 340},
-			{Stage: protocol.MitosisStageDeltaSyncBack, Timestamp: ts, Detail: "Synced encrypted NSRP delta envelope back to primary", FencingEpoch: actingEpoch, DurationMs: 6},
+			{Stage: protocol.MitosisStageDeltaSyncBack, Timestamp: ts, Detail: "Synced encrypted Animus Sovereign Cipher delta envelope back to primary", FencingEpoch: actingEpoch, DurationMs: 6},
 			{Stage: protocol.MitosisStagePrimaryReclaimed, Timestamp: ts, Detail: fmt.Sprintf("Primary reclaimed sovereignty at epoch=%d with 0 dropped requests", finalEpoch), FencingEpoch: finalEpoch, DurationMs: 5},
 		},
 	}

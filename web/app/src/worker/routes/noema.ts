@@ -1,11 +1,11 @@
 /**
- * Project NOEMA Polycentric Field & Relay-Blind E2EE Control Plane routes:
- * - `GET  /api/noema/topology` & `/api/v1/noema/topology`
- * - `POST /api/noema/envelopes` & `/api/v1/noema/envelopes` (Relay-Blind E2EE router)
- * - `POST /api/noema/loci/spawn` & `/api/v1/noema/loci/spawn` (Human-only)
- * - `POST /api/noema/loci/:locusId/promote` & `/api/v1/noema/loci/:locusId/promote` (Human-only)
- * - `POST /api/noema/loci/:locusId/retire` & `/api/v1/noema/loci/:locusId/retire` (Human-only)
- * - `POST /api/noema/mitosis` & `/api/v1/noema/mitosis` (Human-only)
+ * Animus Polycentric Field & Relay-Blind Sovereign Cipher Control Plane routes:
+ * - `GET  /api/{field,noema}/topology` & `/api/v1/{field,noema}/topology`
+ * - `POST /api/{field,noema}/envelopes` & `/api/v1/{field,noema}/envelopes` (Relay-Blind E2EE router)
+ * - `POST /api/{field,noema}/loci/spawn` & `/api/v1/{field,noema}/loci/spawn` (Human-only)
+ * - `POST /api/{field,noema}/loci/:locusId/promote` & `/api/v1/{field,noema}/loci/:locusId/promote` (Human-only)
+ * - `POST /api/{field,noema}/loci/:locusId/retire` & `/api/v1/{field,noema}/loci/:locusId/retire` (Human-only)
+ * - `POST /api/{field,noema}/mitosis` & `/api/v1/{field,noema}/mitosis` (Human-only)
  *
  * Enforces strict Cloudflare Access (human-only for sovereignty mutations) OR
  * Ed25519 Harness Peer JWT (`b256` + `jti` + default-deny ACL for envelope relay),
@@ -65,7 +65,7 @@ async function requireHumanCaller(
         status: 403,
         code: "HUMAN_REQUIRED",
         detail:
-          "High-privilege NOEMA field sovereignty operations require an authenticated human Cloudflare Access session.",
+          "High-privilege Animus field sovereignty operations require an authenticated human Cloudflare Access session.",
         traceparent,
       }),
     };
@@ -280,8 +280,8 @@ function parseOptionalJsonObject(
 }
 
 /**
- * Handles all `/api/noema/*` and `/api/v1/noema/*` routes.
- * Returns `null` if the path does not belong to the NOEMA namespace.
+ * Handles all `/api/{field,noema}/*` and `/api/v1/{field,noema}/*` routes.
+ * Returns `null` if the path does not belong to the Animus Field namespace.
  */
 export async function handleNoemaRoute(
   request: Request,
@@ -290,13 +290,17 @@ export async function handleNoemaRoute(
   traceparent: string,
 ): Promise<Response | null> {
   const path = url.pathname;
-  if (!path.startsWith("/api/noema/") && !path.startsWith("/api/v1/noema/")) {
+  const matchedPrefix = [
+    "/api/v1/noema",
+    "/api/noema",
+    "/api/v1/field",
+    "/api/field",
+  ].find((prefix) => path.startsWith(`${prefix}/`));
+  if (!matchedPrefix) {
     return null;
   }
   const method = request.method.toUpperCase();
-  const subPath = path.startsWith("/api/v1/noema/")
-    ? path.slice("/api/v1/noema".length)
-    : path.slice("/api/noema".length);
+  const subPath = path.slice(matchedPrefix.length);
 
   // 1. GET /api/noema/topology | GET /api/v1/noema/topology
   if (method === "GET" && subPath === "/topology") {

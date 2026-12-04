@@ -51,9 +51,10 @@ use animus_protocol::noema::{
     LocusRetireRequest, LocusRetireResponse, LocusRole, LocusSpawnRequest, LocusSpawnResponse,
     MitosisStage, MitosisStepRecord, MitosisUpgradeRequest, MitosisUpgradeRun, NoemaEnvelopeAck,
     NoemaHandshakeAck, NoemaHandshakeInit, NoemaLocusDescriptor, NoemaSealedEnvelope,
-    NoemaTopologyResponse, SovereigntyLease, NOEMA_AEAD_NONCE_BYTES, NOEMA_CIPHER_PROTOCOL,
-    NOEMA_ENTITY_SPECIES, NOEMA_ENVELOPE_AAD_DOMAIN, NOEMA_HANDSHAKE_ACK_DOMAIN,
-    NOEMA_HANDSHAKE_INIT_DOMAIN, NOEMA_LINEAGE_CERT_DOMAIN, NOEMA_SOVEREIGNTY_LEASE_DOMAIN,
+    NoemaTopologyResponse, SovereigntyLease, ANIMUS_CIPHER_PROTOCOL, ANIMUS_ENTITY_SPECIES,
+    NOEMA_AEAD_NONCE_BYTES, NOEMA_CIPHER_PROTOCOL, NOEMA_ENTITY_SPECIES, NOEMA_ENVELOPE_AAD_DOMAIN,
+    NOEMA_HANDSHAKE_ACK_DOMAIN, NOEMA_HANDSHAKE_INIT_DOMAIN, NOEMA_LINEAGE_CERT_DOMAIN,
+    NOEMA_SOVEREIGNTY_LEASE_DOMAIN,
 };
 use animus_protocol::security::{
     canonicalize_json_jcs, sha256_hex, ANIMUS_APPROVAL_ATTESTATION_DOMAIN,
@@ -2040,7 +2041,7 @@ fn golden_v03_noema_field_cipher() {
     let prime_locus = NoemaLocusDescriptor {
         locus_id: "locus-prime-01".to_string(),
         field_root_id: field_root_id.clone(),
-        entity_name: NOEMA_ENTITY_SPECIES.to_string(),
+        entity_name: ANIMUS_ENTITY_SPECIES.to_string(),
         host_id: "prime-01.example.com".to_string(),
         role: LocusRole::Prime,
         fencing_epoch: 9,
@@ -2064,7 +2065,7 @@ fn golden_v03_noema_field_cipher() {
     let shadow_locus = NoemaLocusDescriptor {
         locus_id: "locus-shadow-01".to_string(),
         field_root_id: field_root_id.clone(),
-        entity_name: NOEMA_ENTITY_SPECIES.to_string(),
+        entity_name: ANIMUS_ENTITY_SPECIES.to_string(),
         host_id: "shadow-01.example.com".to_string(),
         role: LocusRole::Standby,
         fencing_epoch: 9,
@@ -2088,7 +2089,7 @@ fn golden_v03_noema_field_cipher() {
     let fork_locus = NoemaLocusDescriptor {
         locus_id: "locus-fork-01".to_string(),
         field_root_id: field_root_id.clone(),
-        entity_name: NOEMA_ENTITY_SPECIES.to_string(),
+        entity_name: ANIMUS_ENTITY_SPECIES.to_string(),
         host_id: "prime-01.example.com".to_string(),
         role: LocusRole::Fork,
         fencing_epoch: 9,
@@ -2116,7 +2117,7 @@ fn golden_v03_noema_field_cipher() {
         target_binary_path: Some("/usr/local/bin/animus-daemon-dev".to_string()),
         simulate_candidate_failure: false,
         keep_shadow_standby: true,
-        reason: Some("Zero-downtime NOEMA Living Mitosis hot upgrade".to_string()),
+        reason: Some("Zero-downtime Animus Living Mitosis hot upgrade".to_string()),
     };
 
     let mitosis_run = MitosisUpgradeRun {
@@ -2276,9 +2277,9 @@ fn golden_v03_noema_field_cipher() {
     };
 
     let topology_response = NoemaTopologyResponse {
-        entity_name: NOEMA_ENTITY_SPECIES.to_string(),
+        entity_name: ANIMUS_ENTITY_SPECIES.to_string(),
         field_root_id: field_root_id.clone(),
-        protocol: NOEMA_CIPHER_PROTOCOL.to_string(),
+        protocol: ANIMUS_CIPHER_PROTOCOL.to_string(),
         current_fencing_epoch: 9,
         prime_locus_id: "locus-prime-01".to_string(),
         loci: vec![prime_locus, shadow_locus, fork_locus],
@@ -2291,10 +2292,10 @@ fn golden_v03_noema_field_cipher() {
     let doc = json!({
         "schemaVersion": "1.0",
         "sourceOfTruth": "crates/animus-protocol/src/noema.rs",
-        "warning": "TEST_VECTOR_ONLY — deterministic Project NOEMA & NOEMA-CIPHER v1 test vectors; NEVER use in production",
+        "warning": "TEST_VECTOR_ONLY — deterministic Animus Polycentric Field & Animus Sovereign Cipher (noema-cipher/v1) test vectors; NEVER use in production",
         "constants": {
-            "cipherProtocol": NOEMA_CIPHER_PROTOCOL,
-            "entitySpecies": NOEMA_ENTITY_SPECIES,
+            "cipherProtocol": ANIMUS_CIPHER_PROTOCOL,
+            "entitySpecies": ANIMUS_ENTITY_SPECIES,
             "lineageCertDomain": NOEMA_LINEAGE_CERT_DOMAIN,
             "handshakeInitDomain": NOEMA_HANDSHAKE_INIT_DOMAIN,
             "handshakeAckDomain": NOEMA_HANDSHAKE_ACK_DOMAIN,
@@ -2575,8 +2576,11 @@ fn golden_v03_noema_field_cipher() {
         serde_json::from_value(loaded["noemaTopologyResponse"].clone())
             .expect("decode NoemaTopologyResponse");
     assert_eq!(decoded_topology, topology_response);
-    assert_eq!(decoded_topology.entity_name, NOEMA_ENTITY_SPECIES);
-    assert_eq!(decoded_topology.protocol, NOEMA_CIPHER_PROTOCOL);
+    assert_eq!(ANIMUS_ENTITY_SPECIES, "Animus");
+    assert_eq!(NOEMA_ENTITY_SPECIES, ANIMUS_ENTITY_SPECIES);
+    assert_eq!(ANIMUS_CIPHER_PROTOCOL, NOEMA_CIPHER_PROTOCOL);
+    assert_eq!(decoded_topology.entity_name, ANIMUS_ENTITY_SPECIES);
+    assert_eq!(decoded_topology.protocol, ANIMUS_CIPHER_PROTOCOL);
     assert_eq!(decoded_topology.loci.len(), 3);
 
     // Zeroize ephemeral key material used during golden vector verification.

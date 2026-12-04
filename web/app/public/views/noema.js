@@ -1,6 +1,6 @@
 /**
- * Collaboration & Polycentric Field Panel (`panel-field`):
- * Merges multi-host runtimes + NOEMA parallel work units + zero-downtime live upgrades
+ * Animus Polycentric Field & Collaboration Panel (`panel-field`):
+ * Merges multi-host runtimes + Animus parallel work units + zero-downtime live upgrades
  * in crisp, Zero-Pill, jargon-free product language (technical details collapsed).
  *
  * Preserves `summarizeNoemaField(topology)` export verified by `noema-relay.test.ts`.
@@ -47,7 +47,7 @@ function formatHostPort(locus) {
 }
 
 /**
- * Computes pure summary telemetry from a NOEMA topology payload (exported for unit tests).
+ * Computes pure summary telemetry from an Animus Field topology payload (exported for unit tests).
  */
 export function summarizeNoemaField(topology) {
   if (!topology || typeof topology !== "object") {

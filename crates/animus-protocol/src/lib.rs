@@ -13,8 +13,8 @@
 //! - [`hook`]: Antigravity synchronous lifecycle hook DTOs and stateless security gates.
 //! - [`daemon_api`]: Unified cross-client `/api/v1/*` daemon Control API DTOs.
 //! - [`mesh`]: Multi-ACP provider descriptors, cross-host Agent Mesh dispatch, and hot-reload DTOs.
-//! - [`noema`]: Project NOEMA polycentric autonomous intelligence field, Living Mitosis zero-downtime
-//!   hot-upgrade, and NOEMA-CIPHER v1 (NSRP) relay-blind cognitive encryption contracts.
+//! - [`noema`]: Animus Polycentric Autonomous Intelligence Field, Living Mitosis zero-downtime
+//!   hot-upgrade, and Animus Sovereign Cipher (`noema-cipher/v1` / NSRP) relay-blind encryption contracts.
 //! - [`ai_memory`]: AI-native 4-layer cognitive memory fabric (`AiMemoryFrame`, `CausalMemoryEdge`,
 //!   `SkillIndexEntry`, and decay reports).
 //! - [`self_improve`]: Autonomous self-critique, 4-layer verification gates, and self-PR contracts.
@@ -102,9 +102,10 @@ pub use noema::{
     LocusRetireRequest, LocusRetireResponse, LocusRole, LocusSpawnRequest, LocusSpawnResponse,
     MitosisStage, MitosisStepRecord, MitosisUpgradeRequest, MitosisUpgradeRun, NoemaEnvelopeAck,
     NoemaHandshakeAck, NoemaHandshakeInit, NoemaLocusDescriptor, NoemaSealedEnvelope,
-    NoemaTopologyResponse, SovereigntyLease, NOEMA_AEAD_NONCE_BYTES, NOEMA_CIPHER_PROTOCOL,
-    NOEMA_ENTITY_SPECIES, NOEMA_ENVELOPE_AAD_DOMAIN, NOEMA_HANDSHAKE_ACK_DOMAIN,
-    NOEMA_HANDSHAKE_INIT_DOMAIN, NOEMA_LINEAGE_CERT_DOMAIN, NOEMA_SOVEREIGNTY_LEASE_DOMAIN,
+    NoemaTopologyResponse, SovereigntyLease, ANIMUS_CIPHER_PROTOCOL, ANIMUS_ENTITY_SPECIES,
+    NOEMA_AEAD_NONCE_BYTES, NOEMA_CIPHER_PROTOCOL, NOEMA_ENTITY_SPECIES, NOEMA_ENVELOPE_AAD_DOMAIN,
+    NOEMA_HANDSHAKE_ACK_DOMAIN, NOEMA_HANDSHAKE_INIT_DOMAIN, NOEMA_LINEAGE_CERT_DOMAIN,
+    NOEMA_SOVEREIGNTY_LEASE_DOMAIN,
 };
 pub use security::{
     canonicalize_json_jcs, contains_forbidden_agent_flag_in_text, format_enroll_pop_transcript,

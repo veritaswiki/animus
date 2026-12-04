@@ -10,8 +10,8 @@ import (
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 )
 
-// renderFieldPanel renders Panel 3: Multi-Active Collaboration & Field Topology
-// (Parallel NOEMA Loci, Zero-Downtime Handover, and Multi-Host ACP Agents) with zero jargon walls.
+// renderFieldPanel renders Panel 3: Animus Field & Multi-Active Collaboration
+// (Parallel Animus Loci, Zero-Downtime Handover, and Multi-Host ACP Agents) with zero jargon walls.
 // Pure view function: zero goroutines or network I/O; zero ui.Hex() literals.
 func (s *Studio) renderFieldPanel(c *ui.Context, loc i18n.Locale) {
 	if s.noemaTopology != nil {

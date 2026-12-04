@@ -1,11 +1,13 @@
 /**
- * Project NOEMA (Animus v0.3.0) wire protocol constants, enums, capability presets,
- * and DTO interfaces mirroring `crates/animus-protocol/src/noema.rs` and
- * `contracts/openapi/animus-daemon.openapi.yaml`.
+ * Animus Polycentric Field & Animus Sovereign Cipher (`noema-cipher/v1`) wire
+ * protocol constants, enums, capability presets, and DTO interfaces mirroring
+ * `crates/animus-protocol/src/noema.rs` and `contracts/openapi/animus-daemon.openapi.yaml`.
  */
 
 export const NOEMA_CIPHER_PROTOCOL = "noema-cipher/v1" as const;
-export const NOEMA_ENTITY_SPECIES = "NOEMA" as const;
+export const ANIMUS_CIPHER_PROTOCOL = NOEMA_CIPHER_PROTOCOL;
+export const ANIMUS_ENTITY_SPECIES = "Animus" as const;
+export const NOEMA_ENTITY_SPECIES = ANIMUS_ENTITY_SPECIES;
 export const NOEMA_LINEAGE_CERT_DOMAIN = "noema-lineage-cert-v1" as const;
 export const NOEMA_HANDSHAKE_INIT_DOMAIN = "noema-handshake-init-v1" as const;
 export const NOEMA_HANDSHAKE_ACK_DOMAIN = "noema-handshake-ack-v1" as const;

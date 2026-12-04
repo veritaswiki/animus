@@ -79,7 +79,12 @@ async function routeRequest(
     if (meshRes) return { response: meshRes };
   }
 
-  if (path.startsWith("/api/noema/") || path.startsWith("/api/v1/noema/")) {
+  if (
+    path.startsWith("/api/noema/") ||
+    path.startsWith("/api/v1/noema/") ||
+    path.startsWith("/api/field/") ||
+    path.startsWith("/api/v1/field/")
+  ) {
     const noemaRes = await handleNoemaRoute(request, env, url, traceparent);
     if (noemaRes) return { response: noemaRes };
   }

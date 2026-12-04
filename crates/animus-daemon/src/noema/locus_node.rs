@@ -1,4 +1,4 @@
-//! Independent NOEMA Locus runtime node supporting two execution modes:
+//! Independent Animus Field Locus runtime node supporting two execution modes:
 //! 1. **Lightweight real-port mode (default)**: binds an independent loopback TCP listener
 //!    (`127.0.0.1:0`) serving `/health`, `/noema/handshake`, and `/noema/envelopes` with its
 //!    own isolated `NoemaKeypair`, `LocusLineageCert` chain, and `NoemaRatchetSession` table.
@@ -23,7 +23,7 @@ use animus_core::noema::{
 use animus_core::profile::ensure_outside_repo;
 use animus_protocol::{
     Channel, LocusCapabilityMask, LocusLineageCert, LocusRole, NoemaEnvelopeAck, NoemaHandshakeAck,
-    NoemaHandshakeInit, NoemaLocusDescriptor, NoemaSealedEnvelope, NOEMA_ENTITY_SPECIES,
+    NoemaHandshakeInit, NoemaLocusDescriptor, NoemaSealedEnvelope, ANIMUS_ENTITY_SPECIES,
 };
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
@@ -316,7 +316,7 @@ impl LocusNodeRuntime {
         NoemaLocusDescriptor {
             locus_id: self.locus_id.clone(),
             field_root_id: self.field_root_id.clone(),
-            entity_name: NOEMA_ENTITY_SPECIES.to_string(),
+            entity_name: ANIMUS_ENTITY_SPECIES.to_string(),
             host_id: self.host_id.clone(),
             role: st.role,
             fencing_epoch: st.fencing_epoch,

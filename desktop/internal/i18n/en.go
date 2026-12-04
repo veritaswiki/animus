@@ -172,8 +172,8 @@ var enCatalog = map[string]string{
 	"changes.pr_ref":            "PR #%d · %s",
 	"changes.revert_delta":      "Revert %s · Review by %s",
 
-	// Panel 3: Field & Multi-Active Collaboration
-	"field.heading":               "Multi-Active Field",
+	// Panel 3: Animus Field & Multi-Active Collaboration
+	"field.heading":               "Animus Field",
 	"field.epoch_label":           "Epoch",
 	"field.parallel_count":        "Active Units",
 	"field.lineage_depth":         "Max Depth",
@@ -216,9 +216,9 @@ var enCatalog = map[string]string{
 	"field.hosts_empty_title":     "No Hosts Discovered",
 	"field.hosts_empty_body":      "Start the local service or sync to discover hosts and agents.",
 	"field.host_meta":             "%d agents · %d sessions",
-	"field.encryption_show":       "Transport Encryption Details",
-	"field.encryption_hide":       "Hide Encryption Details",
-	"field.encryption_summary":    "End-to-end encrypted state sync (%s · Field %s)",
+	"field.encryption_show":       "Animus Sovereign Cipher Details",
+	"field.encryption_hide":       "Hide Cipher Details",
+	"field.encryption_summary":    "Animus Sovereign Cipher (%s · Field %s)",
 	"field.unit_meta":             "%s · depth %d · %d sessions",
 
 	// Panel 4: Memory & Approvals
@@ -377,7 +377,7 @@ var enCatalog = map[string]string{
 	"cmdk.open_settings":   "Open Settings (⌘,)",
 	"cmdk.panel_pulse":     "Open Panel: Pulse",
 	"cmdk.panel_changes":   "Open Panel: Changes",
-	"cmdk.panel_field":     "Open Panel: Field",
+	"cmdk.panel_field":     "Open Panel: Animus Field",
 	"cmdk.panel_approvals": "Open Panel: Approvals",
 
 	// Notices & Status Messages
