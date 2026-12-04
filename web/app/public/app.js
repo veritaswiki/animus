@@ -1,46 +1,89 @@
 /**
- * Animus Web Console SPA entry point (native zero-bundler ES Modules).
- * Coordinates state store, API/SSE/WS client, incremental views, and actions.
+ * Animus Flagship Web Console SPA entry point (zero-bundler native ES Modules).
+ * Thin orchestrator connecting preferences/i18n, layout drawers, fleet runtime,
+ * dual sidebars, streaming chat, Artifact drawer, Settings center, and ⌘K palette.
  */
 
+import { fetchPreferences, patchPreferences, postCreateEnrollment } from "./api.js";
+import { createFleetRuntime } from "./controllers/fleet-runtime.js";
 import {
-  consumeSseResponse,
-  fetchFleetAndAcl,
-  fetchHarnessApprovals,
-  fetchHostAgents,
-  openHarnessWebSocket,
-  postA2aFederate,
-  postApprovalDecision,
-  postCreateEnrollment,
-  postOpsControl,
-} from "./api.js";
-import { $, state } from "./store.js";
-import { initThemeToggle } from "./theme.js";
+  closeDrawers,
+  closePairModal,
+  isMobileViewport,
+  isNarrowDesktop,
+  mountStaticIcons,
+  openPairModal,
+  setComposerMode,
+  syncLayoutVisibility,
+  toggleLeftSidebar,
+  toggleRightWorkbench,
+  updateDemoButtons,
+  updateTopbarContext,
+} from "./controllers/layout.js";
+import { getLocale, onLocaleChange, setLanguagePreference, t } from "./i18n/index.js";
+import { $, saveLocalPreferences, state, syncActiveSessionSnapshot } from "./store.js";
+import { applyThemeMode } from "./theme.js";
 import {
   appendChatMessage,
-  appendSseLog,
   clearChatStream,
-  decodeStreamResponsePayload,
+  initChatStickyScroll,
+  rebuildChatForLocale,
+  refreshAllThinkingBlocks,
   renderChatStream,
 } from "./views/chat.js";
-import { copyTextWithFallback, hideAppBanner, showAppBanner } from "./views/feedback.js";
-import { renderFleet, setConnStatus } from "./views/fleet.js";
-import {
-  applyInspectorTab,
-  applyMobileView,
-  renderAclList,
-  renderAgentCardInspector,
-  renderApprovals,
-} from "./views/inspector.js";
+import { copyTextWithFallback } from "./views/feedback.js";
 import { createMeshActions } from "./views/mesh-actions.js";
-import { getSelectedAgentDescriptor, renderMeshTargetBar } from "./views/mesh.js";
+import { renderComposerDock, renderComposerThinkingToggle } from "./views/mesh.js";
 import { createNoemaActions } from "./views/noema-actions.js";
-import { renderNoemaField } from "./views/noema.js";
+import { closeSessionMenu, refreshConnIndicator, renderSessionsSidebar } from "./views/sidebar.js";
+import { createPacedStreamer } from "./views/streaming.js";
+import {
+  applyWorkbenchTab,
+  renderAllWorkbenchPanels,
+  renderChangesPanel,
+} from "./views/workbench.js";
 
-let cachedDemoTier2 = null;
+let stickyScroll = null;
+let noemaActions = null;
+let settingsModPromise = null;
+let cmdModPromise = null;
+let artifactModPromise = null;
+let cmdListenersReady = false;
+
+function loadSettingsMod() {
+  if (!settingsModPromise) settingsModPromise = import("./views/settings.js");
+  return settingsModPromise;
+}
+
+function loadCmdMod() {
+  if (!cmdModPromise) {
+    cmdModPromise = import("./views/command-palette.js").then((mod) => {
+      if (!cmdListenersReady) {
+        mod.initCommandPaletteListeners();
+        cmdListenersReady = true;
+      }
+      return mod;
+    });
+  }
+  return cmdModPromise;
+}
+
+function loadArtifactMod() {
+  if (!artifactModPromise) artifactModPromise = import("./views/artifact-drawer.js");
+  return artifactModPromise;
+}
+
+const pacedStreamFlush = createPacedStreamer(() => {
+  renderChatStream(handleGenUiAction);
+});
 
 function appendMessage(entry) {
   appendChatMessage(entry, handleGenUiAction);
+  syncActiveSessionSnapshot();
+}
+
+function persistInspectorVisible(next) {
+  void updatePreference({ inspectorVisible: next });
 }
 
 function getSelfPrHandlers() {
@@ -51,72 +94,213 @@ function getSelfPrHandlers() {
   };
 }
 
-function refreshApprovalsView() {
-  renderApprovals(decideApproval, getSelfPrHandlers());
+function refreshWorkbench() {
+  renderAllWorkbenchPanels({
+    onRollover: runtime.handleContextRollover,
+    onDecideApproval: runtime.decideApproval,
+    selfPrHandlers: getSelfPrHandlers(),
+    noemaHandlers: {
+      ...(noemaActions || {}),
+      onSelectHostAgent: (hostId, agent) => {
+        state.selectedAgentId = agent.agentId;
+        state.selectedProvider = agent.provider;
+        void runtime.selectHarness(hostId, agent);
+      },
+    },
+  });
 }
 
-function refreshMeshBar() {
-  renderMeshTargetBar({
-    onSelectHost: (hostId) => void selectHarness(hostId),
+function refreshComposer() {
+  renderComposerDock({
+    onSelectHost: (hostId) => void runtime.selectHarness(hostId),
     onSelectAgent: (agent) => {
       state.selectedAgentId = agent.agentId;
       state.selectedProvider = agent.provider;
-      refreshFleetView();
+      refreshWorkbench();
     },
   });
 }
 
-function refreshFleetView() {
-  renderFleet({
-    onSelectHarness: (hostId) => void selectHarness(hostId),
-    onSelectAgent: (hostId, agent) => {
-      state.selectedAgentId = agent.agentId;
-      state.selectedProvider = agent.provider;
-      void selectHarness(hostId, agent);
+function refreshSidebar() {
+  renderSessionsSidebar({
+    onSelectSession: (sess) => void switchToSession(sess),
+    onRenameSession: (sess) => {
+      const next = window.prompt(t("sidebar.renamePrompt"), sess.title || sess.id);
+      if (!next || !next.trim()) return;
+      sess.title = next.trim();
+      refreshSidebar();
+      updateTopbarContext();
     },
-    onTriggerOps: triggerOpsControl,
-    onMobileOpenChat: () => applyMobileView("chat"),
+    onForkSession: (sess) => {
+      void switchToSession(sess).then(() => executeMeshAction("fork", ""));
+    },
+    onHotReloadSession: () => void handleHotReload(null),
+    onOpsStatusSession: (sess) => {
+      const h = state.harnesses.find((x) => x.harnessId === (sess.hostId || state.selectedHarnessId));
+      if (h) void runtime.triggerOpsControl(h, "ops.status");
+    },
+    onReconnectSession: () => void runtime.connectHarnessWebSocket(),
+    onArchiveSession: (sess) => {
+      state.sessions = state.sessions.filter((s) => s.id !== sess.id);
+      if (state.activeSessionId === sess.id) {
+        if (state.sessions.length > 0) {
+          void switchToSession(state.sessions[0]);
+        } else {
+          state.activeSessionId = `sess-${Date.now()}`;
+          clearChatStream(handleGenUiAction);
+        }
+      }
+      refreshSidebar();
+      updateTopbarContext();
+    },
   });
-  refreshMeshBar();
+  refreshConnIndicator();
+  updateTopbarContext();
 }
 
-function handleStreamPayload(harnessId, payload) {
-  decodeStreamResponsePayload(harnessId, payload, {
-    onAppend: appendMessage,
-    onApprovalNeeded: () => {
-      if (state.selectedHarnessId) void refreshApprovals(state.selectedHarnessId);
+const runtime = createFleetRuntime({
+  appendMessage,
+  handleGenUiAction,
+  pacedStreamFlush,
+  getStickyScroll: () => stickyScroll,
+  refreshSidebar,
+  refreshComposer,
+  refreshWorkbench,
+  getNoemaActions: () => noemaActions,
+});
+
+const { handleSelfPrDecision, handleHotReload, executeMeshAction } = createMeshActions({
+  appendMessage,
+  decideApproval: runtime.decideApproval,
+  refreshWorkbench,
+  refreshSidebar,
+  onRetryLive: () => void runtime.loadLiveFleet(),
+  onOpenDemo: () => void runtime.enableDemoMode(true),
+});
+
+noemaActions = createNoemaActions({
+  appendMessage,
+  refreshFieldView: () => refreshWorkbench(),
+  onRetryLive: () => void runtime.loadLiveFleet(),
+  onOpenDemo: () => void runtime.enableDemoMode(true),
+});
+
+async function updatePreference(patch, { syncServer = true } = {}) {
+  state.preferences = { ...state.preferences, ...patch };
+  saveLocalPreferences(state.preferences);
+
+  if (patch.theme !== undefined) {
+    applyThemeMode(state.preferences.theme);
+  }
+  if (patch.language !== undefined) {
+    await setLanguagePreference(state.preferences.language);
+  }
+  if (patch.thinkingDisplay !== undefined) {
+    document.documentElement.setAttribute("data-thinking-display", state.preferences.thinkingDisplay);
+    refreshAllThinkingBlocks();
+    renderComposerThinkingToggle();
+  }
+  if (patch.inspectorVisible !== undefined) {
+    document.documentElement.setAttribute(
+      "data-inspector",
+      state.preferences.inspectorVisible ? "visible" : "hidden",
+    );
+    syncLayoutVisibility();
+  }
+
+  if (syncServer && !state.demoMode) {
+    void patchPreferences(patch);
+  }
+}
+
+async function switchToSession(sess) {
+  if (!sess) return;
+  syncActiveSessionSnapshot();
+  state.activeSessionId = sess.id;
+  state.messages = Array.isArray(sess.messages) ? sess.messages : [];
+  state.touchedFiles = Array.isArray(sess.touchedFiles) ? sess.touchedFiles : [];
+  state.memoryItems = Array.isArray(sess.memoryItems) ? sess.memoryItems : [];
+  if (sess.contextMeter) state.contextMeter = { ...sess.contextMeter };
+  if (sess.hostId && state.harnesses.some((h) => h.harnessId === sess.hostId)) {
+    state.selectedHarnessId = sess.hostId;
+  }
+  if (isMobileViewport()) closeDrawers();
+  refreshSidebar();
+  refreshComposer();
+  refreshWorkbench();
+  rebuildChatForLocale(handleGenUiAction);
+}
+
+function createNewSession() {
+  syncActiveSessionSnapshot();
+  const hostId = state.selectedHarnessId || state.harnesses[0]?.harnessId || "local";
+  const host = state.harnesses.find((h) => h.harnessId === hostId);
+  const sess = {
+    id: `sess-${Date.now().toString(36)}`,
+    title: t("sidebar.newSession"),
+    hostId,
+    channel: host?.channel || "dev",
+    branch: "main",
+    status: "ok",
+    updatedAt: Date.now(),
+    messages: [],
+    touchedFiles: [],
+    memoryItems: [],
+    contextMeter: {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      contextWindowTokens: 200_000,
+      memoryFrameBytes: 640,
+      memoryFrameLimit: 3_072,
+      avgLatencyMs: 0,
+      rolloverRecommended: false,
+      turn: 0,
     },
-  });
+  };
+  state.sessions.unshift(sess);
+  void switchToSession(sess);
+  $("chat-input")?.focus();
 }
 
 async function handleGenUiAction(evt) {
-  if (evt.actionId === "demo.tier2") {
-    if (!cachedDemoTier2) {
-      const mod = await import("./demo-fixtures.js");
-      cachedDemoTier2 = mod.createDemoFixtures(location.origin).tier2Widget;
+  if (evt.actionId === "app.openDemo") return runtime.enableDemoMode(true);
+  if (evt.actionId === "app.openPair") return openPairModal();
+  if (evt.actionId === "demo.stream") return runtime.triggerDemoStream();
+  if (evt.actionId === "artifact.open") {
+    const mod = await loadArtifactMod();
+    mod.openArtifactDrawer(evt.payload, handleGenUiAction);
+    return;
+  }
+  if (evt.actionId === "tool.inspect") {
+    state.selectedToolStep = evt.payload?.step || null;
+    applyWorkbenchTab("changes");
+    renderChangesPanel();
+    if (isNarrowDesktop() || !state.preferences.inspectorVisible) {
+      toggleRightWorkbench(persistInspectorVisible, true);
     }
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: state.selectedHarnessId || "cloud-dev",
-      tier2: cachedDemoTier2,
-      ts: Date.now(),
-    });
+    return;
+  }
+  if (evt.actionId === "demo.tier2") {
+    let widget = runtime.getCachedDemoTier2();
+    if (!widget) {
+      const mod = await import("./demo-fixtures.js");
+      widget = mod.createDemoFixtures(location.origin, getLocale()).tier2Widget;
+    }
+    const mod = await loadArtifactMod();
+    mod.openArtifactDrawer({ kind: "widget", widget }, handleGenUiAction);
     return;
   }
   if (evt.actionId.startsWith("selfpr.inspect:")) {
-    document.querySelector(".workbench")?.classList.remove("tablet-show-fleet");
-    if (window.innerWidth <= 768) {
-      applyMobileView("approvals");
-    } else {
-      applyInspectorTab("approvals");
+    applyWorkbenchTab("approvals");
+    if (isNarrowDesktop() || !state.preferences.inspectorVisible) {
+      toggleRightWorkbench(persistInspectorVisible, true);
     }
-    $("inspector-self-pr-list")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
     return;
   }
   if (evt.actionId.startsWith("selfpr.approve:") || evt.actionId.startsWith("selfpr.reject:")) {
     const decision = evt.actionId.startsWith("selfpr.approve:") ? "approve" : "reject";
-    const run = evt.payload?.run;
-    if (run) await handleSelfPrDecision(run, decision);
+    if (evt.payload?.run) await handleSelfPrDecision(evt.payload.run, decision);
     return;
   }
   if (evt.actionId.startsWith("selfpr.hot_reload:")) {
@@ -125,496 +309,276 @@ async function handleGenUiAction(evt) {
   }
   if (evt.actionId.startsWith("approve:") || evt.actionId.startsWith("reject:")) {
     const [decision, id] = evt.actionId.split(":");
-    await decideApproval(id, decision === "approve" ? "approve" : "reject", "");
+    await runtime.decideApproval(id, decision === "approve" ? "approve" : "reject", "");
     return;
   }
   if (evt.actionId === "ops.status") {
     const h = state.harnesses.find((x) => x.harnessId === state.selectedHarnessId);
-    if (h) await triggerOpsControl(h, "ops.status");
+    if (h) await runtime.triggerOpsControl(h, "ops.status");
     return;
   }
   appendMessage({
     role: "ROLE_AGENT",
-    harnessId: state.selectedHarnessId || "hub",
-    text: `Host received ${evt.fromTier2 ? "Tier 2 sandboxed postMessage" : "Tier 1"} action '${evt.actionId}' with payload ${JSON.stringify(evt.payload)}.`,
+    authorLabel: state.selectedHarnessId || t("chat.assistant"),
+    text: t("demo.actionAck", { action: evt.actionId, target: state.selectedHarnessId || "workspace" }),
     ts: Date.now(),
   });
 }
 
-async function refreshApprovals(harnessId) {
-  try {
-    const approvals = await fetchHarnessApprovals(harnessId);
-    if (approvals) {
-      state.approvals = approvals;
-      refreshApprovalsView();
-    }
-  } catch {
-    // Ignore transient network errors
-  }
-}
-
-async function refreshHostAgents(harnessId) {
-  if (!harnessId || state.demoMode) return;
-  try {
-    const agents = await fetchHostAgents(harnessId);
-    if (agents) {
-      state.hostAgents[harnessId] = agents;
-      refreshFleetView();
-    }
-  } catch {
-    // Ignore transient network errors
-  }
-}
-
-async function selectHarness(harnessId, explicitAgent = null) {
-  state.selectedHarnessId = harnessId;
-  if (explicitAgent) {
-    state.selectedAgentId = explicitAgent.agentId;
-    state.selectedProvider = explicitAgent.provider;
-  } else {
-    const selected = getSelectedAgentDescriptor();
-    state.selectedAgentId = selected?.agentId || null;
-    state.selectedProvider = selected?.provider || "antigravity";
-  }
-  const h = state.harnesses.find((x) => x.harnessId === harnessId);
-  $("active-harness-title").textContent = h ? `${h.displayName} (${h.harnessId})` : harnessId;
-  const badge = $("active-channel-badge");
-  if (h) {
-    badge.classList.remove("hidden", "pill-dev", "pill-stable");
-    badge.classList.add(h.channel === "dev" ? "pill-dev" : "pill-stable");
-    badge.textContent = h.channel.toUpperCase();
-  }
-  refreshFleetView();
-  renderAgentCardInspector();
-  if (!state.demoMode && harnessId) {
-    await Promise.all([refreshApprovals(harnessId), refreshHostAgents(harnessId)]);
-  }
-}
-
-const { handleSelfPrDecision, handleHotReload, executeMeshAction } = createMeshActions({
-  appendMessage,
-  decideApproval,
-  refreshApprovalsView,
-  onRetryLive: () => void loadLiveFleet(),
-  onOpenDemo: () => void enableDemoMode(true),
-});
-
-let noemaActions = null;
-function refreshNoemaView() {
-  renderNoemaField(noemaActions || {});
-}
-noemaActions = createNoemaActions({
-  appendMessage,
-  refreshNoemaView,
-  onRetryLive: () => void loadLiveFleet(),
-  onOpenDemo: () => void enableDemoMode(true),
-});
-
-async function decideApproval(approvalId, decision, reason) {
-  if (state.demoMode) {
-    const target = state.approvals.find((a) => a.approvalId === approvalId);
-    if (target) target.status = decision === "approve" ? "approved" : "rejected";
-    refreshApprovalsView();
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: state.selectedHarnessId || "cloud-dev",
-      state: decision === "approve" ? "TASK_STATE_COMPLETED" : "TASK_STATE_REJECTED",
-      text: `[Demo] Signed Hub Ed25519 Attestation for ${approvalId} (${decision.toUpperCase()}) and resumed task via A2A SendStreamingMessage.`,
-      ts: Date.now(),
-    });
-    return;
-  }
-  if (!state.selectedHarnessId) return;
-  const { ok, status, data } = await postApprovalDecision(
-    state.selectedHarnessId,
-    approvalId,
-    decision,
-    reason,
-  );
-  if (!ok) {
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: state.selectedHarnessId,
-      state: "TASK_STATE_FAILED",
-      text: data.error?.message || data.error || `Approval failed (${status})`,
-      ts: Date.now(),
-    });
-    return;
-  }
-  await refreshApprovals(state.selectedHarnessId);
-}
-
-async function triggerOpsControl(harness, op) {
-  let releaseTag;
-  if (op === "ops.deploy" && harness.channel === "stable") {
-    releaseTag = window.prompt(
-      "Stable channel requires a signed GitHub Release SemVer tag (e.g. v0.3.0):",
-      "v0.3.0",
-    );
-    if (!releaseTag) return;
-  } else if (op !== "ops.status") {
-    if (!window.confirm(`Send ${op} to ${harness.harnessId} (${harness.channel})?`)) return;
-  }
-
-  if (state.demoMode) {
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: harness.harnessId,
-      state: "TASK_STATE_WORKING",
-      text: `[Demo] Dispatched ${op}${releaseTag ? ` (${releaseTag})` : ""} to ${harness.harnessId} over A2A ops-control/v1.`,
-      ts: Date.now(),
-    });
-    return;
-  }
-
-  const res = await postOpsControl(harness.harnessId, { op, releaseTag });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    appendMessage({
-      role: "ROLE_AGENT",
-      harnessId: harness.harnessId,
-      state: "TASK_STATE_FAILED",
-      text: err.error?.message || err.error || `Ops request failed (${res.status})`,
-      ts: Date.now(),
-    });
-    return;
-  }
-  await consumeSseResponse(res, (frame) => handleStreamPayload(harness.harnessId, frame));
-}
-
-async function connectHarnessWebSocket() {
-  if (state.demoMode || !state.selectedHarnessId) return;
-  if (state.sessionWsHandle) {
-    state.sessionWsHandle.close();
-    state.sessionWsHandle = null;
-  }
-  const harnessId = state.selectedHarnessId;
-  state.sessionWsHandle = await openHarnessWebSocket(harnessId, {
-    onAuthError: () => setConnStatus("Auth Required", false),
-    onOpen: (id) => setConnStatus(`WS · ${id}`, true),
-    onClose: () => setConnStatus("WS Closed", false),
-    onFrame: (id, frame) => {
-      if (state.selectedHarnessId !== id) return;
-      if (frame.type === "session.snapshot") {
-        if (Array.isArray(frame.agents)) {
-          state.hostAgents[id] = frame.agents;
-          refreshFleetView();
-        }
-        state.approvals = frame.pendingApprovals || [];
-        refreshApprovalsView();
-      } else if (frame.type === "presence.update" || frame.type === "card.update") {
-        if (Array.isArray(frame.agents)) {
-          state.hostAgents[id] = frame.agents;
-          refreshFleetView();
-        }
-      } else if (frame.type === "a2a.stream_event") {
-        handleStreamPayload(id, frame.payload);
-      } else if (frame.type === "approval.requested") {
-        void refreshApprovals(id);
-      } else if (
-        frame.type === "noema.topology" ||
-        frame.type === "noema.control_applied" ||
-        frame.type === "noema.envelope_relayed"
-      ) {
-        void noemaActions.refreshNoemaTopology();
-      }
+function getSettingsHandlers() {
+  return {
+    onUpdatePreference: (patch) => updatePreference(patch),
+    onToggleDemo: () => runtime.enableDemoMode(!state.demoMode),
+    onOpenPair: openPairModal,
+    onJumpApprovals: () => {
+      applyWorkbenchTab("approvals");
+      toggleRightWorkbench(persistInspectorVisible, true);
     },
+    onRunFederation: runtime.handleRunFederation,
+  };
+}
+
+function getCommandPaletteHandlers() {
+  return {
+    onNewSession: createNewSession,
+    onSelectSession: (sess) => void switchToSession(sess),
+    onSelectHost: (hostId) => void runtime.selectHarness(hostId),
+    onSelectHostAgent: (hostId, ag) => {
+      state.selectedAgentId = ag.agentId;
+      state.selectedProvider = ag.provider;
+      void runtime.selectHarness(hostId, ag);
+    },
+    onRunStreamDemo: () => void runtime.triggerDemoStream(),
+    onToggleDemo: () => void runtime.enableDemoMode(!state.demoMode),
+    onHotReload: () => void handleHotReload(null),
+    onMitosisUpgrade: () => void noemaActions.onMitosis(false),
+    onSpawnUnit: () => void noemaActions.onSpawn(1, "fork"),
+    onToggleStress: () => void runtime.enableDemoMode(true, { stress: !state.stressMode }),
+    onUpdatePreference: (patch) => void updatePreference(patch),
+    onToggleLeftSidebar: toggleLeftSidebar,
+    onToggleWorkbench: () => toggleRightWorkbench(persistInspectorVisible),
+    onOpenSettings: () => void loadSettingsMod().then((m) => m.openSettingsModal(getSettingsHandlers())),
+    onOpenPair: openPairModal,
+  };
+}
+
+function wireEvents() {
+  stickyScroll = initChatStickyScroll();
+
+  $("sidebar-toggle-btn")?.addEventListener("click", toggleLeftSidebar);
+  $("workbench-toggle-btn")?.addEventListener("click", () => toggleRightWorkbench(persistInspectorVisible));
+  $("drawer-backdrop")?.addEventListener("click", () => {
+    closeDrawers();
+    if (artifactModPromise) void artifactModPromise.then((m) => m.closeArtifactDrawer());
   });
-}
-
-function setComposerMode(mode) {
-  const next = mode === "steer" ? "steer" : "prompt";
-  state.composerMode = next;
-  document.querySelectorAll("[data-mesh-mode]").forEach((btn) => {
-    const isActive = btn.dataset.meshMode === next;
-    btn.classList.toggle("active", isActive);
-    btn.setAttribute("aria-pressed", String(isActive));
+  $("artifact-close-btn")?.addEventListener("click", () => {
+    if (artifactModPromise) void artifactModPromise.then((m) => m.closeArtifactDrawer());
+    else closeDrawers();
   });
-  const input = $("chat-input");
-  if (input) {
-    input.placeholder =
-      next === "steer"
-        ? "Send mid-turn Steer guidance to active remote session..."
-        : "Send prompt to selected remote ACP agent...";
-  }
-}
+  $("new-session-btn")?.addEventListener("click", createNewSession);
+  $("demo-toggle-btn")?.addEventListener("click", () => void runtime.enableDemoMode(!state.demoMode));
+  $("stream-demo-btn")?.addEventListener("click", () => void runtime.triggerDemoStream());
+  $("cmd-open-btn")?.addEventListener("click", () =>
+    void loadCmdMod().then((m) => m.openCommandPalette(getCommandPaletteHandlers())),
+  );
+  $("settings-open-btn")?.addEventListener("click", () =>
+    void loadSettingsMod().then((m) => m.openSettingsModal(getSettingsHandlers())),
+  );
+  $("settings-close-btn")?.addEventListener("click", () =>
+    $("settings-modal")?.classList.remove("open"),
+  );
+  $("conn-status-btn")?.addEventListener("click", () =>
+    void loadSettingsMod().then((m) => m.openSettingsModal(getSettingsHandlers())),
+  );
 
-function resetLiveState() {
-  if (state.sessionWsHandle) {
-    state.sessionWsHandle.close();
-    state.sessionWsHandle = null;
-  }
-  state.harnesses = [];
-  state.hostAgents = {};
-  state.selectedHarnessId = null;
-  state.selectedAgentId = null;
-  state.selectedProvider = "antigravity";
-  state.approvals = [];
-  state.selfPrRuns = [];
-  state.aclRules = [];
-  state.noemaTopology = null;
-  state.noemaShowAllLoci = false;
-  state.noemaBusy = false;
-  setComposerMode("prompt");
-  const titleEl = $("active-harness-title");
-  if (titleEl) titleEl.textContent = "Select a Harness";
-  const badge = $("active-channel-badge");
-  if (badge) badge.classList.add("hidden");
-  const sseLog = $("a2a-sse-log");
-  if (sseLog) sseLog.textContent = "";
-  clearChatStream(handleGenUiAction);
-  refreshFleetView();
-  refreshApprovalsView();
-  refreshNoemaView();
-  renderAgentCardInspector();
-  renderAclList();
-}
+  $("settings-modal")?.addEventListener("click", (ev) => {
+    if (ev.target === $("settings-modal")) $("settings-modal")?.classList.remove("open");
+  });
+  $("cmd-modal")?.addEventListener("click", (ev) => {
+    if (ev.target === $("cmd-modal")) $("cmd-modal")?.classList.remove("open");
+  });
+  $("pair-modal")?.addEventListener("click", (ev) => {
+    if (ev.target === $("pair-modal")) closePairModal();
+  });
+  $("settings-search")?.addEventListener("input", (ev) => {
+    void loadSettingsMod().then((m) => m.renderSettingsBody(ev.target.value, getSettingsHandlers()));
+  });
 
-async function loadLiveFleet() {
-  try {
-    const result = await fetchFleetAndAcl();
-    if (!result.ok) {
-      state.demoMode = false;
-      $("demo-toggle-btn").textContent = "Demo Preview";
-      resetLiveState();
-      const isAuth = result.status === 401 || result.status === 403;
-      setConnStatus(isAuth ? "Sign In Required" : `HTTP ${result.status}`, false);
-      showAppBanner({
-        severity: isAuth ? "warn" : "error",
-        title: isAuth
-          ? `HTTP ${result.status} — Sign In Required`
-          : `HTTP ${result.status} — Relay Hub Error`,
-        detail: result.error || "Unable to reach /api/v1/harnesses.",
-        onRetry: () => void loadLiveFleet(),
-        onOpenDemo: () => void enableDemoMode(true),
+  document.querySelectorAll("[data-channel-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.channelFilter = btn.dataset.channelFilter || "all";
+      document.querySelectorAll("[data-channel-filter]").forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", String(active));
       });
-      return;
-    }
-
-    hideAppBanner();
-    state.demoMode = false;
-    $("demo-toggle-btn").textContent = "Demo Preview";
-    state.harnesses = result.harnesses;
-    state.hostAgents = {};
-    for (const h of result.harnesses) {
-      if (Array.isArray(h.agents)) state.hostAgents[h.harnessId] = h.agents;
-    }
-    state.aclRules = result.aclRules;
-    setConnStatus("Live Hub", true);
-
-    if (state.harnesses.length === 0) {
-      state.selectedHarnessId = null;
-      state.selectedAgentId = null;
-      state.selectedProvider = "antigravity";
-      state.approvals = [];
-      state.selfPrRuns = [];
-      const titleEl = $("active-harness-title");
-      if (titleEl) titleEl.textContent = "Select a Harness";
-      $("active-channel-badge")?.classList.add("hidden");
-      refreshFleetView();
-      refreshApprovalsView();
-      void noemaActions.refreshNoemaTopology();
-      renderAgentCardInspector();
-      renderAclList();
-      renderChatStream(handleGenUiAction);
-      return;
-    }
-
-    refreshFleetView();
-    renderAclList();
-    void noemaActions.refreshNoemaTopology();
-    if (
-      !state.selectedHarnessId ||
-      !state.harnesses.some((h) => h.harnessId === state.selectedHarnessId)
-    ) {
-      await selectHarness(state.harnesses[0].harnessId);
-    } else {
-      refreshApprovalsView();
-      renderAgentCardInspector();
-    }
-    renderChatStream(handleGenUiAction);
-  } catch (err) {
-    state.demoMode = false;
-    $("demo-toggle-btn").textContent = "Demo Preview";
-    resetLiveState();
-    setConnStatus("Network Error", false);
-    showAppBanner({
-      severity: "error",
-      title: "Network Error — Relay Hub Unreachable",
-      detail: err instanceof Error ? err.message : "Failed to fetch live fleet.",
-      onRetry: () => void loadLiveFleet(),
-      onOpenDemo: () => void enableDemoMode(true),
+      refreshSidebar();
     });
-  }
-}
-
-async function enableDemoMode(on) {
-  state.demoMode = on;
-  $("demo-toggle-btn").textContent = on ? "Exit Demo" : "Demo Preview";
-  if (on) {
-    hideAppBanner();
-    const { createDemoFixtures } = await import("./demo-fixtures.js");
-    const fixtures = createDemoFixtures(location.origin);
-    cachedDemoTier2 = fixtures.tier2Widget;
-    state.harnesses = fixtures.harnesses;
-    state.hostAgents = {};
-    for (const h of fixtures.harnesses) {
-      if (Array.isArray(h.agents)) state.hostAgents[h.harnessId] = h.agents;
-    }
-    state.approvals = fixtures.approvals;
-    state.selfPrRuns = fixtures.selfPrRuns || [];
-    state.aclRules = fixtures.aclRules;
-    state.messages = fixtures.messages;
-    state.noemaTopology = fixtures.noemaTopology || null;
-    state.noemaShowAllLoci = false;
-    state.noemaBusy = false;
-    setConnStatus("Demo Preview", true);
-    await selectHarness("cloud-dev");
-    refreshApprovalsView();
-    refreshNoemaView();
-    renderAclList();
-    renderChatStream(handleGenUiAction);
-  } else {
-    hideAppBanner();
-    resetLiveState();
-    await loadLiveFleet();
-  }
-}
-
-// Wire theme & UI event listeners
-initThemeToggle("theme-toggle-btn", "animus-theme");
-
-document.querySelectorAll("[data-channel-filter]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    state.channelFilter = btn.dataset.channelFilter;
-    document.querySelectorAll("[data-channel-filter]").forEach((b) =>
-      b.classList.toggle("active", b === btn),
-    );
-    refreshFleetView();
   });
-});
 
-document.querySelectorAll("[data-mobile-view]").forEach((btn) => {
-  btn.addEventListener("click", () => applyMobileView(btn.dataset.mobileView));
-});
-
-document.querySelectorAll("[data-inspector-tab]").forEach((btn) => {
-  btn.addEventListener("click", () => applyInspectorTab(btn.dataset.inspectorTab));
-});
-
-$("demo-toggle-btn").addEventListener("click", () => void enableDemoMode(!state.demoMode));
-$("refresh-btn").addEventListener("click", () => {
-  if (!state.demoMode) void loadLiveFleet();
-});
-$("connect-ws-btn").addEventListener("click", () => void connectHarnessWebSocket());
-$("tablet-fleet-btn")?.addEventListener("click", () => {
-  const wb = document.querySelector(".workbench");
-  if (!wb) return;
-  const showingFleet = wb.classList.toggle("tablet-show-fleet");
-  const btn = $("tablet-fleet-btn");
-  if (btn) btn.textContent = showingFleet ? "Inspector" : "Fleet";
-});
-
-$("chat-form").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const input = $("chat-input");
-  const text = input.value.trim();
-  if (!text) return;
-  input.value = "";
-  await executeMeshAction(state.composerMode || "prompt", text);
-});
-
-document.querySelectorAll("[data-mesh-mode]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const mode = btn.dataset.meshMode;
-    if (!mode) return;
-    setComposerMode(mode);
-    $("chat-input")?.focus();
+  document.querySelectorAll("[data-animus-panel]").forEach((btn) => {
+    btn.addEventListener("click", () => applyWorkbenchTab(btn.dataset.animusPanel));
   });
-});
 
-document.querySelectorAll("[data-mesh-action]").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    const action = btn.dataset.meshAction;
-    if (!action) return;
+  $("composer-thinking-btn")?.addEventListener("click", () => {
+    const order = ["auto_collapse", "always_hide", "always_expand"];
+    const next = order[(order.indexOf(state.preferences.thinkingDisplay) + 1) % order.length];
+    void updatePreference({ thinkingDisplay: next });
+  });
+
+  $("chat-form")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
     const input = $("chat-input");
-    const text = input ? input.value.trim() : "";
-    await executeMeshAction(action, text);
+    const text = input?.value?.trim() || "";
+    if (!text) return;
+    input.value = "";
+    stickyScroll?.pinAndScroll({ smooth: false });
+    await executeMeshAction(state.composerMode || "prompt", text);
   });
-});
 
-$("a2a-dispatch-btn").addEventListener("click", async () => {
-  const sourceHarnessId = $("a2a-source").value;
-  const targetHarnessId = $("a2a-target").value;
-  const prompt = $("a2a-prompt").value.trim();
-  if (!targetHarnessId || !prompt) return;
-  $("a2a-sse-log").textContent = "";
+  $("chat-input")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      $("chat-form")?.requestSubmit?.();
+    }
+  });
 
-  if (state.demoMode) {
-    appendSseLog(JSON.stringify({ task: { id: "fed-task-1", status: { state: "TASK_STATE_WORKING" } } }));
-    appendSseLog(
-      JSON.stringify({
-        statusUpdate: {
-          taskId: "fed-task-1",
-          contextId: "fed-ctx-1",
-          status: {
-            state: "TASK_STATE_COMPLETED",
-            message: {
-              messageId: "m-1",
-              role: "ROLE_AGENT",
-              parts: [{ text: `${sourceHarnessId} → ${targetHarnessId}: ${prompt}` }],
-            },
-          },
-        },
-      }),
-    );
-    return;
-  }
+  document.querySelectorAll("[data-mesh-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.meshMode) setComposerMode(btn.dataset.meshMode);
+      $("chat-input")?.focus();
+    });
+  });
 
-  const res = await postA2aFederate(sourceHarnessId, targetHarnessId, prompt);
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    appendSseLog(`ERROR ${res.status}: ${err.error?.message || err.error || "failed"}`);
-    return;
-  }
-  await consumeSseResponse(res, (frame) => handleStreamPayload(targetHarnessId, frame), appendSseLog);
-});
+  document.querySelectorAll("[data-mesh-action]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const action = btn.dataset.meshAction;
+      if (!action) return;
+      const text = $("chat-input")?.value?.trim() || "";
+      await executeMeshAction(action, text);
+    });
+  });
 
-$("pair-open-btn").addEventListener("click", () => {
-  $("pair-modal").classList.remove("hidden");
-  $("pair-result").classList.add("hidden");
-});
-$("pair-close-btn").addEventListener("click", () => $("pair-modal").classList.add("hidden"));
-$("pair-copy-btn")?.addEventListener("click", async () => {
-  const cmdEl = $("pair-command");
-  const cmd = cmdEl?.textContent || "";
-  if (!cmd) return;
-  const outcome = await copyTextWithFallback(cmd, cmdEl);
-  const btn = $("pair-copy-btn");
-  if (!btn || outcome === "empty") return;
-  btn.textContent = outcome === "copied" ? "Copied" : "Selected — Press Ctrl/Cmd+C";
-  setTimeout(() => {
-    btn.textContent = "Copy";
-  }, outcome === "copied" ? 1400 : 2200);
-});
-$("pair-generate-btn").addEventListener("click", async () => {
-  const channel = $("pair-channel").value;
-  const suggestedId = $("pair-suggested-id").value.trim() || undefined;
-  if (state.demoMode) {
-    $("pair-command").textContent =
-      `animus relay enroll --hub ${location.origin} --channel ${channel}${suggestedId ? ` --id ${suggestedId}` : ""} --token <one-time-demo-token>`;
+  $("pair-close-btn")?.addEventListener("click", closePairModal);
+  $("pair-copy-btn")?.addEventListener("click", async () => {
+    const cmdEl = $("pair-command");
+    const cmd = cmdEl?.textContent || "";
+    if (!cmd) return;
+    const outcome = await copyTextWithFallback(cmd, cmdEl);
+    const btn = $("pair-copy-btn");
+    if (!btn || outcome === "empty") return;
+    btn.textContent = outcome === "copied" ? t("chat.copied") : t("chat.copyManual");
+    setTimeout(() => {
+      btn.textContent = t("chat.copy");
+    }, 1500);
+  });
+  $("pair-generate-btn")?.addEventListener("click", async () => {
+    const channel = $("pair-channel").value;
+    const suggestedId = $("pair-suggested-id").value.trim() || undefined;
+    if (state.demoMode) {
+      $("pair-command").textContent =
+        `animus relay enroll --hub ${location.origin} --channel ${channel}${suggestedId ? ` --id ${suggestedId}` : ""} --token <one-time-demo-token>`;
+      $("pair-result").classList.remove("hidden");
+      return;
+    }
+    const { ok, status, data } = await postCreateEnrollment(channel, suggestedId);
+    $("pair-command").textContent = ok
+      ? `animus relay enroll --hub ${location.origin} --channel ${data.channel}${data.suggestedId ? ` --id ${data.suggestedId}` : ""} --token ${data.token}`
+      : `ERROR (${status}): ${data.error || "failed"}`;
     $("pair-result").classList.remove("hidden");
-    return;
-  }
-  const { ok, status, data } = await postCreateEnrollment(channel, suggestedId);
-  if (!ok) {
-    $("pair-command").textContent = `ERROR: ${data.error || `Failed to create enrollment token (${status})`}`;
-    $("pair-result").classList.remove("hidden");
-    return;
-  }
-  $("pair-command").textContent =
-    `animus relay enroll --hub ${location.origin} --channel ${data.channel}${data.suggestedId ? ` --id ${data.suggestedId}` : ""} --token ${data.token}`;
-  $("pair-result").classList.remove("hidden");
-});
+  });
 
-void loadLiveFleet();
+  document.addEventListener("click", (ev) => {
+    if (!ev.target.closest?.("#session-menu") && !ev.target.closest?.(".session-more-btn")) {
+      closeSessionMenu();
+    }
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    const mod = ev.metaKey || ev.ctrlKey;
+    if (mod && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      if ($("cmd-modal")?.classList.contains("open")) $("cmd-modal")?.classList.remove("open");
+      else void loadCmdMod().then((m) => m.openCommandPalette(getCommandPaletteHandlers()));
+      return;
+    }
+    if (mod && ev.key === ",") {
+      ev.preventDefault();
+      if ($("settings-modal")?.classList.contains("open")) $("settings-modal")?.classList.remove("open");
+      else void loadSettingsMod().then((m) => m.openSettingsModal(getSettingsHandlers()));
+      return;
+    }
+    if (mod && ev.shiftKey && (ev.key === "\\" || ev.key === "|")) {
+      ev.preventDefault();
+      toggleRightWorkbench(persistInspectorVisible);
+      return;
+    }
+    if (ev.key === "Escape") {
+      closeSessionMenu();
+      $("cmd-modal")?.classList.remove("open");
+      $("settings-modal")?.classList.remove("open");
+      closePairModal();
+      closeDrawers();
+      if (artifactModPromise) void artifactModPromise.then((m) => m.closeArtifactDrawer());
+    }
+  });
+
+  onLocaleChange(() => {
+    updateDemoButtons();
+    setComposerMode(state.composerMode);
+    refreshSidebar();
+    refreshComposer();
+    refreshWorkbench();
+    rebuildChatForLocale(handleGenUiAction);
+    if (artifactModPromise) {
+      void artifactModPromise.then((m) => m.refreshArtifactDrawerLocale(handleGenUiAction));
+    }
+    if ($("settings-modal")?.classList.contains("open") && settingsModPromise) {
+      void settingsModPromise.then((m) =>
+        m.renderSettingsBody($("settings-search")?.value || "", getSettingsHandlers()),
+      );
+    }
+  });
+}
+
+async function boot() {
+  mountStaticIcons();
+  applyThemeMode(state.preferences.theme);
+  await setLanguagePreference(state.preferences.language);
+  document.documentElement.setAttribute("data-thinking-display", state.preferences.thinkingDisplay);
+  syncLayoutVisibility();
+  wireEvents();
+  applyWorkbenchTab("pulse");
+
+  const params = new URLSearchParams(location.search);
+  const wantStress = params.get("break_ui") === "1";
+  const wantDemo = params.get("demo") === "1" || wantStress;
+
+  if (wantDemo) {
+    await runtime.enableDemoMode(true, { stress: wantStress });
+    return;
+  }
+
+  void fetchPreferences().then(async (remote) => {
+    if (!remote || typeof remote !== "object") return;
+    const patch = {};
+    if (remote.language && remote.language !== state.preferences.language) patch.language = remote.language;
+    if (remote.theme && remote.theme !== state.preferences.theme) patch.theme = remote.theme;
+    if (remote.thinkingDisplay && remote.thinkingDisplay !== state.preferences.thinkingDisplay) {
+      patch.thinkingDisplay = remote.thinkingDisplay;
+    }
+    if (
+      typeof remote.inspectorVisible === "boolean" &&
+      remote.inspectorVisible !== state.preferences.inspectorVisible
+    ) {
+      patch.inspectorVisible = remote.inspectorVisible;
+    }
+    if (Object.keys(patch).length > 0) {
+      await updatePreference(patch, { syncServer: false });
+    }
+  });
+
+  await runtime.loadLiveFleet();
+}
+
+void boot();

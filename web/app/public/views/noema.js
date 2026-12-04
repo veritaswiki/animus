@@ -1,29 +1,22 @@
 /**
- * Project NOEMA Polycentric Field & Living Mitosis Inspector View.
+ * Collaboration & Polycentric Field Panel (`panel-field`):
+ * Merges multi-host runtimes + NOEMA parallel work units + zero-downtime live upgrades
+ * in crisp, Zero-Pill, jargon-free product language (technical details collapsed).
  *
- * Strictly textContent-only DOM construction: zero raw HTML injection, zero inline styles,
- * zero literal backticks in visible text, and WCAG AA >= 4.5:1 token palette.
+ * Preserves `summarizeNoemaField(topology)` export verified by `noema-relay.test.ts`.
  */
 
+import { t } from "../i18n/index.js";
 import { $, state } from "../store.js";
+import { formatProviderLabel, getHostAgents } from "./mesh.js";
 
-const ROLE_META = Object.freeze({
-  prime: { label: "PRIME", cls: "pill-ok" },
-  acting_prime: { label: "ACTING PRIME", cls: "pill-info" },
-  shadow: { label: "SHADOW", cls: "pill-dev" },
-  standby: { label: "STANDBY", cls: "pill-stable" },
-  fork: { label: "FORK", cls: "" },
-  draining: { label: "DRAINING", cls: "pill-warn" },
-  retired: { label: "RETIRED", cls: "pill-danger" },
-});
-
-const MITOSIS_PIPELINE = Object.freeze([
-  { key: "shadow_spawning", label: "Shadow Spawn" },
-  { key: "checkpoint_streaming", label: "E2EE Checkpoint" },
-  { key: "shadow_acting_prime", label: "Acting Prime" },
-  { key: "primary_upgrading", label: "Primary Upgrade" },
-  { key: "delta_sync_back", label: "Delta Sync" },
-  { key: "terminal", label: "Reclaimed" },
+const UPGRADE_STAGES = Object.freeze([
+  { key: "shadow_spawning", label: "Standby" },
+  { key: "checkpoint_streaming", label: "Sync" },
+  { key: "shadow_acting_prime", label: "Handover" },
+  { key: "primary_upgrading", label: "Upgrade" },
+  { key: "delta_sync_back", label: "Merge" },
+  { key: "terminal", label: "Restored" },
 ]);
 
 function el(tag, className, text) {
@@ -33,16 +26,30 @@ function el(tag, className, text) {
   return node;
 }
 
+function resolveRoleLabel(role) {
+  switch (role) {
+    case "prime":
+      return t("field.rolePrime");
+    case "acting_prime":
+      return t("field.roleActing");
+    case "shadow":
+      return t("field.roleShadow");
+    case "standby":
+      return t("field.roleStandby");
+    case "draining":
+      return t("field.roleDraining");
+    case "retired":
+      return t("field.roleRetired");
+    default:
+      return t("field.roleFork");
+  }
+}
+
 function formatHostPort(locus) {
-  const host = locus.hostId || "unknown-host";
+  const host = locus.hostId || "local";
   const bind = typeof locus.bindAddr === "string" ? locus.bindAddr.trim() : "";
   const portMatch = bind.match(/:(\d+)$/);
   return portMatch ? `${host} · :${portMatch[1]}` : host;
-}
-
-function shortPrefix(hash) {
-  const clean = typeof hash === "string" ? hash.trim() : "";
-  return clean.length > 8 ? `${clean.slice(0, 8)}…` : clean || "pending";
 }
 
 /**
@@ -83,14 +90,13 @@ export function summarizeNoemaField(topology) {
   };
 }
 
-function resolveStageChipState(stepKey, run) {
-  if (!run) return { label: stepKey === "terminal" ? "Reclaimed" : "", stateCls: "idle" };
+function resolveStageCls(stepKey, run) {
+  if (!run) return "";
   const rolledBack = run.rolledBack === true || run.stage === "rolled_back_to_shadow";
   if (stepKey === "terminal") {
-    if (rolledBack) return { label: "Rolled Back", stateCls: "rollback" };
-    if (run.stage === "primary_reclaimed") return { label: "Reclaimed", stateCls: "done" };
-    if (run.stage === "aborted") return { label: "Aborted", stateCls: "warn" };
-    return { label: "Reclaimed", stateCls: "idle" };
+    if (rolledBack) return "warn";
+    if (run.stage === "primary_reclaimed") return "done";
+    return "";
   }
   if (rolledBack) {
     if (
@@ -98,288 +104,238 @@ function resolveStageChipState(stepKey, run) {
       stepKey === "checkpoint_streaming" ||
       stepKey === "shadow_acting_prime"
     ) {
-      return { label: "", stateCls: "done" };
+      return "done";
     }
-    if (stepKey === "primary_upgrading") {
-      return { label: "", stateCls: "warn" };
-    }
-    return { label: "", stateCls: "idle" };
+    return stepKey === "primary_upgrading" ? "warn" : "";
   }
-  if (run.stage === "primary_reclaimed") {
-    return { label: "", stateCls: "done" };
-  }
+  if (run.stage === "primary_reclaimed") return "done";
   const seen = new Set((run.steps || []).map((s) => s.stage));
-  if (seen.has(stepKey)) return { label: "", stateCls: "done" };
-  return { label: "", stateCls: "idle" };
+  return seen.has(stepKey) ? "done" : "";
 }
 
-function renderSovereigntyCard(topo, summary) {
-  const card = el("article", "card noema-hero-card");
+function renderConnectedHostsSection(handlers) {
+  const sec = el("section", "wb-section");
+  const head = el("div", "wb-section-head");
+  head.appendChild(el("h3", "wb-section-title", t("field.hostsHeading")));
+  sec.appendChild(head);
 
-  const head = el("div", "harness-top");
-  head.appendChild(el("h3", "", `${topo.entityName || "NOEMA"} Polycentric Field`));
-  head.appendChild(el("span", "pill pill-ok", "Relay-Blind E2EE"));
-  card.appendChild(head);
-
-  const cipherBar = el(
-    "div",
-    "noema-cipher-bar",
-    "NOEMA-CIPHER v1 · Relay-Blind E2EE · ChaCha20-Poly1305 + X25519 Ratchet",
-  );
-  card.appendChild(cipherBar);
-
-  const kpiGrid = el("div", "noema-kpi-grid");
-  const kpis = [
-    { label: "Fencing Epoch", value: `#${summary.fencingEpoch}` },
-    { label: "Parallel Loci", value: String(summary.parallelLoci) },
-    { label: "Max Depth", value: String(summary.maxDepth) },
-  ];
-  for (const item of kpis) {
-    const tile = el("div", "noema-kpi-tile");
-    tile.appendChild(el("div", "noema-kpi-label", item.label));
-    tile.appendChild(el("div", "noema-kpi-val tabular", item.value));
-    kpiGrid.appendChild(tile);
+  if (state.harnesses.length === 0) {
+    sec.appendChild(el("div", "muted", t("field.empty")));
+    return sec;
   }
-  card.appendChild(kpiGrid);
 
-  const meta = el("div", "noema-meta-line muted mono");
-  meta.appendChild(el("span", "noema-meta-item", `Field: ${topo.fieldRootId || "unassigned"}`));
-  meta.appendChild(el("span", "noema-meta-item", `Prime: ${topo.primeLocusId || "unassigned"}`));
-  meta.appendChild(el("span", "noema-meta-item", `Nodes: ${summary.hostCount}`));
-  card.appendChild(meta);
+  for (const h of state.harnesses) {
+    const row = el("div", "unit-row");
+    const top = el("div", "unit-row-top");
+    const idWrap = el("div", "unit-id");
+    idWrap.appendChild(el("span", `status-dot ${h.status === "online" ? "online" : ""}`.trim()));
+    idWrap.appendChild(el("span", "truncate", h.displayName || h.harnessId));
+    const role = el("span", `unit-role${state.selectedHarnessId === h.harnessId ? " sovereign" : ""}`, h.channel);
+    top.append(idWrap, role);
+    row.appendChild(top);
 
-  return card;
+    const agents = getHostAgents(h.harnessId);
+    const agentNames = agents.map((a) => formatProviderLabel(a.provider)).join(" · ");
+    row.appendChild(el("div", "unit-meta", `${h.harnessId}${agentNames ? ` · ${agentNames}` : ""}`));
+
+    const acts = el("div", "action-bar");
+    for (const ag of agents.slice(0, 3)) {
+      const active =
+        state.selectedHarnessId === h.harnessId && state.selectedAgentId === ag.agentId;
+      const btn = el("button", `btn btn-sm${active ? " btn-active" : ""}`, formatProviderLabel(ag.provider));
+      btn.type = "button";
+      btn.addEventListener("click", () => handlers.onSelectHostAgent?.(h.harnessId, ag));
+      acts.appendChild(btn);
+    }
+    row.appendChild(acts);
+    sec.appendChild(row);
+  }
+  return sec;
 }
 
-function renderFissionCard(handlers, busy) {
-  const card = el("article", "card noema-fission-card");
-  const head = el("div", "harness-top");
-  head.appendChild(el("h3", "", "Parallel Locus Fission"));
-  head.appendChild(el("span", "pill pill-info", "Offline Lineage"));
-  card.appendChild(head);
+export function renderNoemaField(handlers = {}) {
+  const container = $("panel-field");
+  if (!container) return;
+  container.textContent = "";
 
-  card.appendChild(
-    el(
-      "div",
-      "muted",
-      "Spawn parallel loci with Ed25519 attenuated capabilities and zero static keys.",
-    ),
+  container.appendChild(renderConnectedHostsSection(handlers));
+
+  const topo = state.noemaTopology;
+  if (!topo) return;
+
+  const summary = summarizeNoemaField(topo);
+  const busy = Boolean(state.noemaBusy);
+
+  // Overview metrics strip
+  const overview = el("section", "wb-section");
+  const ovHead = el("div", "wb-section-head");
+  ovHead.appendChild(el("h3", "wb-section-title", t("field.heading")));
+  ovHead.appendChild(el("span", "mono muted tabular", `${summary.hostCount} hosts`));
+  overview.appendChild(ovHead);
+
+  const strip = el("div", "metric-strip");
+  for (const [label, val] of [
+    [t("field.parallelUnits"), String(summary.parallelLoci)],
+    [t("field.generation"), `#${summary.fencingEpoch}`],
+    [t("field.primaryNode"), topo.primeLocusId || "—"],
+  ]) {
+    const cell = el("div", "metric-cell");
+    cell.appendChild(el("div", "metric-label", label));
+    const vEl = el("div", "metric-val tabular", val);
+    vEl.title = val;
+    cell.appendChild(vEl);
+    strip.appendChild(cell);
+  }
+  overview.appendChild(strip);
+
+  const tech = el("details", "tech-details");
+  tech.appendChild(el("summary", "", t("field.techDetails")));
+  const techBody = el("div", "tech-details-body");
+  techBody.appendChild(el("div", "muted", t("field.techCipher")));
+  techBody.appendChild(
+    el("div", "mono subtle", `Field: ${topo.fieldRootId || "hub"} · Max depth: ${summary.maxDepth}`),
   );
+  tech.appendChild(techBody);
+  overview.appendChild(tech);
+  container.appendChild(overview);
 
-  const bar = el("div", "noema-fission-grid");
-  const specs = [
-    { label: "+1 Fork", cls: "btn btn-primary btn-sm", count: 1, role: "fork" },
-    { label: "+5 Parallel", cls: "btn btn-sm", count: 5, role: "fork" },
-    { label: "+10 Parallel", cls: "btn btn-sm", count: 10, role: "fork" },
-    { label: "+ Shadow", cls: "btn btn-accent-outline btn-sm", count: 1, role: "shadow" },
-  ];
-  for (const s of specs) {
-    const btn = el("button", s.cls, s.label);
+  // Parallel Expansion
+  const spawnSec = el("section", "wb-section");
+  spawnSec.appendChild(el("h3", "wb-section-title", t("field.spawnHeading")));
+  spawnSec.appendChild(el("div", "muted", t("field.spawnDesc")));
+  const grid = el("div", "fission-grid");
+  for (const spec of [
+    { label: t("field.spawn1"), cls: "btn btn-primary btn-sm", count: 1, role: "fork" },
+    { label: t("field.spawn5"), cls: "btn btn-sm", count: 5, role: "fork" },
+    { label: t("field.spawn10"), cls: "btn btn-sm", count: 10, role: "fork" },
+    { label: t("field.spawnStandby"), cls: "btn btn-sm", count: 1, role: "shadow" },
+  ]) {
+    const btn = el("button", spec.cls, spec.label);
     btn.type = "button";
     btn.disabled = busy;
-    btn.addEventListener("click", () => handlers.onSpawn?.(s.count, s.role));
-    bar.appendChild(btn);
+    btn.addEventListener("click", () => handlers.onSpawn?.(spec.count, spec.role));
+    grid.appendChild(btn);
   }
-  card.appendChild(bar);
-  return card;
-}
+  spawnSec.appendChild(grid);
+  container.appendChild(spawnSec);
 
-function renderLocusCard(locus, handlers, busy) {
-  const roleInfo = ROLE_META[locus.role] || { label: String(locus.role || "FORK").toUpperCase(), cls: "" };
-  const isSovereign = locus.role === "prime" || locus.role === "acting_prime";
-  const card = el(
-    "div",
-    `noema-locus-card${isSovereign ? " sovereign" : ""}${locus.role === "retired" ? " retired" : ""}`,
-  );
-
-  const top = el("div", "noema-locus-top");
-  const idEl = el("span", "noema-locus-id mono", locus.locusId);
-  idEl.title = locus.locusId;
-  const badge = el("span", `pill ${roleInfo.cls}`.trim(), roleInfo.label);
-  top.append(idEl, badge);
-  card.appendChild(top);
-
-  const meta = el("div", "noema-locus-meta muted tabular");
-  meta.appendChild(el("span", "", formatHostPort(locus)));
-  meta.appendChild(el("span", "", `Depth ${locus.lineageDepth ?? 0}`));
-  meta.appendChild(el("span", "", `Ratchet #${locus.ratchetStep ?? 0}`));
-  meta.appendChild(el("span", "mono", `Prefix ${shortPrefix(locus.cognitivePrefixHash)}`));
-  card.appendChild(meta);
-
-  if (!isSovereign && locus.role !== "retired") {
-    const actions = el("div", "noema-locus-actions");
-    const promoteBtn = el("button", "btn btn-accent-outline btn-sm", "Promote → Prime");
-    promoteBtn.type = "button";
-    const canPromote = locus.capabilities?.canPromotePrime !== false;
-    promoteBtn.disabled = busy || !canPromote;
-    promoteBtn.title = canPromote
-      ? "Promote this locus to Prime sovereignty under a monotonic Fencing Epoch"
-      : "Lineage certificate lacks canPromotePrime capability";
-    promoteBtn.addEventListener("click", () => handlers.onPromote?.(locus));
-
-    const retireBtn = el("button", "btn btn-danger btn-sm", "Retire");
-    retireBtn.type = "button";
-    retireBtn.disabled = busy;
-    retireBtn.addEventListener("click", () => handlers.onRetire?.(locus));
-
-    actions.append(promoteBtn, retireBtn);
-    card.appendChild(actions);
-  }
-
-  return card;
-}
-
-function renderFluidLociCard(topo, handlers, busy) {
-  const card = el("article", "card noema-loci-card");
+  // Active Units List
   const allLoci = Array.isArray(topo.loci) ? topo.loci : [];
   const activeLoci = allLoci.filter((l) => l.role !== "retired");
-
-  const head = el("div", "harness-top");
-  head.appendChild(el("h3", "", "Fluid Loci"));
-  head.appendChild(el("span", "pill tabular", `${activeLoci.length} Active`));
-  card.appendChild(head);
-
-  if (activeLoci.length === 0) {
-    card.appendChild(el("div", "muted", "No active loci reported yet."));
-    return card;
-  }
+  const unitsSec = el("section", "wb-section");
+  unitsSec.appendChild(
+    el("h3", "wb-section-title tabular", t("field.unitsHeading", { count: activeLoci.length })),
+  );
 
   const compactLimit = 4;
-  const shouldTruncate = activeLoci.length > compactLimit && !state.noemaShowAllLoci;
-  const visible = shouldTruncate ? activeLoci.slice(0, compactLimit) : activeLoci;
+  const truncated = activeLoci.length > compactLimit && !state.noemaShowAllLoci;
+  const visible = truncated ? activeLoci.slice(0, compactLimit) : activeLoci;
 
-  const list = el("div", "noema-loci-list");
   for (const locus of visible) {
-    list.appendChild(renderLocusCard(locus, handlers, busy));
+    const isSovereign = locus.role === "prime" || locus.role === "acting_prime";
+    const row = el("div", "unit-row");
+    const top = el("div", "unit-row-top");
+    const idEl = el("div", "unit-id");
+    idEl.appendChild(el("span", `status-dot ${isSovereign ? "running" : locus.healthy ? "ok" : ""}`.trim()));
+    const nameSpan = el("span", "truncate", locus.locusId);
+    nameSpan.title = locus.locusId;
+    idEl.appendChild(nameSpan);
+    top.append(idEl, el("span", `unit-role${isSovereign ? " sovereign" : ""}`, resolveRoleLabel(locus.role)));
+    row.appendChild(top);
+
+    row.appendChild(
+      el(
+        "div",
+        "unit-meta tabular",
+        `${formatHostPort(locus)} · gen #${locus.fencingEpoch ?? 0} · sessions ${locus.activeSessions ?? 0}`,
+      ),
+    );
+
+    if (!isSovereign) {
+      const acts = el("div", "action-bar");
+      const promoteBtn = el("button", "btn btn-sm", t("field.promote"));
+      promoteBtn.type = "button";
+      promoteBtn.disabled = busy || locus.capabilities?.canPromotePrime === false;
+      promoteBtn.addEventListener("click", () => handlers.onPromote?.(locus));
+
+      const retireBtn = el("button", "btn btn-ghost btn-sm", t("field.retire"));
+      retireBtn.type = "button";
+      retireBtn.disabled = busy;
+      retireBtn.addEventListener("click", () => handlers.onRetire?.(locus));
+
+      acts.append(promoteBtn, retireBtn);
+      row.appendChild(acts);
+    }
+    unitsSec.appendChild(row);
   }
-  card.appendChild(list);
 
   if (activeLoci.length > compactLimit) {
-    const remaining = activeLoci.length - compactLimit;
     const toggleBtn = el(
       "button",
-      "btn btn-ghost btn-sm noema-expand-btn",
-      shouldTruncate
-        ? `Show all ${activeLoci.length} parallel loci (+${remaining} more)`
-        : "Show compact summary",
+      "btn btn-ghost btn-sm",
+      truncated
+        ? t("field.showAllUnits", { total: activeLoci.length, more: activeLoci.length - compactLimit })
+        : t("field.showCompactUnits"),
     );
     toggleBtn.type = "button";
     toggleBtn.addEventListener("click", () => {
       state.noemaShowAllLoci = !state.noemaShowAllLoci;
       renderNoemaField(handlers);
     });
-    card.appendChild(toggleBtn);
+    unitsSec.appendChild(toggleBtn);
   }
+  container.appendChild(unitsSec);
 
-  return card;
-}
+  // Zero-Downtime Live Upgrade
+  const mitSec = el("section", "wb-section");
+  const latest = summary.latestMitosis;
+  const mitHead = el("div", "wb-section-head");
+  mitHead.appendChild(el("h3", "wb-section-title", t("field.upgradeHeading")));
+  mitHead.appendChild(
+    el(
+      "span",
+      "mono muted tabular",
+      latest ? t("field.upgradeZeroDrop") : t("field.upgradeReady"),
+    ),
+  );
+  mitSec.appendChild(mitHead);
 
-function renderMitosisCard(topo, handlers, busy) {
-  const card = el("article", "card noema-mitosis-card");
-  const runs = Array.isArray(topo.mitosisRuns) ? topo.mitosisRuns : [];
-  const latest = runs[0] || null;
+  const mitActs = el("div", "action-bar");
+  const runBtn = el("button", "btn btn-primary btn-sm", t("field.upgradeRun"));
+  runBtn.type = "button";
+  runBtn.disabled = busy;
+  runBtn.addEventListener("click", () => handlers.onMitosis?.(false));
 
-  const head = el("div", "harness-top");
-  head.appendChild(el("h3", "", "Living Mitosis Hot Upgrade"));
-  if (latest) {
-    const zeroDrop = Number(latest.droppedRequests ?? 0) === 0;
-    head.appendChild(
-      el(
-        "span",
-        `pill ${zeroDrop ? "pill-ok" : "pill-danger"} tabular`,
-        `${latest.droppedRequests ?? 0} Dropped Requests`,
-      ),
-    );
-  } else {
-    head.appendChild(el("span", "pill pill-info", "Zero-Downtime Ready"));
+  const drillBtn = el("button", "btn btn-sm", t("field.upgradeDrill"));
+  drillBtn.type = "button";
+  drillBtn.disabled = busy;
+  drillBtn.addEventListener("click", () => handlers.onMitosis?.(true));
+  mitActs.append(runBtn, drillBtn);
+  mitSec.appendChild(mitActs);
+
+  const timeline = el("div", "upgrade-steps");
+  for (const st of UPGRADE_STAGES) {
+    const cls = resolveStageCls(st.key, latest);
+    const label =
+      st.key === "terminal" && latest?.rolledBack
+        ? t("field.upgradeFailover")
+        : st.label;
+    timeline.appendChild(el("span", `upgrade-step ${cls}`.trim(), label));
   }
-  card.appendChild(head);
-
-  const actions = el("div", "action-bar");
-  const upgradeBtn = el("button", "btn btn-primary btn-sm", "Mitosis Upgrade");
-  upgradeBtn.type = "button";
-  upgradeBtn.disabled = busy;
-  upgradeBtn.addEventListener("click", () => handlers.onMitosis?.(false));
-
-  const rollbackBtn = el("button", "btn btn-sm", "Test Auto-Rollback");
-  rollbackBtn.type = "button";
-  rollbackBtn.disabled = busy;
-  rollbackBtn.addEventListener("click", () => handlers.onMitosis?.(true));
-
-  actions.append(upgradeBtn, rollbackBtn);
-  card.appendChild(actions);
-
-  // Stage flow timeline
-  const timeline = el("div", "noema-timeline");
-  for (const stage of MITOSIS_PIPELINE) {
-    const status = resolveStageChipState(stage.key, latest);
-    const label = status.label || stage.label;
-    timeline.appendChild(el("span", `noema-stage-chip ${status.stateCls}`, label));
-  }
-  card.appendChild(timeline);
+  mitSec.appendChild(timeline);
 
   if (latest) {
-    const telemetry = el("div", "badge-row");
-    telemetry.appendChild(
-      el("span", "pill pill-info tabular", `Handover ${latest.handoverLatencyMs ?? 0}ms`),
-    );
-    telemetry.appendChild(
-      el(
-        "span",
-        "pill tabular",
-        `Epoch #${latest.startEpoch ?? "?"} → #${latest.currentEpoch ?? "?"}`,
-      ),
-    );
-    telemetry.appendChild(
-      el(
-        "span",
-        `pill ${latest.rolledBack ? "pill-warn" : "pill-ok"}`,
-        latest.rolledBack ? "Failover Retained Shadow" : "Primary Reclaimed",
-      ),
-    );
-    card.appendChild(telemetry);
-
-    if (latest.summary) {
-      card.appendChild(el("div", "muted", latest.summary));
-    }
-  } else {
-    card.appendChild(
+    mitSec.appendChild(
       el(
         "div",
-        "muted",
-        "Trigger Living Mitosis to spawn an encrypted standby shadow, transfer Acting Prime sovereignty, upgrade Primary, and sync delta back with zero dropped requests.",
+        "mono subtle tabular",
+        t("field.upgradeHandover", {
+          ms: latest.handoverLatencyMs ?? 0,
+          from: latest.startEpoch ?? "?",
+          to: latest.currentEpoch ?? "?",
+        }),
       ),
     );
   }
-
-  return card;
-}
-
-export function renderNoemaField(handlers = {}) {
-  const container = $("inspector-noema");
-  if (!container) return;
-  container.textContent = "";
-
-  const topo = state.noemaTopology;
-  if (!topo) {
-    const empty = el("article", "card noema-empty-card");
-    empty.appendChild(el("h3", "", "NOEMA Polycentric Field"));
-    empty.appendChild(
-      el(
-        "div",
-        "muted",
-        "No live NOEMA field topology connected yet. Connect an enrolled daemon or open Demo Preview to inspect parallel loci, Relay-Blind E2EE ratchets, and Living Mitosis.",
-      ),
-    );
-    container.appendChild(empty);
-    return;
-  }
-
-  const summary = summarizeNoemaField(topo);
-  const busy = Boolean(state.noemaBusy);
-
-  container.appendChild(renderSovereigntyCard(topo, summary));
-  container.appendChild(renderFissionCard(handlers, busy));
-  container.appendChild(renderFluidLociCard(topo, handlers, busy));
-  container.appendChild(renderMitosisCard(topo, handlers, busy));
+  container.appendChild(mitSec);
 }

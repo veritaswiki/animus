@@ -10,6 +10,7 @@
 
 import type { HarnessHealth } from "../../shared/a2a.ts";
 import type { MeshAgentDescriptor } from "../../shared/mesh.ts";
+import { parseUiPreferencesPatch } from "../../shared/preferences.ts";
 import { jsonResponse, safeJsonParse } from "../lib/http.ts";
 import { logSecure } from "../security/logger.ts";
 import type { Env, FleetWsAttachment } from "../types.ts";
@@ -220,6 +221,23 @@ export class RegistryDO {
       if (method === "GET" && path === "/internal/audit") {
         const limit = Number(url.searchParams.get("limit") || 50);
         return jsonResponse({ entries: this.store.listAudit(limit) });
+      }
+
+      if (path === "/internal/preferences") {
+        const principalId = url.searchParams.get("principalId")?.trim() || "operator";
+        if (method === "GET") {
+          return jsonResponse(this.store.getUserPreferences(principalId));
+        }
+        if (method === "PATCH") {
+          const rawBody = await request.json().catch(() => null);
+          const parsed = parseUiPreferencesPatch(rawBody);
+          if (!parsed.ok) {
+            return jsonResponse({ error: parsed.error }, 400);
+          }
+          const updatedAt = new Date().toISOString();
+          const next = this.store.patchUserPreferences(principalId, parsed.patch, updatedAt);
+          return jsonResponse(next);
+        }
       }
 
       return jsonResponse({ error: `Unknown RegistryDO route: ${method} ${path}` }, 404);

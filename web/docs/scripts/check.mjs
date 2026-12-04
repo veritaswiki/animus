@@ -60,6 +60,8 @@ for (const asset of [
   "assets/tokens.css",
   "assets/style.css",
   "assets/theme.js",
+  "assets/boot.js",
+  "assets/i18n-zh.js",
   "assets/site.js",
   "assets/favicon.svg",
 ]) {

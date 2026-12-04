@@ -1,6 +1,6 @@
 /**
- * Remote Mesh dispatch, session control (`prompt`/`steer`/`interrupt`/`fork`),
- * Self-PR Guarded decision, and zero-downtime Hot Reload action controllers.
+ * Remote session dispatch (`prompt`/`steer`/`interrupt`/`fork`),
+ * Self-PR approval decision, and zero-downtime hot reload action controllers.
  */
 
 import {
@@ -8,14 +8,16 @@ import {
   postMeshHotReload,
   postMeshSessionAction,
 } from "../api.js";
-import { $, state } from "../store.js";
+import { t } from "../i18n/index.js";
+import { getActiveSession, state } from "../store.js";
 import { showAppBanner } from "./feedback.js";
 import { formatProviderLabel, getSelectedAgentDescriptor } from "./mesh.js";
 
 export function createMeshActions({
   appendMessage,
   decideApproval,
-  refreshApprovalsView,
+  refreshWorkbench,
+  refreshSidebar,
   onRetryLive,
   onOpenDemo,
 }) {
@@ -26,12 +28,15 @@ export function createMeshActions({
       run.stage = decision === "approve" ? "pr_opened" : "rejected";
       const matching = state.approvals.find((a) => a.approvalId === challengeId);
       if (matching) matching.status = decision === "approve" ? "approved" : "rejected";
-      refreshApprovalsView();
+      refreshWorkbench?.();
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: state.selectedHarnessId || "cloud-dev",
+        authorLabel: state.selectedHarnessId || t("chat.assistant"),
         state: decision === "approve" ? "TASK_STATE_COMPLETED" : "TASK_STATE_REJECTED",
-        text: `[Demo Self-PR] Guarded ${decision.toUpperCase()} recorded for ${run.runId} (diffSha256 ${String(run.diffSha256 || "").slice(0, 12)}…). Ready for zero-downtime Hot Reload.`,
+        text: t("demo.approvalRecorded", {
+          decision: decision === "approve" ? t("approvals.statusApproved") : t("approvals.statusRejected"),
+          id: run.runId,
+        }),
         ts: Date.now(),
       });
       return;
@@ -42,27 +47,27 @@ export function createMeshActions({
   async function handleHotReload(run) {
     const hostId = state.selectedHarnessId || "cloud-dev";
     const reason = run
-      ? `Apply approved Self-PR ${run.runId} without dropping active sessions`
-      : "Operator zero-downtime hot reload";
+      ? `Apply approved improvement ${run.runId}`
+      : "Zero-downtime configuration reload";
 
     if (state.demoMode) {
       if (run) run.stage = "hot_reloaded";
-      refreshApprovalsView();
+      refreshWorkbench?.();
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: hostId,
+        authorLabel: hostId,
         state: "TASK_STATE_COMPLETED",
         card: {
           schema_version: "1.0",
-          title: "Zero-Downtime Hot Reload Complete",
-          subtitle: `${hostId} · generation 8`,
+          title: t("demo.hotReloadTitle"),
+          subtitle: t("demo.hotReloadSubtitle", { host: hostId }),
           blocks: [
             {
               type: "summary",
-              headline: "Config, Harness² Genes & AI Memory Reloaded",
-              body: `${reason}. All active ACP sessions remained connected with 0 dropped turns.`,
+              headline: t("demo.hotReloadTitle"),
+              body: t("demo.hotReloadBody"),
               severity: "success",
-              badges: ["config", "harness", "memory", "0-downtime"],
+              badges: ["config", "rules", "memory", "0-downtime"],
             },
           ],
         },
@@ -78,11 +83,11 @@ export function createMeshActions({
       reloadMemory: true,
     });
     if (!ok) {
-      const errText = data.detail || data.error?.message || `Hot reload failed (${status})`;
+      const errText = data.detail || data.error?.message || t("banner.hotReloadFailed", { status });
       if (status >= 500) {
         showAppBanner({
           severity: "error",
-          title: `HTTP ${status} — Hot Reload failed`,
+          title: t("banner.hotReloadFailed", { status }),
           detail: errText,
           onRetry: onRetryLive,
           onOpenDemo,
@@ -90,7 +95,7 @@ export function createMeshActions({
       }
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: hostId,
+        authorLabel: hostId,
         state: "TASK_STATE_FAILED",
         text: errText,
         ts: Date.now(),
@@ -98,12 +103,12 @@ export function createMeshActions({
       return;
     }
     if (run) run.stage = "hot_reloaded";
-    refreshApprovalsView();
+    refreshWorkbench?.();
     appendMessage({
       role: "ROLE_AGENT",
-      harnessId: hostId,
+      authorLabel: hostId,
       state: "TASK_STATE_COMPLETED",
-      text: `Hot reload #${data.generation ?? "?"} (${data.reloadId || "ok"}) reloaded [${(data.reloadedComponents || []).join(", ")}] with zero dropped sessions.`,
+      text: `${t("demo.hotReloadTitle")} (#${data.generation ?? "?"}) · ${(data.reloadedComponents || []).join(", ")}`,
       ts: Date.now(),
     });
   }
@@ -113,8 +118,8 @@ export function createMeshActions({
     if (!hostId) {
       showAppBanner({
         severity: "warn",
-        title: "No Host Selected",
-        detail: "Pair or select an online host before sending remote Mesh commands.",
+        title: t("banner.noHostTitle"),
+        detail: t("banner.noHostDetail"),
         onRetry: onRetryLive,
         onOpenDemo,
       });
@@ -124,10 +129,7 @@ export function createMeshActions({
     const agent = getSelectedAgentDescriptor();
     const provider = agent?.provider || state.selectedProvider || "antigravity";
     const agentId = agent?.agentId || `${hostId}:${provider}`;
-    const sessionInput = $("mesh-session-id");
-    const sessionId = (sessionInput?.value || state.activeSessionId || "sess-mesh-001").trim();
-    state.activeSessionId = sessionId;
-
+    const sessionId = state.activeSessionId || "sess-mesh-001";
     const trimmedPrompt = promptText.trim();
     if ((action === "prompt" || action === "steer") && !trimmedPrompt) {
       return;
@@ -135,38 +137,47 @@ export function createMeshActions({
 
     appendMessage({
       role: "ROLE_USER",
-      harnessId: `${hostId} · ${formatProviderLabel(provider)}`,
-      state: `MESH ${action.toUpperCase()}`,
-      text: trimmedPrompt || `[${action.toUpperCase()}] session=${sessionId} target=${agentId}`,
+      authorLabel: t("chat.operator"),
+      text: trimmedPrompt || `[${action}] ${formatProviderLabel(provider)}`,
       ts: Date.now(),
     });
 
     if (state.demoMode) {
       const nextSess = action === "fork" ? `${sessionId}-fork` : sessionId;
-      if (action === "fork" && sessionInput) {
-        sessionInput.value = nextSess;
+      if (action === "fork") {
+        const cur = getActiveSession();
+        const forked = {
+          id: nextSess,
+          title: `${cur?.title || sessionId} (fork)`,
+          hostId,
+          channel: cur?.channel || "dev",
+          branch: `${cur?.branch || "main"}-fork`,
+          status: "ok",
+          updatedAt: Date.now(),
+          messages: [...state.messages],
+          touchedFiles: [...state.touchedFiles],
+          memoryItems: [...state.memoryItems],
+          contextMeter: { ...state.contextMeter },
+        };
+        state.sessions.unshift(forked);
         state.activeSessionId = nextSess;
+        refreshSidebar?.();
       }
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: `${hostId} · ${formatProviderLabel(provider)}`,
+        authorLabel: `${formatProviderLabel(provider)} · ${hostId}`,
         state: "TASK_STATE_COMPLETED",
-        card: {
-          schema_version: "1.0",
-          title: `Mesh ${action.toUpperCase()} Executed`,
-          subtitle: `${hostId} / ${provider} · ${nextSess}`,
-          blocks: [
-            {
-              type: "summary",
-              headline: `${formatProviderLabel(provider)} acknowledged '${action}'`,
-              body:
-                trimmedPrompt ||
-                `Remote control directive '${action}' delivered over outbound Hibernation relay to ${agentId}.`,
-              severity: action === "interrupt" ? "warning" : "success",
-              badges: [hostId, provider, action, nextSess],
-            },
-          ],
+        thinking: {
+          status: "summarized",
+          summary: trimmedPrompt
+            ? `Analyzed request for ${formatProviderLabel(provider)} on ${hostId}.`
+            : `Verified ${action} directive on ${hostId}.`,
+          durationMs: 620,
+          text: `Inspecting workspace state on ${hostId} (${provider}) and preparing structured response.`,
         },
+        text: trimmedPrompt
+          ? `**${formatProviderLabel(provider)}** (${hostId}) received your ${action}:\n\n> ${trimmedPrompt}\n\nReady to continue or run targeted checks.`
+          : t("demo.actionAck", { action, target: `${hostId} · ${formatProviderLabel(provider)}` }),
         ts: Date.now(),
       });
       return;
@@ -190,11 +201,11 @@ export function createMeshActions({
 
     if (!res.ok) {
       const errText =
-        res.data.detail || res.data.error?.message || `Mesh ${action} failed (HTTP ${res.status})`;
+        res.data.detail || res.data.error?.message || t("banner.actionFailed", { status: res.status });
       if (res.status >= 500) {
         showAppBanner({
           severity: "error",
-          title: `HTTP ${res.status} — Mesh ${action} failed`,
+          title: t("banner.actionFailed", { status: res.status }),
           detail: errText,
           onRetry: onRetryLive,
           onOpenDemo,
@@ -202,7 +213,7 @@ export function createMeshActions({
       }
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: `${hostId} · ${formatProviderLabel(provider)}`,
+        authorLabel: `${formatProviderLabel(provider)} · ${hostId}`,
         state: "TASK_STATE_FAILED",
         text: errText,
         ts: Date.now(),
@@ -211,15 +222,14 @@ export function createMeshActions({
     }
 
     const out = res.data;
-    if (out.sessionId && sessionInput) {
-      sessionInput.value = out.sessionId;
+    if (out.sessionId) {
       state.activeSessionId = out.sessionId;
     }
     if (out.reply) {
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: `${out.hostId || hostId} · ${formatProviderLabel(out.provider || provider)}`,
-        state: `MESH ${(out.status || "completed").toUpperCase()} (${out.latencyMs ?? 0}ms)`,
+        authorLabel: `${formatProviderLabel(out.provider || provider)} · ${out.hostId || hostId}`,
+        state: "TASK_STATE_COMPLETED",
         text: out.reply,
         ts: Date.now(),
       });
@@ -228,7 +238,7 @@ export function createMeshActions({
       for (const card of out.genuiCards) {
         appendMessage({
           role: "ROLE_AGENT",
-          harnessId: `${out.hostId || hostId} · ${formatProviderLabel(out.provider || provider)}`,
+          authorLabel: `${formatProviderLabel(out.provider || provider)} · ${out.hostId || hostId}`,
           card,
           ts: Date.now(),
         });
@@ -237,9 +247,9 @@ export function createMeshActions({
     if (!out.reply && (!Array.isArray(out.genuiCards) || out.genuiCards.length === 0)) {
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: `${out.hostId || hostId} · ${formatProviderLabel(out.provider || provider)}`,
-        state: `MESH ${(out.status || "accepted").toUpperCase()}`,
-        text: `Dispatch ${out.dispatchId || ""} (${action}) -> ${out.status || "accepted"} on ${out.agentId || agentId}.`,
+        authorLabel: `${formatProviderLabel(out.provider || provider)} · ${out.hostId || hostId}`,
+        state: "TASK_STATE_COMPLETED",
+        text: t("demo.actionAck", { action, target: out.agentId || agentId }),
         ts: Date.now(),
       });
     }

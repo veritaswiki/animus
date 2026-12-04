@@ -386,5 +386,20 @@ export async function handleConsoleApiRoute(
     return getRegistry(env).fetch(`https://registry.internal/internal/audit${url.search}`);
   }
 
+  if (path === "/api/v1/preferences" && (method === "GET" || method === "PATCH")) {
+    const q = new URLSearchParams({ principalId: human.id });
+    if (method === "GET") {
+      return getRegistry(env).fetch(`https://registry.internal/internal/preferences?${q.toString()}`);
+    }
+    return getRegistry(env).fetch(
+      `https://registry.internal/internal/preferences?${q.toString()}`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: await request.text(),
+      },
+    );
+  }
+
   return jsonResponse({ error: `Not found: ${method} ${path}` }, 404);
 }

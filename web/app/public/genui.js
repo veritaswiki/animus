@@ -1,11 +1,11 @@
 /**
- * Animus Always-On Generative UI Client Renderer (Zero External CDNs, Zero XSS).
+ * Animus Always-On Generative UI Client Renderer (Zero External CDNs, Zero DOM XSS, Zero-Pill).
  *
  * - Tier 1 (`CardSchema`): Native DOM rendering of all 7 block primitives using `textContent` ONLY:
  *   `summary`, `kpi_row`, `compare_table`, `diff_approval`, `dag_status`, `code_block`, `action_bar`.
  * - Tier 2 (`Tier2Widget`): Imports single-source sandbox/CSP/validation policy from `./genui-policy.js`
- *   and renders `html_widget` inside `<iframe sandbox="allow-scripts">` (NEVER `allow-same-origin`)
- *   routed through ONE global delegated `window.message` listener with automatic disconnect cleanup.
+ *   and renders isolated previews inside `<iframe sandbox="allow-scripts">` with ONE global delegated
+ *   `window.message` listener and automatic disconnect cleanup.
  */
 
 import {
@@ -13,13 +13,10 @@ import {
   buildSandboxedTier2Srcdoc,
   validateTier2Html,
 } from "./genui-policy.js";
+import { t } from "./i18n/index.js";
 import { copyTextWithFallback } from "./views/feedback.js";
+import { createIcon } from "./views/icons.js";
 
-/**
- * Single global delegated `window.message` dispatcher for all Tier 2 sandboxed iframes.
- * Routes strictly by `event.source === iframe.contentWindow` (plus optional `widgetId`),
- * lazily pruning disconnected iframes to guarantee O(1) listeners and zero memory leaks.
- */
 const tier2Handlers = new Map();
 let tier2ListenerInstalled = false;
 let tier2WidgetSeq = 0;
@@ -107,11 +104,7 @@ function renderCardBlock(block, onAction) {
       wrap.appendChild(el("h4", "", block.headline || "Summary"));
       wrap.appendChild(el("p", "", block.body || ""));
       if (Array.isArray(block.badges) && block.badges.length > 0) {
-        const row = el("div", "badge-row");
-        for (const badge of block.badges) {
-          row.appendChild(el("span", "pill pill-info", badge));
-        }
-        wrap.appendChild(row);
+        wrap.appendChild(el("div", "meta-inline", block.badges.join(" · ")));
       }
       return wrap;
     }
@@ -121,9 +114,9 @@ function renderCardBlock(block, onAction) {
       for (const item of block.items || []) {
         const tile = el("div", "kpi-item");
         tile.appendChild(el("div", "kpi-label", item.label));
-        tile.appendChild(el("div", "kpi-value", item.value));
+        tile.appendChild(el("div", "kpi-value tabular", item.value));
         if (item.delta) {
-          tile.appendChild(el("div", `kpi-delta ${item.tone || "neutral"}`, item.delta));
+          tile.appendChild(el("div", `kpi-delta tabular ${item.tone || "neutral"}`, item.delta));
         }
         grid.appendChild(tile);
       }
@@ -137,8 +130,7 @@ function renderCardBlock(block, onAction) {
       const trHead = el("tr");
       const cols = Array.isArray(block.columns) ? block.columns : [];
       cols.forEach((col, idx) => {
-        const th = el("th", block.highlight_column === idx ? "hl-col" : "", col);
-        trHead.appendChild(th);
+        trHead.appendChild(el("th", block.highlight_column === idx ? "hl-col" : "", col));
       });
       thead.appendChild(trHead);
       table.appendChild(thead);
@@ -160,20 +152,20 @@ function renderCardBlock(block, onAction) {
     }
 
     case "diff_approval": {
-      const box = el("div", "card");
-      const head = el("div", "harness-top");
-      head.appendChild(el("strong", "", block.title || "Diff Approval"));
-      const laneClass =
-        block.lane === "closed" ? "pill-danger" : block.lane === "open" ? "pill-ok" : "pill-warn";
-      head.appendChild(el("span", `pill ${laneClass}`, `lane: ${block.lane || "guarded"}`));
+      const box = el("div", "approval-item is-pending");
+      const head = el("div", "approval-head");
+      head.appendChild(el("strong", "approval-title", block.title || "Diff Approval"));
+      head.appendChild(el("span", "approval-status pending", block.lane || "guarded"));
       box.appendChild(head);
-      box.appendChild(el("div", "muted", block.summary || ""));
+      if (block.summary) box.appendChild(el("div", "muted", block.summary));
 
       for (const file of block.files || []) {
-        const fileRow = el("div", "harness-meta");
+        const fileRow = el("div", "meta-inline");
         fileRow.appendChild(el("code", "mono", file.path));
-        fileRow.appendChild(el("span", "pill pill-ok", `+${file.additions}`));
-        fileRow.appendChild(el("span", "pill pill-danger", `-${file.deletions}`));
+        const counts = el("span", "diff-counts tabular");
+        counts.appendChild(el("span", "diff-add-num", `+${file.additions}`));
+        counts.appendChild(el("span", "diff-del-num", `-${file.deletions}`));
+        fileRow.appendChild(counts);
         box.appendChild(fileRow);
         if (file.preview) {
           box.appendChild(renderDiffPreview(file.preview));
@@ -181,7 +173,7 @@ function renderCardBlock(block, onAction) {
       }
 
       const actions = el("div", "action-bar");
-      const approveBtn = el("button", "btn btn-primary btn-sm", "Approve Diff");
+      const approveBtn = el("button", "btn btn-primary btn-sm", t("approvals.approve"));
       approveBtn.type = "button";
       approveBtn.addEventListener("click", () =>
         onAction?.({
@@ -189,7 +181,7 @@ function renderCardBlock(block, onAction) {
           payload: { proposal_id: block.proposal_id, decision: "approve" },
         }),
       );
-      const rejectBtn = el("button", "btn btn-danger btn-sm", "Reject");
+      const rejectBtn = el("button", "btn btn-danger btn-sm", t("approvals.reject"));
       rejectBtn.type = "button";
       rejectBtn.addEventListener("click", () =>
         onAction?.({
@@ -204,25 +196,27 @@ function renderCardBlock(block, onAction) {
 
     case "dag_status": {
       const wrap = el("div");
-      const meta = el("div", "harness-meta");
-      meta.appendChild(el("span", "mono", `DAG ${block.dag_id}`));
-      meta.appendChild(el("span", "pill", `rework rounds: ${block.active_rework_rounds ?? 0}/3`));
+      const meta = el(
+        "div",
+        "meta-inline tabular",
+        `${block.dag_id || "pipeline"} · ${block.active_rework_rounds ?? 0}/3`,
+      );
       wrap.appendChild(meta);
 
       const list = el("div", "dag-list");
       for (const node of block.nodes || []) {
         const item = el("div", "dag-node");
-        const stateCls =
+        const dotCls =
           node.state === "succeeded"
-            ? "pill-ok"
+            ? "ok"
             : node.state === "gate_failed" || node.state === "circuit_broken"
-              ? "pill-danger"
+              ? "danger"
               : node.state === "running"
-                ? "pill-info"
+                ? "running"
                 : "";
-        item.appendChild(el("span", `pill ${stateCls}`, node.state));
-        item.appendChild(el("strong", "", node.label));
-        item.appendChild(el("span", "muted", `[${node.kind}]`));
+        item.appendChild(el("span", `status-dot ${dotCls}`.trim()));
+        item.appendChild(el("span", "", node.label));
+        item.appendChild(el("span", "subtle mono", node.kind));
         list.appendChild(item);
       }
       wrap.appendChild(list);
@@ -233,7 +227,8 @@ function renderCardBlock(block, onAction) {
       const box = el("div", "code-block");
       const head = el("div", "code-head");
       const label = [block.filename, block.language].filter(Boolean).join(" · ") || "code";
-      head.appendChild(el("span", "mono", label));
+      head.appendChild(el("span", "truncate", label));
+
       const pre = el("pre", "code-pre");
       const code = el("code", "", block.code || "");
       if (block.max_lines) {
@@ -241,17 +236,33 @@ function renderCardBlock(block, onAction) {
       }
       pre.appendChild(code);
 
-      const copyBtn = el("button", "btn btn-ghost btn-sm", "Copy");
+      const acts = el("div", "code-head-actions");
+      const previewBtn = el("button", "code-head-btn", t("chat.previewArtifact"));
+      previewBtn.type = "button";
+      previewBtn.addEventListener("click", () =>
+        onAction?.({
+          actionId: "artifact.open",
+          payload: {
+            kind: "code",
+            title: label,
+            language: block.language || "text",
+            code: block.code || "",
+          },
+        }),
+      );
+
+      const copyBtn = el("button", "code-head-btn", t("chat.copy"));
       copyBtn.type = "button";
       copyBtn.addEventListener("click", async () => {
         const outcome = await copyTextWithFallback(block.code || "", code);
         if (outcome === "empty") return;
-        copyBtn.textContent = outcome === "copied" ? "Copied" : "Selected — Press Ctrl/Cmd+C";
+        copyBtn.textContent = outcome === "copied" ? t("chat.copied") : t("chat.copyManual");
         setTimeout(() => {
-          copyBtn.textContent = "Copy";
+          copyBtn.textContent = t("chat.copy");
         }, outcome === "copied" ? 1400 : 2200);
       });
-      head.appendChild(copyBtn);
+      acts.append(previewBtn, copyBtn);
+      head.appendChild(acts);
       box.appendChild(head);
       box.appendChild(pre);
       return box;
@@ -268,10 +279,10 @@ function renderCardBlock(block, onAction) {
               : act.style === "ghost"
                 ? "btn-ghost"
                 : "";
-        const btn = el("button", `btn btn-sm ${styleClass}`, act.label);
+        const btn = el("button", `btn btn-sm ${styleClass}`.trim(), act.label);
         btn.type = "button";
         btn.addEventListener("click", () => {
-          if (act.confirm && !window.confirm(`Confirm action: ${act.label}?`)) {
+          if (act.confirm && !window.confirm(`${act.label}?`)) {
             return;
           }
           onAction?.({ actionId: act.id, payload: act.payload ?? null });
@@ -282,7 +293,7 @@ function renderCardBlock(block, onAction) {
     }
 
     default:
-      return el("div", "muted", `Unknown Tier 1 block type: ${String(block.type)}`);
+      return el("div", "muted", `Unsupported block: ${String(block.type)}`);
   }
 }
 
@@ -290,12 +301,11 @@ export function renderCardSchema(card, onAction) {
   const root = el("section", "genui-card");
   const head = el("div", "genui-card-head");
   const titleWrap = el("div");
-  titleWrap.appendChild(el("div", "genui-card-title", card.title || "Animus Card"));
+  titleWrap.appendChild(el("div", "genui-card-title", card.title || "Summary"));
   if (card.subtitle) {
     titleWrap.appendChild(el("div", "genui-card-sub", card.subtitle));
   }
   head.appendChild(titleWrap);
-  head.appendChild(el("span", "pill pill-info", `Tier 1 · v${card.schema_version || "1.0"}`));
   root.appendChild(head);
 
   const blocksWrap = el("div", "genui-blocks");
@@ -306,21 +316,38 @@ export function renderCardSchema(card, onAction) {
   return root;
 }
 
-export function renderTier2Widget(widget, onAction) {
+export function renderTier2Widget(widget, onAction, options = {}) {
   const wrap = el("section", "tier2-wrap");
   const bar = el("div", "tier2-bar");
-  bar.appendChild(el("strong", "", widget.title || "Tier 2 Sandboxed Widget"));
-  bar.appendChild(el("span", "pill pill-warn", "Tier 2 · Isolated Null-Origin Sandbox"));
+  const left = el("div", "tier2-bar-left");
+  left.appendChild(el("strong", "truncate", widget.title || t("artifact.title")));
+  const note = el("span", "sandbox-note");
+  note.appendChild(createIcon("shield", 13));
+  note.appendChild(el("span", "", t("artifact.isolatedBadge")));
+  left.appendChild(note);
+
+  const actions = el("div", "tier2-bar-actions");
+  if (!options.inDrawer) {
+    const openBtn = el("button", "btn btn-ghost btn-sm", t("chat.openInPanel"));
+    openBtn.type = "button";
+    openBtn.addEventListener("click", () =>
+      onAction?.({
+        actionId: "artifact.open",
+        payload: { kind: "widget", widget },
+      }),
+    );
+    actions.appendChild(openBtn);
+  }
+  bar.append(left, actions);
   wrap.appendChild(bar);
 
   if (widget.kind === "ui_template") {
     const uri = String(widget.template_uri || "");
     if (!uri.startsWith("ui://")) {
-      wrap.appendChild(el("div", "muted", `Blocked unsafe template URI: ${uri}`));
+      wrap.appendChild(el("div", "genui-blocks muted", t("artifact.blocked", { reason: uri })));
       return wrap;
     }
     const body = el("div", "genui-blocks");
-    body.appendChild(el("div", "pill pill-info", uri));
     const pre = el("pre", "code-pre");
     pre.textContent = JSON.stringify(widget.structured_content ?? {}, null, 2);
     body.appendChild(pre);
@@ -331,7 +358,7 @@ export function renderTier2Widget(widget, onAction) {
   const check = validateTier2Html(widget.html);
   if (!check.ok) {
     const errBox = el("div", "genui-blocks");
-    errBox.appendChild(el("div", "pill pill-danger", `Blocked Tier 2 Widget: ${check.reason}`));
+    errBox.appendChild(el("div", "muted", t("artifact.blocked", { reason: check.reason })));
     wrap.appendChild(errBox);
     return wrap;
   }
@@ -340,10 +367,13 @@ export function renderTier2Widget(widget, onAction) {
   const iframe = document.createElement("iframe");
   iframe.className = "tier2-iframe";
   iframe.dataset.widgetId = widgetId;
-  // HARD SECURITY INVARIANT: NEVER add allow-same-origin, allow-top-navigation, allow-forms, or allow-popups!
+  // HARD SECURITY INVARIANT: sandbox strictly grants only allow-scripts (never same-origin/popups/forms).
   iframe.setAttribute("sandbox", TIER2_IFRAME_SANDBOX);
   iframe.setAttribute("referrerpolicy", "no-referrer");
-  iframe.style.height = `${Math.min(Math.max(Number(widget.max_height_px || 260) + 24, 144), 624)}px`;
+  const baseHeight = options.inDrawer
+    ? Math.max(Number(widget.max_height_px || 260) + 60, 260)
+    : Number(widget.max_height_px || 220) + 24;
+  iframe.style.height = `${Math.min(Math.max(baseHeight, 144), 624)}px`;
   iframe.srcdoc = buildSandboxedTier2Srcdoc(widget.html, widgetId);
 
   ensureTier2DelegatedListener();

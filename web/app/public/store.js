@@ -1,12 +1,72 @@
 /**
- * Central client state store for the Animus Web Console SPA.
+ * Central client state store & local preference persistence for the Animus Web Console.
  */
+
+const PREFS_STORAGE_KEY = "animus-prefs";
+
+function loadInitialPreferences() {
+  const defaults = {
+    language: "system",
+    thinkingDisplay: "auto_collapse",
+    theme: "system",
+    inspectorVisible: true,
+  };
+  try {
+    if (typeof localStorage === "undefined") return defaults;
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    const legacyTheme = localStorage.getItem("animus-theme");
+    const parsed = raw ? JSON.parse(raw) : {};
+    return {
+      language:
+        parsed.language === "zh-CN" || parsed.language === "en" || parsed.language === "system"
+          ? parsed.language
+          : defaults.language,
+      thinkingDisplay:
+        parsed.thinkingDisplay === "auto_collapse" ||
+        parsed.thinkingDisplay === "always_hide" ||
+        parsed.thinkingDisplay === "always_expand"
+          ? parsed.thinkingDisplay
+          : defaults.thinkingDisplay,
+      theme:
+        parsed.theme === "dark" || parsed.theme === "light" || parsed.theme === "system"
+          ? parsed.theme
+          : legacyTheme === "dark" || legacyTheme === "light"
+            ? legacyTheme
+            : defaults.theme,
+      inspectorVisible:
+        typeof parsed.inspectorVisible === "boolean"
+          ? parsed.inspectorVisible
+          : defaults.inspectorVisible,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveLocalPreferences(prefs) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    if (prefs.theme === "dark" || prefs.theme === "light") {
+      localStorage.setItem("animus-theme", prefs.theme);
+    } else {
+      localStorage.removeItem("animus-theme");
+    }
+  } catch {
+    // Ignore restricted storage quota contexts
+  }
+}
 
 export const state = {
   demoMode: false,
+  stressMode: false,
   channelFilter: "all",
-  mobileView: "fleet",
-  inspectorTab: "approvals",
+  workbenchTab: "pulse",
+  leftCollapsed: false,
+  leftDrawerOpen: false,
+  rightDrawerOpen: false,
+  preferences: loadInitialPreferences(),
+
   harnesses: [],
   hostAgents: {},
   selectedHarnessId: null,
@@ -14,22 +74,44 @@ export const state = {
   selectedProvider: "antigravity",
   composerMode: "prompt",
   activeSessionId: "sess-mesh-001",
+
+  sessions: [],
+  messages: [],
   approvals: [],
   selfPrRuns: [],
   aclRules: [],
-  messages: [],
   noemaTopology: null,
   noemaShowAllLoci: false,
   noemaBusy: false,
   sessionWsHandle: null,
+
+  contextMeter: {
+    inputTokens: 76_400,
+    outputTokens: 4_820,
+    cacheReadTokens: 69_830,
+    contextWindowTokens: 200_000,
+    memoryFrameBytes: 1_840,
+    memoryFrameLimit: 3_072,
+    avgLatencyMs: 1_640,
+    rolloverRecommended: false,
+    turn: 4,
+  },
+  touchedFiles: [],
+  memoryItems: [],
+  selectedToolStep: null,
+  streamingActive: false,
+  connLabelKey: "conn.connecting",
+  connLabelParams: null,
+  connOnline: false,
 };
 
 let messageSeq = 0;
 
-export const $ = (id) => document.getElementById(id);
+export const $ = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
 
 export function resolveMessageKey(entry) {
   if (entry.id) return String(entry.id);
+  if (entry.turnId) return `turn:${entry.turnId}`;
   if (entry.messageId) return `msg:${entry.messageId}`;
   if (entry.artifactId) return `art:${entry.artifactId}`;
   return `chat-${++messageSeq}`;
@@ -37,12 +119,26 @@ export function resolveMessageKey(entry) {
 
 export function upsertMessage(entry) {
   const key = resolveMessageKey(entry);
-  const normalized = { ...entry, id: key };
   const existingIdx = state.messages.findIndex((m) => m.id === key);
   if (existingIdx >= 0) {
-    state.messages[existingIdx] = normalized;
-  } else {
-    state.messages.push(normalized);
+    const merged = { ...state.messages[existingIdx], ...entry, id: key };
+    state.messages[existingIdx] = merged;
+    return merged;
   }
+  const normalized = { ...entry, id: key };
+  state.messages.push(normalized);
   return normalized;
+}
+
+export function getActiveSession() {
+  return state.sessions.find((s) => s.id === state.activeSessionId) || null;
+}
+
+export function syncActiveSessionSnapshot() {
+  const active = getActiveSession();
+  if (!active) return;
+  active.messages = state.messages;
+  active.touchedFiles = state.touchedFiles;
+  active.contextMeter = { ...state.contextMeter };
+  active.memoryItems = state.memoryItems;
 }

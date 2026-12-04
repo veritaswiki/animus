@@ -1,10 +1,10 @@
 /**
- * Multi-Host & Multi-ACP Agent Mesh Target Bar view (`web/app/public/views/mesh.js`).
- *
- * Single-thumb mobile (390px) & desktop host switcher + ACP agent pill selector
- * (`Antigravity` / `Claude Code` / `Codex` / `Pi` / `OpenCode`) + interactive capability sync.
+ * Unified Bottom Composer Dock Controls (`web/app/public/views/mesh.js`):
+ * Host selector, ACP Agent selector, Prompt/Steer/Fork/Stop capability sync,
+ * and quick Reasoning Display toggle.
  */
 
+import { t } from "../i18n/index.js";
 import { $, state } from "../store.js";
 
 const PROVIDER_LABELS = Object.freeze({
@@ -13,11 +13,11 @@ const PROVIDER_LABELS = Object.freeze({
   codex: "Codex",
   pi: "Pi",
   opencode: "OpenCode",
-  custom: "Custom ACP",
+  custom: "Custom",
 });
 
 export function formatProviderLabel(provider) {
-  return PROVIDER_LABELS[provider] || provider || "ACP";
+  return PROVIDER_LABELS[provider] || provider || "Antigravity";
 }
 
 export function getHostAgents(hostId) {
@@ -38,9 +38,19 @@ export function getSelectedAgentDescriptor() {
   );
 }
 
-export function renderMeshTargetBar({ onSelectHost, onSelectAgent }) {
+export function renderComposerThinkingToggle() {
+  const btn = $("composer-thinking-btn");
+  if (!btn) return;
+  const mode = state.preferences.thinkingDisplay || "auto_collapse";
+  if (mode === "always_hide") btn.textContent = t("composer.thinkingHide");
+  else if (mode === "always_expand") btn.textContent = t("composer.thinkingExpand");
+  else btn.textContent = t("composer.thinkingAuto");
+  btn.dataset.thinkingMode = mode;
+}
+
+export function renderComposerDock({ onSelectHost, onSelectAgent }) {
   const hostSelect = $("mesh-host-select");
-  const pillsBox = $("mesh-agent-pills");
+  const agentSelect = $("mesh-agent-select");
   const forkBtn = $("mesh-action-fork");
   const steerBtn = $("mesh-action-steer");
 
@@ -49,14 +59,15 @@ export function renderMeshTargetBar({ onSelectHost, onSelectAgent }) {
     if (state.harnesses.length === 0) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = "No connected hosts";
+      opt.textContent = t("composer.noHost");
       hostSelect.appendChild(opt);
+      hostSelect.disabled = true;
     } else {
+      hostSelect.disabled = false;
       for (const h of state.harnesses) {
         const opt = document.createElement("option");
         opt.value = h.harnessId;
-        const count = getHostAgents(h.harnessId).length;
-        opt.textContent = `${h.displayName || h.harnessId} · ${h.channel.toUpperCase()} (${count} ACP)`;
+        opt.textContent = `${h.displayName || h.harnessId} · ${h.channel}`;
         hostSelect.appendChild(opt);
       }
       if (state.selectedHarnessId) {
@@ -68,8 +79,6 @@ export function renderMeshTargetBar({ onSelectHost, onSelectAgent }) {
     };
   }
 
-  if (!pillsBox) return;
-  pillsBox.textContent = "";
   const agents = getHostAgents(state.selectedHarnessId);
   const selected = getSelectedAgentDescriptor();
   if (selected && state.selectedAgentId !== selected.agentId) {
@@ -77,59 +86,50 @@ export function renderMeshTargetBar({ onSelectHost, onSelectAgent }) {
     state.selectedProvider = selected.provider;
   }
 
-  if (agents.length === 0) {
-    const empty = document.createElement("span");
-    empty.className = "muted";
-    empty.textContent = state.selectedHarnessId
-      ? "No ACP agents reported on this host yet (defaults to Antigravity)."
-      : "Pair or select a connected host to inspect its ACP agents.";
-    pillsBox.appendChild(empty);
-  } else {
-    for (const agent of agents) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      const isSelected = selected?.agentId === agent.agentId;
-      btn.className = `agent-pill ${isSelected ? "active" : ""} status-${agent.status || "ready"}`;
-      btn.dataset.agentId = agent.agentId;
-      btn.dataset.provider = agent.provider;
-
-      const dot = document.createElement("span");
-      dot.className = `dot ${agent.available && agent.status !== "offline" ? "online" : "offline"}`;
-      const name = document.createElement("span");
-      name.textContent = formatProviderLabel(agent.provider);
-      btn.append(dot, name);
-
-      if (agent.activeSessions > 0) {
-        const badge = document.createElement("span");
-        badge.className = "agent-sess-badge tabular";
-        badge.textContent = String(agent.activeSessions);
-        btn.appendChild(badge);
+  if (agentSelect) {
+    agentSelect.textContent = "";
+    if (agents.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "antigravity";
+      opt.textContent = formatProviderLabel("antigravity");
+      agentSelect.appendChild(opt);
+      agentSelect.disabled = state.harnesses.length === 0;
+    } else {
+      agentSelect.disabled = false;
+      for (const ag of agents) {
+        const opt = document.createElement("option");
+        opt.value = ag.agentId;
+        const suffix = ag.status === "busy" ? " · busy" : ag.status === "offline" ? " · offline" : "";
+        opt.textContent = `${formatProviderLabel(ag.provider)}${suffix}`;
+        agentSelect.appendChild(opt);
       }
-
-      btn.addEventListener("click", () => {
-        state.selectedAgentId = agent.agentId;
-        state.selectedProvider = agent.provider;
-        onSelectAgent?.(agent);
-        renderMeshTargetBar({ onSelectHost, onSelectAgent });
-      });
-      pillsBox.appendChild(btn);
+      if (selected) agentSelect.value = selected.agentId;
     }
+    agentSelect.onchange = () => {
+      const chosen = agents.find((a) => a.agentId === agentSelect.value);
+      if (chosen) {
+        state.selectedAgentId = chosen.agentId;
+        state.selectedProvider = chosen.provider;
+        onSelectAgent?.(chosen);
+        renderComposerDock({ onSelectHost, onSelectAgent });
+      }
+    };
   }
 
-  // Reflect selected agent capabilities on interactive control buttons
   if (forkBtn) {
     const canFork = selected ? selected.capabilities?.forkSession !== false : true;
     forkBtn.disabled = !canFork;
     forkBtn.title = canFork
-      ? "Fork active remote agent session"
-      : `${formatProviderLabel(selected?.provider)} does not support session fork`;
+      ? t("composer.actionFork")
+      : t("composer.forkUnsupported", { agent: formatProviderLabel(selected?.provider) });
   }
+
   if (steerBtn) {
     const canSteer = selected ? selected.capabilities?.interactiveSteer !== false : true;
     steerBtn.disabled = !canSteer;
     steerBtn.title = canSteer
-      ? "Switch composer to mid-turn Steer mode"
-      : `${formatProviderLabel(selected?.provider)} does not support interactive steer`;
+      ? t("composer.modeSteer")
+      : t("composer.steerUnsupported", { agent: formatProviderLabel(selected?.provider) });
     if (!canSteer && state.composerMode === "steer") {
       state.composerMode = "prompt";
       const promptBtn = $("mesh-action-prompt");
@@ -138,7 +138,9 @@ export function renderMeshTargetBar({ onSelectHost, onSelectAgent }) {
       steerBtn.classList.remove("active");
       steerBtn.setAttribute("aria-pressed", "false");
       const input = $("chat-input");
-      if (input) input.placeholder = "Send prompt to selected remote ACP agent...";
+      if (input) input.placeholder = t("composer.placeholderPrompt");
     }
   }
+
+  renderComposerThinkingToggle();
 }

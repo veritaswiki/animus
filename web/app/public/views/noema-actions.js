@@ -1,6 +1,6 @@
 /**
- * Interactive action controllers for Project NOEMA Field (Spawn, Promote, Retire,
- * Living Mitosis Upgrade & Auto-Rollback) supporting both Live Relay API and Demo Mode.
+ * Interactive action controllers for Parallel Work Units & Zero-Downtime Upgrades
+ * (Spawn, Promote, Retire, Live Upgrade & Auto-Rollback Drill).
  */
 
 import {
@@ -10,6 +10,7 @@ import {
   postNoemaRetire,
   postNoemaSpawn,
 } from "../api.js";
+import { t } from "../i18n/index.js";
 import { state } from "../store.js";
 import { showAppBanner } from "./feedback.js";
 
@@ -25,13 +26,13 @@ function recomputeDemoSummary(topo) {
 
 export function createNoemaActions({
   appendMessage,
-  refreshNoemaView,
+  refreshFieldView,
   onRetryLive,
   onOpenDemo,
 }) {
   async function refreshNoemaTopology() {
     if (state.demoMode) {
-      refreshNoemaView();
+      refreshFieldView();
       return;
     }
     try {
@@ -39,18 +40,18 @@ export function createNoemaActions({
       if (res.ok && res.data) {
         state.noemaTopology = res.data;
       }
-      refreshNoemaView();
+      refreshFieldView();
     } catch {
-      // Non-fatal; fleet banner handles connectivity errors
+      // Non-fatal; connection banner handles reachability
     }
   }
 
-  function handleError(title, status, data) {
-    const detail = data?.detail || data?.error?.message || `Request failed (HTTP ${status})`;
+  function handleError(status, data) {
+    const detail = data?.detail || data?.error?.message || t("banner.actionFailed", { status });
     if (status >= 500) {
       showAppBanner({
         severity: "error",
-        title: `HTTP ${status} — ${title}`,
+        title: t("banner.actionFailed", { status }),
         detail,
         onRetry: onRetryLive,
         onOpenDemo,
@@ -58,9 +59,9 @@ export function createNoemaActions({
     }
     appendMessage({
       role: "ROLE_AGENT",
-      harnessId: state.selectedHarnessId || "noema-hub",
+      authorLabel: state.selectedHarnessId || t("chat.assistant"),
       state: "TASK_STATE_FAILED",
-      text: `${title}: ${detail}`,
+      text: detail,
       ts: Date.now(),
     });
   }
@@ -73,12 +74,11 @@ export function createNoemaActions({
       const created = [];
       for (let i = 0; i < count; i++) {
         const seq = String(demoLocusCounter++).padStart(2, "0");
-        const hostId = hosts[i % hosts.length];
-        const locus = {
-          locusId: `locus-${role}-${seq}`,
+        created.push({
+          locusId: `unit-${role}-${seq}`,
           fieldRootId: topo.fieldRootId,
           entityName: "NOEMA",
-          hostId,
+          hostId: hosts[i % hosts.length],
           role,
           fencingEpoch: topo.currentFencingEpoch,
           lineageDepth: role === "shadow" ? 1 : 2,
@@ -100,33 +100,27 @@ export function createNoemaActions({
           },
           spawnedAt: nowIso,
           lastHeartbeatAt: nowIso,
-        };
-        created.push(locus);
+        });
       }
-      // Insert newly spawned loci right after sovereign loci so operator sees them immediately
       const insertIdx = topo.loci.findIndex(
         (l) => l.role !== "prime" && l.role !== "acting_prime",
       );
-      if (insertIdx >= 0) {
-        topo.loci.splice(insertIdx, 0, ...created);
-      } else {
-        topo.loci.push(...created);
-      }
+      if (insertIdx >= 0) topo.loci.splice(insertIdx, 0, ...created);
+      else topo.loci.push(...created);
       recomputeDemoSummary(topo);
-      refreshNoemaView();
-      const noun = count === 1 ? "locus" : "loci";
+      refreshFieldView();
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: "NOEMA Field",
+        authorLabel: t("field.heading"),
         state: "TASK_STATE_COMPLETED",
-        text: `[Demo] Spawned +${count} ${role} ${noun} with offline Ed25519 lineage delegation (${topo.totalParallelLoci} parallel loci active).`,
+        text: t("demo.spawnedUnits", { count, total: topo.totalParallelLoci }),
         ts: Date.now(),
       });
       return;
     }
 
     state.noemaBusy = true;
-    refreshNoemaView();
+    refreshFieldView();
     try {
       const res = await postNoemaSpawn({
         count,
@@ -134,20 +128,23 @@ export function createNoemaActions({
         ...(state.selectedHarnessId ? { targetHostId: state.selectedHarnessId } : {}),
       });
       if (!res.ok) {
-        handleError("NOEMA Spawn Failed", res.status, res.data);
+        handleError(res.status, res.data);
         return;
       }
       await refreshNoemaTopology();
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: state.selectedHarnessId || "NOEMA Field",
+        authorLabel: state.selectedHarnessId || t("field.heading"),
         state: "TASK_STATE_COMPLETED",
-        text: `Spawned ${res.data.spawned?.length ?? count} ${role} loci at Fencing Epoch #${res.data.fencingEpoch ?? "?"} (${res.data.totalActiveLoci ?? "?"} active).`,
+        text: t("demo.spawnedUnits", {
+          count: res.data.spawned?.length ?? count,
+          total: res.data.totalActiveLoci ?? "?",
+        }),
         ts: Date.now(),
       });
     } finally {
       state.noemaBusy = false;
-      refreshNoemaView();
+      refreshFieldView();
     }
   }
 
@@ -164,47 +161,49 @@ export function createNoemaActions({
         if (item.locusId === locus.locusId) {
           item.role = "prime";
           item.fencingEpoch = nextEpoch;
-          item.ratchetStep = (item.ratchetStep ?? 0) + 1;
         }
       }
       topo.currentFencingEpoch = nextEpoch;
       topo.primeLocusId = locus.locusId;
       topo.loci.sort((a, b) => (a.role === "prime" ? -1 : b.role === "prime" ? 1 : 0));
       recomputeDemoSummary(topo);
-      refreshNoemaView();
+      refreshFieldView();
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: "NOEMA Field",
+        authorLabel: t("field.heading"),
         state: "TASK_STATE_COMPLETED",
-        text: `[Demo] Promoted ${locus.locusId} (${locus.hostId}) to Prime sovereignty under Fencing Epoch #${nextEpoch}.`,
+        text: t("demo.promotedUnit", { unit: locus.locusId, epoch: nextEpoch }),
         ts: Date.now(),
       });
       return;
     }
 
     state.noemaBusy = true;
-    refreshNoemaView();
+    refreshFieldView();
     try {
       const res = await postNoemaPromote(locus.locusId, {
         drainPreviousPrime: true,
-        reason: `Operator promoted ${locus.locusId} to Prime`,
+        reason: `Promote ${locus.locusId} to primary`,
         ...(locus.hostId ? { targetHostId: locus.hostId } : {}),
       });
       if (!res.ok) {
-        handleError("NOEMA Promote Failed", res.status, res.data);
+        handleError(res.status, res.data);
         return;
       }
       await refreshNoemaTopology();
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: locus.hostId || "NOEMA Field",
+        authorLabel: locus.hostId || t("field.heading"),
         state: "TASK_STATE_COMPLETED",
-        text: `Promoted ${locus.locusId} to Prime sovereignty under Fencing Epoch #${res.data.lease?.fencingEpoch ?? "?"}.`,
+        text: t("demo.promotedUnit", {
+          unit: locus.locusId,
+          epoch: res.data.lease?.fencingEpoch ?? "?",
+        }),
         ts: Date.now(),
       });
     } finally {
       state.noemaBusy = false;
-      refreshNoemaView();
+      refreshFieldView();
     }
   }
 
@@ -218,40 +217,43 @@ export function createNoemaActions({
         target.activeSessions = 0;
       }
       recomputeDemoSummary(topo);
-      refreshNoemaView();
+      refreshFieldView();
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: "NOEMA Field",
+        authorLabel: t("field.heading"),
         state: "TASK_STATE_COMPLETED",
-        text: `[Demo] Drained and retired ${locus.locusId} (${topo.totalParallelLoci} active parallel loci remaining).`,
+        text: t("demo.retiredUnit", { unit: locus.locusId, remaining: topo.totalParallelLoci }),
         ts: Date.now(),
       });
       return;
     }
 
     state.noemaBusy = true;
-    refreshNoemaView();
+    refreshFieldView();
     try {
       const res = await postNoemaRetire(locus.locusId, {
         drainActiveSessions: true,
-        reason: "Operator retired locus from NOEMA Field console",
+        reason: "Retire work unit",
         ...(locus.hostId ? { targetHostId: locus.hostId } : {}),
       });
       if (!res.ok) {
-        handleError("NOEMA Retire Failed", res.status, res.data);
+        handleError(res.status, res.data);
         return;
       }
       await refreshNoemaTopology();
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: locus.hostId || "NOEMA Field",
+        authorLabel: locus.hostId || t("field.heading"),
         state: "TASK_STATE_COMPLETED",
-        text: `Retired ${locus.locusId} (${res.data.remainingActiveLoci ?? "?"} active loci remaining).`,
+        text: t("demo.retiredUnit", {
+          unit: locus.locusId,
+          remaining: res.data.remainingActiveLoci ?? "?",
+        }),
         ts: Date.now(),
       });
     } finally {
       state.noemaBusy = false;
-      refreshNoemaView();
+      refreshFieldView();
     }
   }
 
@@ -264,7 +266,7 @@ export function createNoemaActions({
       const shadow = topo.loci.find((l) => l.role === "shadow" || l.role === "standby");
       const shadowId = shadow?.locusId || "locus-shadow-01";
       const primaryId = topo.primeLocusId || "locus-prime-01";
-      const runId = `mitosis-demo-${String(demoMitosisCounter++).padStart(3, "0")}`;
+      const runId = `upgrade-demo-${String(demoMitosisCounter++).padStart(3, "0")}`;
 
       const run = simulateCandidateFailure
         ? {
@@ -280,14 +282,14 @@ export function createNoemaActions({
             handoverLatencyMs: 11,
             rolledBack: true,
             steps: [
-              { stage: "shadow_spawning", timestamp: nowIso, detail: "Verified standby shadow locus", fencingEpoch: startEpoch, durationMs: 4 },
-              { stage: "checkpoint_streaming", timestamp: nowIso, detail: "Streamed relay-blind checkpoint", fencingEpoch: startEpoch, durationMs: 6 },
-              { stage: "shadow_acting_prime", timestamp: nowIso, detail: "Shadow assumed Acting Prime", fencingEpoch: endEpoch, durationMs: 5 },
-              { stage: "rolled_back_to_shadow", timestamp: nowIso, detail: "Candidate failed probe; shadow retained Acting Prime", fencingEpoch: endEpoch, durationMs: 11 },
+              { stage: "shadow_spawning", timestamp: nowIso, detail: "Standby ready", fencingEpoch: startEpoch, durationMs: 4 },
+              { stage: "checkpoint_streaming", timestamp: nowIso, detail: "State synced", fencingEpoch: startEpoch, durationMs: 6 },
+              { stage: "shadow_acting_prime", timestamp: nowIso, detail: "Standby took over", fencingEpoch: endEpoch, durationMs: 5 },
+              { stage: "rolled_back_to_shadow", timestamp: nowIso, detail: "Auto-rollback preserved zero downtime", fencingEpoch: endEpoch, durationMs: 11 },
             ],
             startedAt: nowIso,
             updatedAt: nowIso,
-            summary: `Simulated candidate probe failure: zero-downtime failover retained Acting Prime on ${shadowId} at Epoch #${endEpoch}.`,
+            summary: `Auto-rollback kept ${shadowId} active at Generation #${endEpoch} with 0 dropped requests.`,
           }
         : {
             runId,
@@ -302,16 +304,16 @@ export function createNoemaActions({
             handoverLatencyMs: 15,
             rolledBack: false,
             steps: [
-              { stage: "shadow_spawning", timestamp: nowIso, detail: "Prepared standby shadow", fencingEpoch: startEpoch, durationMs: 5 },
-              { stage: "checkpoint_streaming", timestamp: nowIso, detail: "Streamed E2EE checkpoint", fencingEpoch: startEpoch, durationMs: 7 },
-              { stage: "shadow_acting_prime", timestamp: nowIso, detail: "Shadow served live traffic", fencingEpoch: startEpoch + 1, durationMs: 6 },
-              { stage: "primary_upgrading", timestamp: nowIso, detail: "Upgraded primary binary", fencingEpoch: startEpoch + 1, durationMs: 310 },
-              { stage: "delta_sync_back", timestamp: nowIso, detail: "Synced encrypted delta", fencingEpoch: startEpoch + 1, durationMs: 6 },
-              { stage: "primary_reclaimed", timestamp: nowIso, detail: "Primary reclaimed sovereignty", fencingEpoch: endEpoch, durationMs: 5 },
+              { stage: "shadow_spawning", timestamp: nowIso, detail: "Standby ready", fencingEpoch: startEpoch, durationMs: 5 },
+              { stage: "checkpoint_streaming", timestamp: nowIso, detail: "State synced", fencingEpoch: startEpoch, durationMs: 7 },
+              { stage: "shadow_acting_prime", timestamp: nowIso, detail: "Standby active", fencingEpoch: startEpoch + 1, durationMs: 6 },
+              { stage: "primary_upgrading", timestamp: nowIso, detail: "Primary upgraded", fencingEpoch: startEpoch + 1, durationMs: 310 },
+              { stage: "delta_sync_back", timestamp: nowIso, detail: "Delta merged", fencingEpoch: startEpoch + 1, durationMs: 6 },
+              { stage: "primary_reclaimed", timestamp: nowIso, detail: "Primary restored", fencingEpoch: endEpoch, durationMs: 5 },
             ],
             startedAt: nowIso,
             updatedAt: nowIso,
-            summary: `Living Mitosis upgraded ${primaryId} across Epochs #${startEpoch} → #${startEpoch + 1} → #${endEpoch} with 0 dropped requests.`,
+            summary: `Live upgrade completed for ${primaryId} (Gen #${startEpoch} → #${endEpoch}) with 0 dropped requests.`,
           };
 
       topo.currentFencingEpoch = endEpoch;
@@ -332,43 +334,41 @@ export function createNoemaActions({
       }
       topo.mitosisRuns = [run, ...(topo.mitosisRuns || [])].slice(0, 6);
       recomputeDemoSummary(topo);
-      refreshNoemaView();
+      refreshFieldView();
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: "NOEMA Living Mitosis",
+        authorLabel: t("field.upgradeHeading"),
         state: "TASK_STATE_COMPLETED",
-        text: `[Demo] ${run.summary}`,
+        text: run.summary,
         ts: Date.now(),
       });
       return;
     }
 
     state.noemaBusy = true;
-    refreshNoemaView();
+    refreshFieldView();
     try {
       const res = await postNoemaMitosis({
         simulateCandidateFailure,
         keepShadowStandby: true,
         ...(state.selectedHarnessId ? { targetHostId: state.selectedHarnessId } : {}),
-        reason: simulateCandidateFailure
-          ? "Operator auto-rollback readiness drill"
-          : "Operator Living Mitosis zero-downtime upgrade",
+        reason: simulateCandidateFailure ? "Auto-rollback drill" : "Live zero-downtime upgrade",
       });
       if (!res.ok) {
-        handleError("Living Mitosis Failed", res.status, res.data);
+        handleError(res.status, res.data);
         return;
       }
       await refreshNoemaTopology();
       appendMessage({
         role: "ROLE_AGENT",
-        harnessId: state.selectedHarnessId || "NOEMA Living Mitosis",
+        authorLabel: state.selectedHarnessId || t("field.upgradeHeading"),
         state: "TASK_STATE_COMPLETED",
-        text: res.data.summary || `Living Mitosis ${res.data.stage} (${res.data.droppedRequests ?? 0} dropped requests).`,
+        text: res.data.summary || `${t("field.upgradeHeading")}: ${t("field.upgradeZeroDrop")}`,
         ts: Date.now(),
       });
     } finally {
       state.noemaBusy = false;
-      refreshNoemaView();
+      refreshFieldView();
     }
   }
 

@@ -1,5 +1,5 @@
 /**
- * Communication client (HTTP REST, A2A v1.0.1 SSE streaming, and WebSocket ticket sessions)
+ * Communication client (REST API, Preferences API, A2A SSE streaming, and WS ticket sessions)
  * for the Animus Web Console SPA.
  */
 
@@ -14,6 +14,30 @@ export const A2A_CLIENT_CONSTANTS = Object.freeze({
 });
 
 const WS_PING_INTERVAL_MS = 25_000;
+
+export async function fetchPreferences() {
+  try {
+    const res = await fetch("/api/v1/preferences");
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function patchPreferences(patch) {
+  try {
+    const res = await fetch("/api/v1/preferences", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
 
 export async function fetchFleetAndAcl() {
   const [hRes, aclRes] = await Promise.all([fetch("/api/v1/harnesses"), fetch("/api/v1/acl")]);
@@ -237,7 +261,6 @@ export async function openHarnessWebSocket(harnessId, callbacks) {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const wsUrl = `${proto}//${location.host}/api/v1/harnesses/${encodeURIComponent(harnessId)}/ws`;
 
-  // Pass short-lived 30s single-use ticket ONLY via Sec-WebSocket-Protocol (NEVER URL query string!)
   const ws = new WebSocket(wsUrl, ["animus-v1", `animus-ticket.${ticket}`]);
   let closed = false;
   const pingTimer = setInterval(() => {

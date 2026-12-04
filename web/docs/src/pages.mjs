@@ -35,36 +35,36 @@ function codeBlock(label, code) {
 }
 
 export const NAV_ITEMS = [
-  { href: "/", label: "Overview" },
-  { href: "/docs/noema/", label: "NOEMA" },
-  { href: "/docs/architecture/", label: "Architecture" },
-  { href: "/docs/channels/", label: "Dual-Channel" },
-  { href: "/docs/a2a/", label: "A2A Relay" },
-  { href: "/docs/security/", label: "Security" },
-  { href: "/docs/releases/", label: "Releases" },
+  { href: "/", label: "Overview", i18nKey: "nav.overview" },
+  { href: "/docs/noema/", label: "NOEMA", i18nKey: "nav.noema" },
+  { href: "/docs/architecture/", label: "Architecture", i18nKey: "nav.architecture" },
+  { href: "/docs/channels/", label: "Dual-Channel", i18nKey: "nav.channels" },
+  { href: "/docs/a2a/", label: "A2A Relay", i18nKey: "nav.a2a" },
+  { href: "/docs/security/", label: "Security", i18nKey: "nav.security" },
+  { href: "/docs/releases/", label: "Releases", i18nKey: "nav.releases" },
 ];
 
 export function renderLayout({ title, description, activeHref, content, isDocsPage = false }) {
   const navHtml = NAV_ITEMS.map(
     (item) =>
-      `<a class="nav-link${item.href === activeHref ? " active" : ""}" href="${item.href}">${escapeHtml(item.label)}</a>`,
+      `<a class="nav-link${item.href === activeHref ? " active" : ""}" href="${item.href}" data-docs-i18n="${item.i18nKey}">${escapeHtml(item.label)}</a>`,
   ).join("");
 
   const sidebarHtml = NAV_ITEMS.map(
     (item) =>
-      `<li><a class="${item.href === activeHref ? "active" : ""}" href="${item.href}">${escapeHtml(item.label)}</a></li>`,
+      `<li><a class="${item.href === activeHref ? "active" : ""}" href="${item.href}" data-docs-i18n="${item.i18nKey}">${escapeHtml(item.label)}</a></li>`,
   ).join("");
 
   const bodyMain = isDocsPage
     ? `<div class="docs-layout">
   <aside class="sidebar" aria-label="Documentation Navigation">
-    <h4>Documentation</h4>
+    <h4 data-docs-i18n="sidebar.docs">Documentation</h4>
     <ul>${sidebarHtml}</ul>
-    <h4 class="sidebar-subhead">Links</h4>
+    <h4 class="sidebar-subhead" data-docs-i18n="sidebar.links">Links</h4>
     <ul>
-      <li><a href="https://app.animus.wiki">Control Plane (app.animus.wiki)</a></li>
-      <li><a href="https://github.com/veritaswiki/animus/releases">GitHub Releases</a></li>
-      <li><a href="https://github.com/veritaswiki/animus">Source Repository</a></li>
+      <li><a href="https://app.animus.wiki" data-docs-i18n="sidebar.consoleLink">Control Plane (app.animus.wiki)</a></li>
+      <li><a href="https://github.com/veritaswiki/animus/releases" data-docs-i18n="sidebar.releasesLink">GitHub Releases</a></li>
+      <li><a href="https://github.com/veritaswiki/animus" data-docs-i18n="sidebar.repoLink">Source Repository</a></li>
     </ul>
   </aside>
   <article class="article">${content}</article>
@@ -79,6 +79,7 @@ export function renderLayout({ title, description, activeHref, content, isDocsPa
     <title>${escapeHtml(title)}</title>
     <meta name="description" content="${escapeHtml(description)}" />
     <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
+    <script src="/assets/boot.js"></script>
     <link rel="stylesheet" href="/assets/tokens.css" />
     <link rel="stylesheet" href="/assets/style.css" />
   </head>
@@ -91,9 +92,10 @@ export function renderLayout({ title, description, activeHref, content, isDocsPa
         </a>
         <nav id="nav-links" class="nav-links" aria-label="Primary">${navHtml}</nav>
         <div class="nav-actions">
-          <a class="btn btn-sm" href="https://app.animus.wiki">Relay Console</a>
-          <button id="theme-toggle" type="button" class="btn btn-sm" aria-label="Toggle color theme">Theme</button>
-          <button id="mobile-menu-btn" type="button" class="btn btn-sm menu-btn" aria-label="Menu">Menu</button>
+          <a class="btn btn-sm" href="https://app.animus.wiki" data-docs-i18n="nav.console">Relay Console</a>
+          <button id="lang-toggle" type="button" class="btn btn-sm" aria-label="Switch language">中文</button>
+          <button id="theme-toggle" type="button" class="btn btn-sm" aria-label="Toggle color theme" data-docs-i18n="nav.theme">Theme</button>
+          <button id="mobile-menu-btn" type="button" class="btn btn-sm menu-btn" aria-label="Menu" data-docs-i18n="nav.menu">Menu</button>
         </div>
       </div>
     </header>
@@ -104,10 +106,10 @@ export function renderLayout({ title, description, activeHref, content, isDocsPa
 
     <footer>
       <div class="footer-inner">
-        <div><strong>Animus</strong> — Self-Evolving Generative UI &amp; Multi-Harness Agent Runtime (MIT OR Apache-2.0)</div>
+        <div data-docs-i18n="footer.tagline"><strong>Animus</strong> — Self-Evolving Generative UI &amp; Multi-Harness Agent Runtime (MIT OR Apache-2.0)</div>
         <div>
           <a href="https://github.com/veritaswiki/animus">GitHub</a> ·
-          <a href="https://github.com/veritaswiki/animus/releases">Releases</a> ·
+          <a href="https://github.com/veritaswiki/animus/releases" data-docs-i18n="footer.releases">Releases</a> ·
           <a href="https://app.animus.wiki">app.animus.wiki</a>
         </div>
       </div>
@@ -178,8 +180,8 @@ export const PAGES = [
     isDocsPage: false,
     content: `
       <section class="hero">
-        <span class="hero-kicker">Open Source · MIT OR Apache-2.0 · ${RELEASE_TAG} Project NOEMA, Multi-ACP Mesh &amp; A2A v1.0.1</span>
-        <h1>Self-Evolving Generative UI &amp; Cross-Host Multi-Agent Mesh Runtime</h1>
+        <span class="hero-kicker">Open Source · MIT OR Apache-2.0 · ${RELEASE_TAG} · Project NOEMA &amp; A2A v1.0.1</span>
+        <h1 data-docs-i18n="hero.h1">Self-Evolving Generative UI &amp; Cross-Host Multi-Agent Mesh Runtime</h1>
         <p class="hero-lead">
           Animus combines a memory-safe <code class="nowrap">#![forbid(unsafe_code)]</code> <strong>Rust</strong> control daemon,
           <strong>Multi-ACP</strong> universal provider routing (Antigravity, Claude Code, Codex, Pi, OpenCode),
@@ -188,61 +190,66 @@ export const PAGES = [
           <strong>Cloudflare Workers + Durable Objects</strong> mobile &amp; desktop Mesh control plane.
         </p>
         <div class="hero-cta">
-          <a class="btn btn-primary" href="/docs/releases/">Install Latest Release</a>
-          <a class="btn" href="/docs/noema/">Project NOEMA</a>
-          <a class="btn" href="/docs/architecture/">Explore Architecture</a>
-          <a class="btn" href="https://app.animus.wiki">Open Mesh Console</a>
+          <a class="btn btn-primary" href="/docs/releases/" data-docs-i18n="hero.ctaInstall">Install Latest Release</a>
+          <a class="btn" href="/docs/noema/" data-docs-i18n="hero.ctaNoema">Project NOEMA</a>
+          <a class="btn" href="/docs/architecture/" data-docs-i18n="hero.ctaArch">Explore Architecture</a>
+          <a class="btn" href="https://app.animus.wiki" data-docs-i18n="hero.ctaConsole">Open Mesh Console</a>
         </div>
-        <div class="hero-badges">
-          <span class="pill pill-info">Multi-ACP · 6 Providers</span>
-          <span class="pill pill-info">A2A Wire v1.0 (Spec v1.0.1)</span>
-          <span class="pill pill-dev">dev · ~/.animus-dev · :17421</span>
-          <span class="pill pill-stable">stable · ~/.animus · :17420</span>
-          <span class="pill">Route A Multicall + zstd -19</span>
-          <span class="pill">40-Hex SHA Supply Chain</span>
+        <div class="hero-specs">
+          <span class="spec-item">Multi-ACP · 6 Providers</span>
+          <span class="spec-sep" aria-hidden="true">·</span>
+          <span class="spec-item">A2A Wire v1.0 (Spec v1.0.1)</span>
+          <span class="spec-sep" aria-hidden="true">·</span>
+          <span class="spec-item ch-dev">dev · ~/.animus-dev · :17421</span>
+          <span class="spec-sep" aria-hidden="true">·</span>
+          <span class="spec-item ch-stable">stable · ~/.animus · :17420</span>
+          <span class="spec-sep" aria-hidden="true">·</span>
+          <span class="spec-item">Route A Multicall + zstd -19</span>
+          <span class="spec-sep" aria-hidden="true">·</span>
+          <span class="spec-item">40-Hex SHA Supply Chain</span>
         </div>
       </section>
 
       <section class="section">
-        <h2 class="section-title">End-to-End Multi-Host Agent Mesh Topology</h2>
+        <h2 class="section-title" data-docs-i18n="sec.topology">End-to-End Multi-Host Agent Mesh Topology</h2>
         ${TOPOLOGY_SVG}
       </section>
 
       <section class="section">
-        <h2 class="section-title">v0.2.0 Core Architectural Breakthroughs</h2>
+        <h2 class="section-title" data-docs-i18n="sec.highlights">Core Architectural Breakthroughs</h2>
         <div class="grid-3">
           <article class="card">
-            <h3>Multi-ACP Universal Engine</h3>
+            <h3 data-docs-i18n="card.acp.title">Multi-ACP Universal Engine</h3>
             <p>Unified ACP session adapter supporting <strong>Antigravity</strong> (strictly enforcing <code>forbid_custom_agent_flag = true</code>), <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Pi</strong>, <strong>OpenCode</strong>, and custom providers with normalized capability descriptors.</p>
           </article>
           <article class="card">
-            <h3>Cross-Host Multi-Agent Mesh</h3>
+            <h3 data-docs-i18n="card.mesh.title">Cross-Host Multi-Agent Mesh</h3>
             <p>Control every connected host and ACP agent from Desktop <strong>MyGo</strong> or mobile (390px) <code>app.animus.wiki</code> via <code>/api/hosts/:hostId/agents</code>, <code>/api/mesh/dispatch</code>, and live <code>prompt</code>/<code>steer</code>/<code>interrupt</code>/<code>fork</code> controls over outbound Hibernation WebSockets.</p>
           </article>
           <article class="card">
-            <h3>4-Layer Cognitive Memory Fabric</h3>
+            <h3 data-docs-i18n="card.memory.title">4-Layer Cognitive Memory Fabric</h3>
             <p>KV-cache-stable <code>AiMemoryFrame</code> (&le; 3072B prefix invariant), <code>CausalMemoryEdge</code> symptom&rarr;root-cause&rarr;invariant graph, progressive <code>L0/L1/L2</code> skill index, and utility half-life decay with federated promotion.</p>
           </article>
           <article class="card">
-            <h3>Autonomous Self-PR &amp; Hot Reload</h3>
+            <h3 data-docs-i18n="card.selfpr.title">Autonomous Self-PR &amp; Hot Reload</h3>
             <p>Self-critique diagnoses defects, patches in isolated git worktrees, passes all 4 verification gates (<code>privacy_scan</code>, <code>arch_check</code>, <code>unit_and_contract_tests</code>, <code>shadow_replay</code>), requests Guarded HITL approval with <code>diffSha256</code> &amp; <code>Kill Date</code>, and applies zero-downtime <code>/api/v1/hot-reload</code>.</p>
           </article>
           <article class="card">
-            <h3>Always-On Tiered GenUI &amp; FreeHand</h3>
+            <h3 data-docs-i18n="card.genui.title">Always-On Tiered GenUI &amp; FreeHand</h3>
             <p>Tier 1 native <code>CardSchema</code> (7 typed blocks, zero XSS), Tier 2 null-origin sandboxed widgets via <code>UiArtifactRef</code>, and FreeHand <code>working_context.md</code> + <code>context_rollover</code> for long-horizon reliability.</p>
           </article>
           <article class="card">
-            <h3>Route A Multicall, zstd &amp; Dual-Channel</h3>
+            <h3 data-docs-i18n="card.release.title">Route A Multicall, zstd &amp; Dual-Channel</h3>
             <p>Compact Route A multicall <code>animus</code> (<code>animus-daemon -&gt; animus</code> symlink) + standalone <code>&lt;2ms</code> <code>animus-hook</code>, <code>zstd -19</code> &amp; <code>tar.gz</code> releases with CycloneDX SBOM, and strict physical <code>dev</code>/<code>stable</code> isolation.</p>
           </article>
         </div>
       </section>
 
       <section class="section">
-        <h2 class="section-title">Quick Start</h2>
+        <h2 class="section-title" data-docs-i18n="sec.quickstart">Quick Start</h2>
         <div class="grid-2">
           <div class="card">
-            <h3>macOS Stable Install (Apple Silicon)</h3>
+            <h3 data-docs-i18n="qs.macos.title">macOS Stable Install (Apple Silicon)</h3>
             <p>Downloads verified GitHub Release archives, checks <code>SHA256SUMS</code>, preserves <code>Animus.prev.app</code>, and supports one-command atomic rollback.</p>
             ${codeBlock("bash (macOS stable)", `curl -fsSL https://raw.githubusercontent.com/veritaswiki/animus/main/scripts/install-stable-macos.sh -o install-stable-macos.sh
 chmod +x install-stable-macos.sh
@@ -251,7 +258,7 @@ chmod +x install-stable-macos.sh
 ./install-stable-macos.sh --rollback`)}
           </div>
           <div class="card">
-            <h3>Self-Host Docs &amp; A2A Hub on Cloudflare</h3>
+            <h3 data-docs-i18n="qs.cf.title">Self-Host Docs &amp; A2A Hub on Cloudflare</h3>
             <p>Zero personal IDs in the repository. Bind your own domains and Zero Trust Access variables dynamically via <code>scripts/deploy-cf.mjs</code>.</p>
             ${codeBlock("bash (Cloudflare dry-run)", `node scripts/deploy-cf.mjs --target all --dry-run
 # Production deploy with custom domains:
@@ -352,7 +359,7 @@ node scripts/deploy-cf.mjs --target all`)}
 
       <div class="table-scroll">
         <table>
-          <thead><tr><th>Dimension</th><th><span class="pill pill-dev">dev</span> Channel</th><th><span class="pill pill-stable">stable</span> Channel (Default)</th></tr></thead>
+          <thead><tr><th>Dimension</th><th><span class="ch-label ch-dev">dev</span> Channel</th><th><span class="ch-label ch-stable">stable</span> Channel (Default)</th></tr></thead>
           <tbody>
             <tr><td>Environment Variable</td><td><code>ANIMUS_CHANNEL=dev</code></td><td><code>ANIMUS_CHANNEL=stable</code></td></tr>
             <tr><td>Out-of-Repo Profile Root</td><td><code>~/.animus-dev/</code></td><td><code>~/.animus/</code></td></tr>
@@ -620,12 +627,12 @@ systemctl --user restart animus-daemon.service`)}
     content: `
       <section class="hero hero-centered">
         <span class="hero-kicker">404 · Not Found</span>
-        <h1>Documentation Page Not Found</h1>
+        <h1 data-docs-i18n="notfound.h1">Documentation Page Not Found</h1>
         <p class="hero-lead hero-lead-centered">
           The path you requested does not exist on <code>animus.wiki</code>. Jump back to the homepage or browse the technical specifications below.
         </p>
         <div class="hero-cta hero-cta-centered">
-          <a class="btn btn-primary" href="/">Return Home</a>
+          <a class="btn btn-primary" href="/" data-docs-i18n="notfound.home">Return Home</a>
           <a class="btn" href="/docs/noema/">NOEMA Architecture</a>
           <a class="btn" href="/docs/architecture/">System Architecture</a>
           <a class="btn" href="/docs/a2a/">A2A v1.0.1 Guide</a>

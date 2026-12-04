@@ -3,186 +3,251 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Animus Relay Hub — Multi-Harness A2A v1.0.1 Control Plane</title>
+    <title>Animus Workspace</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script src="/boot.js"></script>
     <link rel="stylesheet" href="/tokens.css" />
     <link rel="stylesheet" href="/styles.css" />
-    <link rel="stylesheet" href="/noema.css" />
+    <link rel="stylesheet" href="/stream.css" />
+    <link rel="stylesheet" href="/workbench.css" />
   </head>
   <body>
     <div class="app-shell">
       <header class="topbar">
-        <div class="brand">
-          <img src="/favicon.svg" alt="Animus" />
-          <div class="brand-copy">
-            <div class="brand-title">Animus <span class="hide-narrow">Control Plane</span></div>
-            <div class="brand-sub">A2A v1.0.1 Relay · Zero-Port WebSocket Hibernation</div>
+        <div class="topbar-left">
+          <button
+            id="sidebar-toggle-btn"
+            type="button"
+            class="btn btn-ghost btn-icon"
+            data-i18n-aria="nav.openSessions"
+            aria-label="Toggle sessions sidebar"
+          ></button>
+          <div class="brand-mark">
+            <img src="/favicon.svg" alt="Animus" />
+            <span class="brand-name" data-i18n="app.brand">Animus</span>
+          </div>
+          <span class="topbar-sep" aria-hidden="true">/</span>
+          <div class="topbar-context">
+            <span id="active-session-title" class="topbar-session-title" data-i18n="app.title">Animus Workspace</span>
+            <span id="active-session-meta" class="topbar-meta"></span>
           </div>
         </div>
-        <div class="topbar-actions">
-          <span id="conn-pill" class="pill"><span class="dot offline"></span><span>Connecting</span></span>
-          <button id="demo-toggle-btn" type="button" class="btn btn-sm">Demo Preview</button>
-          <button id="pair-open-btn" type="button" class="btn btn-primary btn-sm">+ Pair</button>
-          <button id="theme-toggle-btn" type="button" class="btn btn-ghost btn-sm" aria-label="Toggle theme">Theme</button>
+        <div class="topbar-right">
+          <button
+            id="stream-demo-btn"
+            type="button"
+            class="btn btn-ghost btn-sm hide-mobile hidden"
+            data-i18n="nav.streamDemo"
+          >Stream Demo</button>
+          <button
+            id="demo-toggle-btn"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            data-i18n="nav.demoStart"
+          >Demo</button>
+          <button
+            id="cmd-open-btn"
+            type="button"
+            class="btn btn-sm"
+            data-i18n-aria="nav.commandPaletteAria"
+            aria-label="Open command palette"
+          >
+            <span class="hide-mobile" data-i18n="nav.commandPalette">Commands</span>
+            <span class="kbd-hint">⌘K</span>
+          </button>
+          <button
+            id="workbench-toggle-btn"
+            type="button"
+            class="btn btn-ghost btn-icon workbench-toggle-btn"
+            data-i18n-aria="nav.openWorkbench"
+            aria-label="Toggle context workbench"
+          >
+            <span id="workbench-alert-dot" class="workbench-alert-dot hidden" aria-hidden="true"></span>
+          </button>
         </div>
       </header>
 
       <div id="app-banner" class="app-banner hidden" role="alert" aria-live="polite"></div>
 
-      <main class="workbench">
-        <!-- Column 1: Fleet Overview -->
-        <section id="pane-fleet" class="pane mobile-active" aria-label="Harness Fleet">
-          <div class="pane-header">
-            <h2>Harness Fleet</h2>
-            <div class="tabs-inline" role="tablist" aria-label="Channel filter">
-              <button class="tab-btn active" data-channel-filter="all" type="button">All</button>
-              <button class="tab-btn" data-channel-filter="dev" type="button">DEV</button>
-              <button class="tab-btn" data-channel-filter="stable" type="button">STABLE</button>
-            </div>
-          </div>
-          <div id="fleet-list" class="pane-scroll"></div>
-        </section>
-
-        <!-- Column 2: Chat & Always-On Generative UI -->
-        <section id="pane-chat" class="pane" aria-label="Chat and Generative UI">
-          <div class="pane-header">
-            <div>
-              <h2 id="active-harness-title">Select a Harness</h2>
-            </div>
-            <div class="topbar-actions">
-              <span id="active-channel-badge" class="pill hidden">DEV</span>
-              <button id="tablet-fleet-btn" type="button" class="btn btn-ghost btn-sm tablet-only-btn">Fleet</button>
-              <button id="connect-ws-btn" type="button" class="btn btn-sm">Connect WS</button>
-            </div>
-          </div>
-
-          <!-- Multi-Host & Multi-ACP Agent Mesh Target Bar (390px single-thumb friendly) -->
-          <div class="mesh-target-bar" aria-label="Mesh host and ACP agent switcher">
-            <div class="mesh-host-row">
-              <label class="mesh-label" for="mesh-host-select">Host</label>
-              <select id="mesh-host-select" class="mesh-select" aria-label="Select Mesh host"></select>
-              <input
-                id="mesh-session-id"
-                class="mesh-session-input mono"
-                value="sess-mesh-001"
-                placeholder="sessionId"
-                aria-label="Active Mesh session ID"
-              />
-            </div>
-            <div id="mesh-agent-pills" class="agent-pills-row" role="group" aria-label="Discovered ACP Agents"></div>
-          </div>
-
-          <div id="chat-stream" class="chat-stream"></div>
-          <form id="chat-form" class="composer">
-            <div class="mesh-control-bar" role="toolbar" aria-label="Remote ACP Agent controls">
-              <div class="mesh-seg-group" role="group" aria-label="Session control mode and actions">
-                <button id="mesh-action-prompt" type="button" class="btn btn-sm mesh-seg-btn active" data-mesh-mode="prompt" aria-pressed="true">Prompt</button>
-                <button id="mesh-action-steer" type="button" class="btn btn-sm mesh-seg-btn" data-mesh-mode="steer" aria-pressed="false">Steer</button>
-                <button id="mesh-action-interrupt" type="button" class="btn btn-danger btn-sm mesh-seg-btn" data-mesh-action="interrupt" title="Immediately interrupt the active remote turn">Interrupt</button>
-                <button id="mesh-action-fork" type="button" class="btn btn-sm mesh-seg-btn" data-mesh-action="fork" title="Fork the active remote ACP session">Fork</button>
+      <div id="app-body" class="app-body">
+        <!-- Left Rail: Sessions & Parallel Work Units -->
+        <aside id="sidebar-left" class="sidebar-left" data-i18n-aria="sidebar.sessionsHeading" aria-label="Sessions & Work Units">
+          <div class="sidebar-top">
+            <button id="new-session-btn" type="button" class="btn sidebar-new-btn">
+              <span id="new-session-icon"></span>
+              <span data-i18n="sidebar.newSession">New session</span>
+            </button>
+            <div class="sidebar-filter-bar">
+              <span class="sidebar-section-label" data-i18n="sidebar.sessionsHeading">Sessions &amp; Work Units</span>
+              <div class="filter-tabs" role="tablist" aria-label="Channel filter">
+                <button class="filter-tab active" data-channel-filter="all" type="button" role="tab" aria-selected="true" data-i18n="sidebar.filterAll">All</button>
+                <button class="filter-tab" data-channel-filter="dev" type="button" role="tab" aria-selected="false" data-i18n="sidebar.filterDev">Dev</button>
+                <button class="filter-tab" data-channel-filter="stable" type="button" role="tab" aria-selected="false" data-i18n="sidebar.filterStable">Stable</button>
               </div>
-              <span class="pill pill-info hide-mobile">A2A 1.0</span>
-              <span class="pill hide-mobile">mesh-control/v1</span>
             </div>
-            <div class="composer-row">
+          </div>
+          <div id="session-list" class="sidebar-scroll" role="list"></div>
+          <div class="sidebar-footer">
+            <button id="conn-status-btn" type="button" class="conn-indicator">
+              <span id="conn-dot" class="status-dot"></span>
+              <span id="conn-label" class="truncate" data-i18n="conn.connecting">Connecting</span>
+            </button>
+            <button
+              id="settings-open-btn"
+              type="button"
+              class="btn btn-ghost btn-icon"
+              data-i18n-aria="nav.settingsAria"
+              data-i18n-title="nav.settings"
+              aria-label="Open settings"
+              title="Settings"
+            ></button>
+          </div>
+        </aside>
+
+        <!-- Center Main Editorial Canvas & Unified Composer Dock -->
+        <main id="pane-chat" class="canvas-pane">
+          <div id="chat-stream" class="chat-stream" role="log" aria-live="polite" data-animus-scroll-pinned="true"></div>
+
+          <button id="jump-latest-btn" type="button" class="jump-latest-btn hidden">
+            <span id="jump-latest-dot" class="status-dot running hidden" aria-hidden="true"></span>
+            <span data-i18n="chat.jumpLatest">Jump to latest</span>
+          </button>
+
+          <div class="composer-wrap">
+            <form id="chat-form" class="composer">
               <textarea
                 id="chat-input"
-                placeholder="Send prompt to selected remote ACP agent..."
                 rows="2"
+                data-i18n-placeholder="composer.placeholderPrompt"
+                placeholder="Ask anything, delegate a task, or press ⌘K for commands..."
               ></textarea>
-              <button id="composer-send-btn" type="submit" class="btn btn-primary composer-send-btn">Send</button>
-            </div>
-          </form>
-        </section>
-
-        <!-- Column 3: Guarded Approvals, NOEMA Field & A2A Cross-Harness Mesh -->
-        <section id="pane-inspector" class="pane" aria-label="Approvals, NOEMA Field and A2A Federation">
-          <div class="pane-header">
-            <div class="tabs-inline" role="tablist">
-              <button id="ins-tab-approvals" class="tab-btn active" data-inspector-tab="approvals" type="button">
-                Approvals (<span id="approval-count">0</span>)
-              </button>
-              <button id="ins-tab-noema" class="tab-btn" data-inspector-tab="noema" type="button">
-                NOEMA Field
-              </button>
-              <button id="ins-tab-a2a" class="tab-btn" data-inspector-tab="a2a" type="button">
-                A2A Mesh
-              </button>
-            </div>
-            <button id="refresh-btn" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+              <div class="composer-dock">
+                <div class="composer-controls">
+                  <select id="mesh-host-select" class="dock-select" data-i18n-aria="composer.hostAria" aria-label="Select target host"></select>
+                  <select id="mesh-agent-select" class="dock-select" data-i18n-aria="composer.agentAria" aria-label="Select assistant runtime"></select>
+                  <div class="dock-seg" role="group" aria-label="Message mode">
+                    <button id="mesh-action-prompt" type="button" class="dock-seg-btn active" data-mesh-mode="prompt" aria-pressed="true" data-i18n="composer.modePrompt">Prompt</button>
+                    <button id="mesh-action-steer" type="button" class="dock-seg-btn" data-mesh-mode="steer" aria-pressed="false" data-i18n="composer.modeSteer">Steer</button>
+                  </div>
+                  <button id="mesh-action-fork" type="button" class="btn btn-ghost btn-sm" data-mesh-action="fork" data-i18n="composer.actionFork">Fork</button>
+                  <button id="mesh-action-interrupt" type="button" class="btn btn-ghost btn-sm" data-mesh-action="interrupt" data-i18n="composer.actionInterrupt">Stop</button>
+                  <button id="composer-thinking-btn" type="button" class="btn btn-ghost btn-sm hide-mobile" data-i18n-aria="composer.thinkingAria" aria-label="Reasoning visibility"></button>
+                </div>
+                <div class="composer-actions-right">
+                  <button id="composer-send-btn" type="submit" class="btn btn-primary btn-sm" data-i18n="composer.send">Send</button>
+                </div>
+              </div>
+            </form>
           </div>
+        </main>
 
-          <div id="inspector-approvals" class="pane-scroll">
-            <div id="inspector-self-pr-list" class="stack-col"></div>
-            <div id="inspector-challenge-list" class="stack-col"></div>
+        <!-- Right Context Workbench (4 High-Signal Panels) -->
+        <aside id="pane-workbench" class="workbench-right" data-animus-workbench="true" data-i18n-aria="workbench.aria" aria-label="Context workbench">
+          <div class="wb-tabs" role="tablist" data-i18n-aria="workbench.aria" aria-label="Context workbench">
+            <button id="wb-tab-pulse" type="button" class="wb-tab" role="tab" aria-selected="true" data-animus-panel="pulse">
+              <span data-i18n="workbench.tabPulse">Pulse</span>
+            </button>
+            <button id="wb-tab-changes" type="button" class="wb-tab" role="tab" aria-selected="false" data-animus-panel="changes">
+              <span data-i18n="workbench.tabChanges">Changes</span>
+            </button>
+            <button id="wb-tab-field" type="button" class="wb-tab" role="tab" aria-selected="false" data-animus-panel="field">
+              <span data-i18n="workbench.tabField">Field</span>
+            </button>
+            <button id="wb-tab-approvals" type="button" class="wb-tab" role="tab" aria-selected="false" data-animus-panel="approvals">
+              <span data-i18n="workbench.tabApprovals">Approvals</span>
+              <span id="approval-count" class="wb-tab-count hidden">0</span>
+            </button>
           </div>
-
-          <div id="inspector-noema" class="pane-scroll hidden"></div>
-
-          <div id="inspector-a2a" class="pane-scroll hidden">
-            <div class="card">
-              <h3>Cross-Harness A2A Dispatch (SSE)</h3>
-              <label class="muted" for="a2a-source">Caller Harness</label>
-              <select id="a2a-source"></select>
-              <label class="muted" for="a2a-target">Target Harness</label>
-              <select id="a2a-target"></select>
-              <label class="muted" for="a2a-prompt">Task Prompt (<code>SendStreamingMessage</code>)</label>
-              <textarea id="a2a-prompt" rows="2" placeholder="Delegate task from Harness A to Harness B..."></textarea>
-              <button id="a2a-dispatch-btn" type="button" class="btn btn-primary">
-                Dispatch A2A v1.0 Stream
-              </button>
-              <div id="a2a-sse-log" class="sse-log"></div>
-            </div>
-
-            <div class="card">
-              <h3>Selected AgentCard (<code>/.well-known/agent-card.json</code>)</h3>
-              <div id="agent-card-view" class="muted">Select a harness to inspect its signed A2A v1.0.1 AgentCard.</div>
-            </div>
-
-            <div class="card">
-              <h3>Cross-Harness ACL (Default Deny)</h3>
-              <div class="muted">Peer harnesses can never be granted <code>ops-control</code> (human-only invariant).</div>
-              <div id="acl-list"></div>
-            </div>
-          </div>
-        </section>
-      </main>
-
-      <!-- Mobile Bottom Navigation (390px single-hand friendly) -->
-      <nav class="mobile-nav" aria-label="Mobile sections">
-        <button class="mobile-nav-btn active" data-mobile-view="fleet" type="button">Fleet</button>
-        <button class="mobile-nav-btn" data-mobile-view="chat" type="button">Chat</button>
-        <button class="mobile-nav-btn" data-mobile-view="noema" type="button">NOEMA</button>
-        <button class="mobile-nav-btn" data-mobile-view="approvals" type="button">Approvals</button>
-        <button class="mobile-nav-btn" data-mobile-view="a2a" type="button">A2A</button>
-      </nav>
+          <div id="panel-pulse" class="wb-scroll" role="tabpanel" data-panel-body="pulse"></div>
+          <div id="panel-changes" class="wb-scroll hidden" role="tabpanel" data-panel-body="changes"></div>
+          <div id="panel-field" class="wb-scroll hidden" role="tabpanel" data-panel-body="field"></div>
+          <div id="panel-approvals" class="wb-scroll hidden" role="tabpanel" data-panel-body="approvals"></div>
+        </aside>
+      </div>
     </div>
 
-    <!-- One-Time Harness Enrollment Modal -->
-    <div id="pair-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pair-modal-title">
-      <div class="modal-card">
-        <div class="harness-top">
-          <h3 id="pair-modal-title" class="modal-title">Pair NAT-Private Animus Harness</h3>
-          <button id="pair-close-btn" type="button" class="btn btn-ghost btn-sm">Close</button>
+    <!-- Shared Backdrop & Slide-Over Artifact Preview Drawer -->
+    <div id="drawer-backdrop" class="drawer-backdrop"></div>
+    <aside id="artifact-drawer" class="artifact-drawer" role="dialog" aria-modal="false" aria-labelledby="artifact-drawer-title" data-animus-drawer="artifact">
+      <div class="artifact-head">
+        <div class="tier2-bar-left">
+          <strong id="artifact-drawer-title" class="truncate" data-i18n="artifact.title">Preview</strong>
         </div>
-        <div class="muted">
-          Generates a 5-minute single-use enrollment token (only SHA-256 stored). Your daemon connects outbound over TLS 1.3 WebSocket — zero public inbound ports required.
+        <div class="tier2-bar-actions">
+          <button id="artifact-close-btn" type="button" class="btn btn-ghost btn-sm" data-i18n="artifact.close">Close</button>
         </div>
-        <label class="muted" for="pair-channel">Isolation Channel</label>
-        <select id="pair-channel">
-          <option value="dev">dev (~/.animus-dev · port 17421)</option>
-          <option value="stable">stable (~/.animus · port 17420)</option>
-        </select>
-        <label class="muted" for="pair-suggested-id">Harness ID (optional)</label>
-        <input id="pair-suggested-id" class="input" placeholder="e.g. workstation-dev or laptop-stable" />
-        <button id="pair-generate-btn" type="button" class="btn btn-primary">Generate 5-Min Token</button>
-        <div id="pair-result" class="hidden">
-          <div class="code-block">
-            <div class="code-head">
-              <span class="mono">Enrollment CLI Command</span>
-              <button id="pair-copy-btn" type="button" class="btn btn-ghost btn-sm">Copy</button>
+      </div>
+      <div id="artifact-drawer-body" class="artifact-body"></div>
+    </aside>
+
+    <!-- Anchored Session Action Popover -->
+    <div id="session-menu" class="popover-menu hidden" role="menu"></div>
+
+    <!-- Settings Modal (⌘,) -->
+    <div id="settings-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title" data-animus-modal="settings">
+      <div class="modal-panel">
+        <div class="modal-head">
+          <h2 id="settings-modal-title" data-i18n="settings.title">Settings</h2>
+          <button id="settings-close-btn" type="button" class="btn btn-ghost btn-sm" data-i18n="settings.close">Done</button>
+        </div>
+        <div class="settings-search-wrap">
+          <span id="settings-search-icon"></span>
+          <input
+            id="settings-search"
+            type="search"
+            data-i18n-placeholder="settings.searchPlaceholder"
+            data-i18n-aria="settings.searchAria"
+            placeholder="Search settings..."
+            aria-label="Search settings"
+          />
+        </div>
+        <div id="settings-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <!-- Global Command Palette (⌘K) -->
+    <div id="cmd-modal" class="modal-backdrop" role="dialog" aria-modal="true" data-i18n-aria="cmd.aria" aria-label="Command palette" data-animus-modal="command-palette">
+      <div class="modal-panel modal-cmd">
+        <div class="cmd-input-row">
+          <span id="cmd-search-icon"></span>
+          <input
+            id="cmd-input"
+            type="text"
+            autocomplete="off"
+            data-i18n-placeholder="cmd.placeholder"
+            placeholder="Type a command or search sessions, hosts, actions..."
+          />
+          <span class="kbd-hint">Esc</span>
+        </div>
+        <div id="cmd-list" class="cmd-list" role="listbox"></div>
+      </div>
+    </div>
+
+    <!-- Pair Device Enrollment Modal (preserves channel specs 17421 / 17420) -->
+    <div id="pair-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pair-modal-title" data-animus-modal="pair">
+      <div class="modal-panel modal-sm">
+        <div class="modal-head">
+          <h2 id="pair-modal-title" data-i18n="pair.title">Pair a Private Device</h2>
+          <button id="pair-close-btn" type="button" class="btn btn-ghost btn-sm" data-i18n="pair.close">Close</button>
+        </div>
+        <div class="modal-body">
+          <div class="muted" data-i18n="pair.desc">Create a 5-minute single-use enrollment token. Your local daemon connects outbound securely with zero open ports.</div>
+          <label class="muted" for="pair-channel" data-i18n="pair.channelLabel">Isolation Channel</label>
+          <select id="pair-channel" class="select">
+            <option value="dev">dev (~/.animus-dev · 127.0.0.1:17421)</option>
+            <option value="stable">stable (~/.animus · 127.0.0.1:17420)</option>
+          </select>
+          <label class="muted" for="pair-suggested-id" data-i18n="pair.hostIdLabel">Device name (optional)</label>
+          <input id="pair-suggested-id" class="input" data-i18n-placeholder="pair.hostIdPlaceholder" placeholder="e.g. studio-dev or laptop-stable" />
+          <button id="pair-generate-btn" type="button" class="btn btn-primary" data-i18n="pair.generate">Generate 5-Min Token</button>
+          <div id="pair-result" class="hidden">
+            <div class="code-block">
+              <div class="code-head">
+                <span data-i18n="pair.commandLabel">Run on your device</span>
+                <button id="pair-copy-btn" type="button" class="code-head-btn" data-i18n="chat.copy">Copy</button>
+              </div>
+              <pre id="pair-command" class="code-pre pair-command-pre"></pre>
             </div>
-            <pre id="pair-command" class="code-pre pair-command-pre"></pre>
           </div>
         </div>
       </div>
