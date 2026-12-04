@@ -1,9 +1,12 @@
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock as StdRwLock};
 use std::time::Duration;
 
-use tokio::sync::{broadcast, oneshot, Mutex, RwLock};
+use animus_protocol::{DEFAULT_ACP_PROMPT_IDLE_TIMEOUT_MS, DEFAULT_ACP_PROMPT_MAX_TIMEOUT_MS};
+use tokio::sync::{broadcast, oneshot, Mutex, Notify, RwLock};
 use tokio::task::JoinHandle;
 
 use crate::config::AcpProcessConfig;
@@ -16,9 +19,28 @@ use crate::transport::{
     AcpTransport, AcpTransportFactory, StdioAcpTransport, StdioTransportFactory,
 };
 
-/// Permission callback invoked when `agy acp` sends an agent-to-client `session/request_permission` RPC.
+/// Legacy synchronous permission callback invoked for `session/request_permission`.
 pub type PermissionHandler =
     Arc<dyn Fn(&serde_json::Value) -> AcpPermissionDecision + Send + Sync + 'static>;
+
+/// Boxed future returned by [`AsyncPermissionHandler`].
+pub type PermissionFuture = Pin<Box<dyn Future<Output = AcpPermissionDecision> + Send>>;
+
+/// Asynchronous permission callback invoked in an isolated `tokio::spawn` task whenever `agy acp`
+/// sends an agent-to-client `session/request_permission` JSON-RPC request.
+pub type AsyncPermissionHandler =
+    Arc<dyn Fn(serde_json::Value) -> PermissionFuture + Send + Sync + 'static>;
+
+/// Adapts a legacy synchronous [`PermissionHandler`] into an [`AsyncPermissionHandler`].
+pub fn sync_permission_handler(handler: PermissionHandler) -> AsyncPermissionHandler {
+    Arc::new(move |params: serde_json::Value| {
+        let decision = handler(&params);
+        Box::pin(async move { decision })
+    })
+}
+
+/// Shared dynamically swappable permission handler slot used across [`AcpClient`] and [`AcpWarmPool`].
+type SharedPermissionHandler = Arc<StdRwLock<Option<AsyncPermissionHandler>>>;
 
 /// Result of a complete `session/prompt` turn including all streamed updates collected during the turn.
 #[derive(Debug, Clone)]
@@ -36,36 +58,99 @@ pub struct AcpClient {
     next_id: AtomicI64,
     pending: PendingRpcMap,
     updates_tx: broadcast::Sender<AcpSessionUpdateEvent>,
+    activity_notify: Arc<Notify>,
     capabilities: RwLock<Option<AcpInitializeResult>>,
     request_timeout: Duration,
+    prompt_idle_timeout: Duration,
+    prompt_max_timeout: Duration,
+    permission_handler: SharedPermissionHandler,
     reader_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl AcpClient {
     /// Spawns a real isolated `agy acp` subprocess using [`StdioAcpTransport`].
     pub fn spawn(config: AcpProcessConfig) -> Result<Self, AcpError> {
-        let timeout = Duration::from_millis(config.request_timeout_ms);
+        Self::spawn_with_permission_handler(config, None)
+    }
+
+    /// Spawns a real isolated `agy acp` subprocess with an explicit [`AsyncPermissionHandler`].
+    pub fn spawn_with_permission_handler(
+        config: AcpProcessConfig,
+        permission_handler: Option<AsyncPermissionHandler>,
+    ) -> Result<Self, AcpError> {
+        let request_timeout = Duration::from_millis(config.request_timeout_ms);
+        let prompt_idle_timeout = Duration::from_millis(config.prompt_idle_timeout_ms);
+        let prompt_max_timeout = Duration::from_millis(config.prompt_max_timeout_ms);
         let transport = Arc::new(StdioAcpTransport::spawn(&config)?);
-        Ok(Self::from_transport_with_options(transport, timeout, None))
+        Ok(Self::from_transport_with_timeouts(
+            transport,
+            request_timeout,
+            prompt_idle_timeout,
+            prompt_max_timeout,
+            permission_handler,
+        ))
     }
 
     /// Creates an [`AcpClient`] backed by an injected [`AcpTransport`] (e.g. [`crate::MockAcpTransport`]).
     pub fn from_transport(transport: Arc<dyn AcpTransport>) -> Self {
-        Self::from_transport_with_options(transport, Duration::from_secs(30), None)
+        Self::from_transport_with_timeouts(
+            transport,
+            Duration::from_secs(30),
+            Duration::from_millis(DEFAULT_ACP_PROMPT_IDLE_TIMEOUT_MS),
+            Duration::from_millis(DEFAULT_ACP_PROMPT_MAX_TIMEOUT_MS),
+            None,
+        )
     }
 
-    /// Creates an [`AcpClient`] with explicit request timeout and permission callback.
+    /// Creates an [`AcpClient`] with explicit control RPC timeout and async permission callback.
     pub fn from_transport_with_options(
         transport: Arc<dyn AcpTransport>,
         request_timeout: Duration,
-        permission_handler: Option<PermissionHandler>,
+        permission_handler: Option<AsyncPermissionHandler>,
+    ) -> Self {
+        Self::from_transport_with_timeouts(
+            transport,
+            request_timeout,
+            Duration::from_millis(DEFAULT_ACP_PROMPT_IDLE_TIMEOUT_MS),
+            Duration::from_millis(DEFAULT_ACP_PROMPT_MAX_TIMEOUT_MS),
+            permission_handler,
+        )
+    }
+
+    /// Creates an [`AcpClient`] with explicit control, prompt idle, and prompt max timeouts plus
+    /// an optional [`AsyncPermissionHandler`].
+    pub fn from_transport_with_timeouts(
+        transport: Arc<dyn AcpTransport>,
+        request_timeout: Duration,
+        prompt_idle_timeout: Duration,
+        prompt_max_timeout: Duration,
+        permission_handler: Option<AsyncPermissionHandler>,
+    ) -> Self {
+        Self::from_transport_internal(
+            transport,
+            request_timeout,
+            prompt_idle_timeout,
+            prompt_max_timeout,
+            Arc::new(StdRwLock::new(permission_handler)),
+        )
+    }
+
+    fn from_transport_internal(
+        transport: Arc<dyn AcpTransport>,
+        request_timeout: Duration,
+        prompt_idle_timeout: Duration,
+        prompt_max_timeout: Duration,
+        permission_handler: SharedPermissionHandler,
     ) -> Self {
         let pending: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
         let (updates_tx, _) = broadcast::channel(512);
+        let activity_notify = Arc::new(Notify::new());
 
         let reader_transport = Arc::clone(&transport);
         let reader_pending = Arc::clone(&pending);
         let reader_updates = updates_tx.clone();
+        let reader_activity = Arc::clone(&activity_notify);
+        let reader_perm = Arc::clone(&permission_handler);
 
         let reader_task = tokio::spawn(async move {
             loop {
@@ -75,7 +160,8 @@ impl AcpClient {
                             &reader_transport,
                             &reader_pending,
                             &reader_updates,
-                            permission_handler.as_ref(),
+                            &reader_activity,
+                            &reader_perm,
                             msg,
                         )
                         .await;
@@ -100,17 +186,30 @@ impl AcpClient {
             next_id: AtomicI64::new(1),
             pending,
             updates_tx,
+            activity_notify,
             capabilities: RwLock::new(None),
             request_timeout,
+            prompt_idle_timeout,
+            prompt_max_timeout,
+            permission_handler,
             reader_task: Mutex::new(Some(reader_task)),
         }
+    }
+
+    /// Replaces or clears the [`AsyncPermissionHandler`] on this client.
+    pub fn set_permission_handler(&self, handler: Option<AsyncPermissionHandler>) {
+        *self
+            .permission_handler
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = handler;
     }
 
     async fn dispatch_inbound(
         transport: &Arc<dyn AcpTransport>,
         pending: &PendingRpcMap,
         updates_tx: &broadcast::Sender<AcpSessionUpdateEvent>,
-        permission_handler: Option<&PermissionHandler>,
+        activity_notify: &Arc<Notify>,
+        permission_handler: &SharedPermissionHandler,
         msg: serde_json::Value,
     ) {
         let has_method = msg.get("method").and_then(serde_json::Value::as_str);
@@ -159,36 +258,55 @@ impl AcpClient {
         if method == "session/update" {
             if let Some(event) = AcpSessionUpdateEvent::parse_params(&params) {
                 let _ = updates_tx.send(event);
+                activity_notify.notify_waiters();
             }
             return;
         }
 
         // Case 3: Agent-to-client request `session/request_permission`
+        // Handled in a detached async task so HITL approval waits NEVER block the reader loop!
         if method == "session/request_permission" {
             if let Some(req_id) = id_val {
-                let decision = if let Some(handler) = permission_handler {
-                    handler(&params)
-                } else {
-                    // Fail-safe default when no interactive policy overrides it: deny unless allowed.
-                    AcpPermissionDecision {
-                        outcome: "cancelled".to_string(),
-                        option_id: None,
-                        meta: Default::default(),
-                    }
-                };
-                let reply = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "outcome": {
-                            "outcome": decision.outcome,
-                            "optionId": decision.option_id,
+                activity_notify.notify_waiters();
+                let handler = permission_handler
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let reply_transport = Arc::clone(transport);
+                let reply_activity = Arc::clone(activity_notify);
+                tokio::spawn(async move {
+                    let decision = if let Some(handler) = handler {
+                        handler(params).await
+                    } else {
+                        // Fail-safe default when no interactive policy overrides it: deny unless allowed.
+                        AcpPermissionDecision {
+                            outcome: "cancelled".to_string(),
+                            option_id: None,
+                            meta: Default::default(),
                         }
+                    };
+                    let outcome_obj = if let Some(option_id) = decision.option_id {
+                        serde_json::json!({
+                            "outcome": decision.outcome,
+                            "optionId": option_id,
+                        })
+                    } else {
+                        serde_json::json!({
+                            "outcome": decision.outcome,
+                        })
+                    };
+                    let reply = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "outcome": outcome_obj
+                        }
+                    });
+                    if let Err(err) = reply_transport.send(&reply).await {
+                        tracing::warn!(error = %err, "failed to send ACP session/request_permission reply");
                     }
+                    reply_activity.notify_waiters();
                 });
-                if let Err(err) = transport.send(&reply).await {
-                    tracing::warn!(error = %err, "failed to send ACP session/request_permission reply");
-                }
             }
         }
     }
@@ -258,22 +376,87 @@ impl AcpClient {
 
     /// Sends `session/prompt` and returns both the final prompt result and all `session/update`
     /// streaming events observed for `session_id` during the turn.
+    ///
+    /// Uses live activity-based Idle/Max dual timeouts (`prompt_idle_timeout` reset on every
+    /// `session/update` or permission callback activity, bounded by `prompt_max_timeout`) so
+    /// multi-minute coding & build turns are never prematurely killed by the 30s control RPC timeout.
     pub async fn session_prompt(
         &self,
         session_id: &str,
         prompt: Vec<AcpContentBlock>,
     ) -> Result<AcpPromptOutcome, AcpError> {
         let mut updates_rx = self.updates_tx.subscribe();
-        let params = serde_json::json!({
-            "sessionId": session_id,
-            "prompt": prompt,
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, mut rx) = oneshot::channel();
+        self.pending.lock().await.insert(id, tx);
+
+        let envelope = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": prompt,
+            },
         });
 
-        let result_raw = self.request("session/prompt", params).await?;
+        if let Err(err) = self.transport.send(&envelope).await {
+            self.pending.lock().await.remove(&id);
+            return Err(err);
+        }
+
+        let idle_timeout = self.prompt_idle_timeout;
+        let max_timeout = self.prompt_max_timeout;
+        let mut idle_sleep = Box::pin(tokio::time::sleep(idle_timeout));
+        let mut max_sleep = Box::pin(tokio::time::sleep(max_timeout));
+        let mut updates = Vec::new();
+
+        let result_raw = loop {
+            tokio::select! {
+                res = &mut rx => {
+                    match res {
+                        Ok(Ok(val)) => break val,
+                        Ok(Err(err)) => return Err(err),
+                        Err(_) => return Err(AcpError::Closed),
+                    }
+                }
+                ev = updates_rx.recv() => {
+                    match ev {
+                        Ok(ev) => {
+                            if ev.session_id == session_id {
+                                updates.push(ev);
+                                idle_sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            idle_sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                        }
+                        Err(broadcast::error::RecvError::Closed) => {}
+                    }
+                }
+                _ = self.activity_notify.notified() => {
+                    idle_sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                }
+                _ = &mut idle_sleep => {
+                    self.pending.lock().await.remove(&id);
+                    return Err(AcpError::Timeout {
+                        operation: "session/prompt (idle)".to_string(),
+                        timeout_ms: idle_timeout.as_millis() as u64,
+                    });
+                }
+                _ = &mut max_sleep => {
+                    self.pending.lock().await.remove(&id);
+                    return Err(AcpError::Timeout {
+                        operation: "session/prompt (max)".to_string(),
+                        timeout_ms: max_timeout.as_millis() as u64,
+                    });
+                }
+            }
+        };
+
         let result: AcpSessionPromptResult = serde_json::from_value(result_raw)?;
 
-        // Drain all updates emitted prior to / alongside the turn completion.
-        let mut updates = Vec::new();
+        // Drain any remaining updates emitted immediately alongside the turn completion.
         while let Ok(ev) = updates_rx.try_recv() {
             if ev.session_id == session_id {
                 updates.push(ev);
@@ -323,6 +506,7 @@ impl AcpClient {
 pub struct AcpWarmPool {
     config: AcpProcessConfig,
     factory: Arc<dyn AcpTransportFactory>,
+    permission_handler: SharedPermissionHandler,
     ready: Arc<Mutex<VecDeque<AcpClient>>>,
 }
 
@@ -337,12 +521,31 @@ impl AcpWarmPool {
         config: AcpProcessConfig,
         factory: Arc<dyn AcpTransportFactory>,
     ) -> Result<Self, AcpError> {
+        Self::with_factory_and_handler(config, factory, None)
+    }
+
+    /// Creates a warm pool with an injectable [`AcpTransportFactory`] and [`AsyncPermissionHandler`].
+    pub fn with_factory_and_handler(
+        config: AcpProcessConfig,
+        factory: Arc<dyn AcpTransportFactory>,
+        permission_handler: Option<AsyncPermissionHandler>,
+    ) -> Result<Self, AcpError> {
         config.validate()?;
         Ok(Self {
             config,
             factory,
+            permission_handler: Arc::new(StdRwLock::new(permission_handler)),
             ready: Arc::new(Mutex::new(VecDeque::new())),
         })
+    }
+
+    /// Installs or replaces the shared [`AsyncPermissionHandler`] used by all pre-warmed and
+    /// future [`AcpClient`] instances acquired from this pool.
+    pub fn set_permission_handler(&self, handler: Option<AsyncPermissionHandler>) {
+        *self
+            .permission_handler
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = handler;
     }
 
     /// Pre-spawns and initializes up to `config.warm_pool_size` ready [`AcpClient`] instances.
@@ -382,11 +585,13 @@ impl AcpWarmPool {
         if self.config.warm_pool_size > 0 {
             let config = self.config.clone();
             let factory = Arc::clone(&self.factory);
+            let permission_handler = Arc::clone(&self.permission_handler);
             let ready = Arc::clone(&self.ready);
             tokio::spawn(async move {
                 let current_len = ready.lock().await.len();
                 if current_len < config.warm_pool_size {
-                    match Self::spawn_initialized_with(&config, &factory).await {
+                    match Self::spawn_initialized_with(&config, &factory, &permission_handler).await
+                    {
                         Ok(fresh) => {
                             let mut guard = ready.lock().await;
                             if guard.len() < config.warm_pool_size {
@@ -426,18 +631,21 @@ impl AcpWarmPool {
     }
 
     async fn spawn_initialized(&self) -> Result<AcpClient, AcpError> {
-        Self::spawn_initialized_with(&self.config, &self.factory).await
+        Self::spawn_initialized_with(&self.config, &self.factory, &self.permission_handler).await
     }
 
     async fn spawn_initialized_with(
         config: &AcpProcessConfig,
         factory: &Arc<dyn AcpTransportFactory>,
+        permission_handler: &SharedPermissionHandler,
     ) -> Result<AcpClient, AcpError> {
         let transport = factory.create(config).await?;
-        let client = AcpClient::from_transport_with_options(
+        let client = AcpClient::from_transport_internal(
             transport,
             Duration::from_millis(config.request_timeout_ms),
-            None,
+            Duration::from_millis(config.prompt_idle_timeout_ms),
+            Duration::from_millis(config.prompt_max_timeout_ms),
+            Arc::clone(permission_handler),
         );
         client.initialize().await?;
         Ok(client)

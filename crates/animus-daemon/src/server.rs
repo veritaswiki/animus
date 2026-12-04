@@ -25,12 +25,13 @@ use crate::a2a::{
     post_a2a_jsonrpc, post_message_send_http, post_message_stream_http, post_task_action_http,
 };
 use crate::api::{
-    create_approval, create_session, decide_approval, get_artifact, get_health, get_healthz,
-    get_ops_status, get_preferences, get_session, handle_hook, list_approvals, list_sessions,
-    patch_preferences, post_artifact_action, post_ops_action, prompt_session, rollover_session,
-    set_session_genui_mode, stream_events,
+    create_approval, create_session, decide_approval, delete_session, get_artifact, get_health,
+    get_healthz, get_ops_status, get_preferences, get_session, handle_hook, list_approvals,
+    list_sessions, patch_preferences, post_artifact_action, post_ops_action, prompt_session,
+    rollover_session, set_session_genui_mode, stream_events,
 };
 use crate::error::DaemonError;
+use crate::goal_loop::post_session_goal;
 use crate::hot_reload::post_hot_reload;
 use crate::mcp::{handle_mcp_delete, handle_mcp_post};
 use crate::mesh::{
@@ -38,7 +39,8 @@ use crate::mesh::{
 };
 use crate::noema::{
     get_noema_topology, post_noema_envelopes, post_noema_handshake, post_noema_loci_spawn,
-    post_noema_locus_promote, post_noema_locus_retire, post_noema_mitosis,
+    post_noema_locus_execute, post_noema_locus_promote, post_noema_locus_retire,
+    post_noema_mitosis,
 };
 use crate::security_mw::{
     security_and_trace_middleware, UdsTransportVerified, MAX_HTTP_BODY_BYTES,
@@ -64,8 +66,12 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
             get(get_preferences).patch(patch_preferences),
         )
         .route("/api/v1/sessions", get(list_sessions).post(create_session))
-        .route("/api/v1/sessions/{id}", get(get_session))
+        .route(
+            "/api/v1/sessions/{id}",
+            get(get_session).delete(delete_session),
+        )
         .route("/api/v1/sessions/{id}/prompt", post(prompt_session))
+        .route("/api/v1/sessions/{id}/goal", post(post_session_goal))
         .route(
             "/api/v1/sessions/{id}/genui-mode",
             patch(set_session_genui_mode).post(set_session_genui_mode),
@@ -116,6 +122,10 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
             "/api/v1/noema/loci/{locus_id}/retire",
             post(post_noema_locus_retire),
         )
+        .route(
+            "/api/v1/noema/loci/{locus_id}/execute",
+            post(post_noema_locus_execute),
+        )
         .route("/api/v1/noema/mitosis", post(post_noema_mitosis))
         .route("/api/v1/noema/handshake", post(post_noema_handshake))
         .route("/api/v1/noema/envelopes", post(post_noema_envelopes))
@@ -128,6 +138,10 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route(
             "/api/v1/field/loci/{locus_id}/retire",
             post(post_noema_locus_retire),
+        )
+        .route(
+            "/api/v1/field/loci/{locus_id}/execute",
+            post(post_noema_locus_execute),
         )
         .route("/api/v1/field/mitosis", post(post_noema_mitosis))
         .route("/api/v1/field/handshake", post(post_noema_handshake))
@@ -229,6 +243,7 @@ impl RunningDaemonServer {
     /// Signals both TCP and UDS listeners (plus spawned NOEMA child loci) to stop gracefully
     /// and cleans up the socket and per-boot token files.
     pub async fn shutdown(self) {
+        self.state.shutdown_all_acp_bindings().await;
         self.state.noema.shutdown_all().await;
         let _ = self.shutdown_tx.send(true);
         let drain = std::time::Duration::from_secs(2);

@@ -146,6 +146,56 @@ components:
       type: string
       enum: [antigravity, claude-code, codex, pi, opencode, custom]
       default: antigravity
+    AcpPermissionPolicy:
+      type: string
+      enum: [approval_required, auto_accept_edits, full_access]
+      default: approval_required
+      description: Interactive policy governing agent-to-client ACP `session/request_permission` JSON-RPC callbacks.
+    GoalRunRequest:
+      type: object
+      required: [goal]
+      properties:
+        goal: { type: string, minLength: 1 }
+        cwd: { type: string }
+        verifyCommand: { type: string }
+        maxTurns: { type: integer, minimum: 1, maximum: 50, default: 6 }
+        permissionPolicy: { $ref: "#/components/schemas/AcpPermissionPolicy" }
+        provider: { $ref: "#/components/schemas/AcpProviderKind" }
+    GoalTurnLog:
+      type: object
+      required: [turn, stopReason, responseSummary, verificationPassed, durationMs]
+      properties:
+        turn: { type: integer, minimum: 1 }
+        stopReason: { type: string }
+        responseSummary: { type: string }
+        verificationExitCode: { type: integer }
+        verificationPassed: { type: boolean }
+        verificationTail: { type: string }
+        durationMs: { type: integer, minimum: 0 }
+    GoalRunResult:
+      type: object
+      required:
+        - goalId
+        - sessionId
+        - status
+        - turnsExecuted
+        - verificationPassed
+        - finalSummary
+        - durationMs
+        - turnLogs
+      properties:
+        goalId: { type: string, minLength: 1 }
+        sessionId: { type: string, minLength: 1 }
+        status: { type: string, enum: [completed, failed, cancelled, max_turns_reached] }
+        turnsExecuted: { type: integer, minimum: 0 }
+        verificationPassed: { type: boolean }
+        verificationExitCode: { type: integer }
+        verificationTail: { type: string }
+        finalSummary: { type: string }
+        durationMs: { type: integer, minimum: 0 }
+        turnLogs:
+          type: array
+          items: { $ref: "#/components/schemas/GoalTurnLog" }
     AcpProviderCapabilities:
       type: object
       required:
@@ -1012,6 +1062,47 @@ paths:
       summary: Create an isolated coding session
       responses:
         "200": { description: Created session }
+  /api/v1/sessions/{id}/goal:
+    post:
+      operationId: runSessionGoal
+      summary: Execute an autonomous multi-turn ACP engineering goal loop with live SSE streaming and optional SCRUB_ENV verification retries
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GoalRunRequest"
+      responses:
+        "200":
+          description: Autonomous goal loop execution report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GoalRunResult"
+        "400":
+          description: Invalid goal request or maxTurns out of bounds
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Session not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "503":
+          description: Target ACP provider binary unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
   /api/v1/sessions/{id}/rollover:
     post:
       operationId: rolloverSession
@@ -1404,6 +1495,38 @@ paths:
                 $ref: "#/components/schemas/ProblemDetails"
         "409":
           description: Cannot retire the sole active sovereign Prime locus
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/field/loci/{locusId}/execute:
+    post:
+      operationId: executeFieldLocusGoal
+      summary: Dispatch an autonomous multi-turn ACP goal loop onto an active Animus Polycentric Field locus (also aliased at /api/v1/noema/loci/{locusId}/execute)
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+        - $ref: "#/components/parameters/LocusIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GoalRunRequest"
+      responses:
+        "200":
+          description: Locus autonomous goal execution outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GoalRunResult"
+        "404":
+          description: Target locus not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Target locus is retired and cannot execute goals
           content:
             application/problem+json:
               schema:

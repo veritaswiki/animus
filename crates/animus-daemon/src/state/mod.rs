@@ -29,13 +29,15 @@ use animus_core::profile::list_config_backups;
 use animus_core::self_improve::SelfImproveOrchestrator;
 use animus_core::CoreRuntime;
 use animus_protocol::{
-    Channel, ChannelSpec, DaemonStreamEvent, ProfileConfig, StreamResponse, Task,
-    TaskPushNotificationConfig, TaskState,
+    AcpPermissionPolicy, Channel, ChannelSpec, DaemonStreamEvent, ProfileConfig, StreamResponse,
+    Task, TaskPushNotificationConfig, TaskState,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock};
+use tokio::sync::{broadcast, oneshot, watch, Mutex as AsyncMutex, RwLock};
 
+use crate::acp_permissions::{build_daemon_permission_handler, DEFAULT_ACP_PERMISSION_WAIT_SECS};
+use crate::acp_session::SessionAcpBinding;
 use crate::crypto::DeviceIdentity;
 use crate::error::DaemonError;
 use crate::mesh::MeshRegistry;
@@ -152,12 +154,18 @@ pub struct DaemonState {
     pub local_auth_required: AtomicBool,
     pub sessions: RwLock<HashMap<String, SessionState>>,
     pub approvals: RwLock<HashMap<String, ApprovalRecord>>,
+    pub approval_waiters: RwLock<HashMap<String, Vec<oneshot::Sender<ApprovalStatus>>>>,
     pub consumed_nonces: RwLock<BoundedNonceSet>,
     pub a2a_tasks: RwLock<HashMap<String, StoredA2aTask>>,
     pub event_tx: broadcast::Sender<DaemonStreamEvent>,
     pub relay_status: RwLock<RelayRuntimeStatus>,
     pub relay_epoch: AtomicU64,
     pub acp_pool: Option<Arc<AcpWarmPool>>,
+    pub acp_bindings: RwLock<HashMap<String, Arc<SessionAcpBinding>>>,
+    pub acp_to_animus_session: RwLock<HashMap<String, String>>,
+    pub session_permission_policies: RwLock<HashMap<String, AcpPermissionPolicy>>,
+    pub active_goal_cancels: RwLock<HashMap<String, watch::Sender<bool>>>,
+    pub acp_permission_wait_timeout_ms: AtomicU64,
     pub ops_audit: RwLock<VecDeque<OpsAuditEntry>>,
     pub mcp_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
     pub agent_card_cache: RwLock<HashMap<(String, bool), CachedAgentCard>>,
@@ -220,7 +228,7 @@ impl DaemonState {
             last_error: None,
         };
 
-        Ok(Arc::new(Self {
+        let state = Arc::new(Self {
             core,
             spec,
             live_config: StdRwLock::new(config.clone()),
@@ -245,16 +253,31 @@ impl DaemonState {
             local_auth_required: AtomicBool::new(local_auth_required),
             sessions: RwLock::new(HashMap::new()),
             approvals: RwLock::new(HashMap::new()),
+            approval_waiters: RwLock::new(HashMap::new()),
             consumed_nonces: RwLock::new(BoundedNonceSet::new(MAX_CONSUMED_NONCES)),
             a2a_tasks: RwLock::new(HashMap::new()),
             event_tx,
             relay_status: RwLock::new(relay_status),
             relay_epoch: AtomicU64::new(0),
             acp_pool,
+            acp_bindings: RwLock::new(HashMap::new()),
+            acp_to_animus_session: RwLock::new(HashMap::new()),
+            session_permission_policies: RwLock::new(HashMap::new()),
+            active_goal_cancels: RwLock::new(HashMap::new()),
+            acp_permission_wait_timeout_ms: AtomicU64::new(DEFAULT_ACP_PERMISSION_WAIT_SECS * 1000),
             ops_audit: RwLock::new(VecDeque::new()),
             mcp_sessions: RwLock::new(HashMap::new()),
             agent_card_cache: RwLock::new(HashMap::new()),
-        }))
+        });
+
+        // Wire the live async ACP permission handler into the warm pool (weak reference prevents cycles).
+        if let Some(pool) = &state.acp_pool {
+            pool.set_permission_handler(Some(build_daemon_permission_handler(Arc::downgrade(
+                &state,
+            ))));
+        }
+
+        Ok(state)
     }
 
     /// Returns a snapshot of the live (hot-reloadable) [`ProfileConfig`].
@@ -398,6 +421,110 @@ impl DaemonState {
     /// Lists valid `config-*.toml` rollback backups under `spec.backups_dir`.
     pub fn rollback_backups(&self) -> Vec<String> {
         list_config_backups(&self.spec)
+    }
+
+    /// Sets or clears a session-scoped [`AcpPermissionPolicy`] override and returns the previous override.
+    pub async fn replace_session_permission_policy(
+        &self,
+        session_id: &str,
+        policy: Option<AcpPermissionPolicy>,
+    ) -> Option<AcpPermissionPolicy> {
+        let mut guard = self.session_permission_policies.write().await;
+        match policy {
+            Some(p) => guard.insert(session_id.to_string(), p),
+            None => guard.remove(session_id),
+        }
+    }
+
+    /// Resolves the effective [`AcpPermissionPolicy`] for `session_id` (session override -> global config).
+    pub async fn resolve_session_permission_policy(
+        &self,
+        session_id: Option<&str>,
+    ) -> AcpPermissionPolicy {
+        if let Some(sid) = session_id {
+            if let Some(policy) = self
+                .session_permission_policies
+                .read()
+                .await
+                .get(sid)
+                .copied()
+            {
+                return policy;
+            }
+        }
+        self.current_config().acp.permission_policy
+    }
+
+    /// Returns the maximum wall-clock wait duration for HITL ACP permission approvals.
+    pub fn acp_permission_wait_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            self.acp_permission_wait_timeout_ms
+                .load(Ordering::SeqCst)
+                .max(100),
+        )
+    }
+
+    /// Overrides the HITL ACP permission wait timeout (useful for deterministic timeout tests).
+    pub fn set_acp_permission_wait_timeout(&self, timeout: std::time::Duration) {
+        let ms = u64::try_from(timeout.as_millis())
+            .unwrap_or(u64::MAX)
+            .max(100);
+        self.acp_permission_wait_timeout_ms
+            .store(ms, Ordering::SeqCst);
+    }
+
+    /// Triggers the cancellation token for any active autonomous `GoalLoop` running on `session_id`.
+    pub async fn cancel_active_goal(&self, session_id: &str) -> bool {
+        let maybe_tx = self
+            .active_goal_cancels
+            .read()
+            .await
+            .get(session_id)
+            .cloned();
+        if let Some(tx) = maybe_tx {
+            let _ = tx.send(true);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Gracefully closes and unbinds any persistent [`SessionAcpBinding`] associated with `session_id`.
+    pub async fn close_session_acp_binding(&self, session_id: &str) {
+        let removed = self.acp_bindings.write().await.remove(session_id);
+        if let Some(binding) = removed {
+            self.acp_to_animus_session
+                .write()
+                .await
+                .remove(&binding.acp_session_id);
+            let _ = binding.client.close().await;
+        }
+    }
+
+    /// Gracefully closes every active persistent [`SessionAcpBinding`] and cancels active goals.
+    pub async fn shutdown_all_acp_bindings(&self) {
+        let cancels: Vec<watch::Sender<bool>> = self
+            .active_goal_cancels
+            .write()
+            .await
+            .drain()
+            .map(|(_, tx)| tx)
+            .collect();
+        for tx in cancels {
+            let _ = tx.send(true);
+        }
+
+        let bindings: Vec<Arc<SessionAcpBinding>> = self
+            .acp_bindings
+            .write()
+            .await
+            .drain()
+            .map(|(_, b)| b)
+            .collect();
+        self.acp_to_animus_session.write().await.clear();
+        for binding in bindings {
+            let _ = binding.client.close().await;
+        }
     }
 }
 

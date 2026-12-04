@@ -39,4 +39,5 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 animus-acp = { workspace = true, features = ["test-support"] }
+async-trait = { workspace = true }
 tempfile = { workspace = true }

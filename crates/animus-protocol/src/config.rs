@@ -18,6 +18,67 @@ pub const DEFAULT_ALWAYS_ON_MAX_BYTES: usize = 3072;
 /// Default fallback token threshold for forced context rollover (~500k tokens).
 pub const DEFAULT_ROLLOVER_FALLBACK_TOKENS: u64 = 500_000;
 
+/// Default idle timeout (ms) for an active ACP `session/prompt` turn with zero `session/update` frames (3 min).
+pub const DEFAULT_ACP_PROMPT_IDLE_TIMEOUT_MS: u64 = 180_000;
+
+/// Default maximum wall-clock ceiling (ms) for a single ACP `session/prompt` turn (30 min).
+pub const DEFAULT_ACP_PROMPT_MAX_TIMEOUT_MS: u64 = 1_800_000;
+
+const fn default_acp_prompt_idle_timeout_ms() -> u64 {
+    DEFAULT_ACP_PROMPT_IDLE_TIMEOUT_MS
+}
+
+const fn default_acp_prompt_max_timeout_ms() -> u64 {
+    DEFAULT_ACP_PROMPT_MAX_TIMEOUT_MS
+}
+
+/// Interactive permission policy governing agent-to-client ACP `session/request_permission` RPCs.
+///
+/// Defaults to [`Self::ApprovalRequired`] (fail-safe human-in-the-loop approval via `/api/v1/approvals`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpPermissionPolicy {
+    /// Default fail-safe mode: route every tool permission request through Animus HITL `/api/v1/approvals`.
+    #[default]
+    ApprovalRequired,
+    /// Automatically approve read-only & workspace code edit operations; escalate destructive,
+    /// privileged, or out-of-workspace operations to `/api/v1/approvals`.
+    AutoAcceptEdits,
+    /// Explicitly operator-authorized full access selecting the first allow option and auditing every grant.
+    FullAccess,
+}
+
+impl AcpPermissionPolicy {
+    /// Canonical lowercase snake_case policy identifier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ApprovalRequired => "approval_required",
+            Self::AutoAcceptEdits => "auto_accept_edits",
+            Self::FullAccess => "full_access",
+        }
+    }
+
+    /// Parses either `snake_case` or `kebab-case` policy strings (e.g. `auto-accept-edits`).
+    pub fn parse(raw: &str) -> Result<Self, ProtocolError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "approval_required" | "approval-required" | "approval" => Ok(Self::ApprovalRequired),
+            "auto_accept_edits" | "auto-accept-edits" | "auto_edits" | "auto-edits" => {
+                Ok(Self::AutoAcceptEdits)
+            }
+            "full_access" | "full-access" | "full" => Ok(Self::FullAccess),
+            other => Err(ProtocolError::ConfigValidation(format!(
+                "invalid ACP permission policy '{other}'; expected 'approval_required', 'auto_accept_edits', or 'full_access'"
+            ))),
+        }
+    }
+}
+
+impl std::fmt::Display for AcpPermissionPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Root out-of-repo profile configuration loaded from `~/.animus/config.toml` or `~/.animus-dev/config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -47,6 +108,16 @@ impl ProfileConfig {
             return Err(ProtocolError::ConfigValidation(
                 "acp.forbid_custom_agent_flag must remain true to prevent custom --agent quota traps"
                     .to_string(),
+            ));
+        }
+        if self.acp.prompt_idle_timeout_ms == 0 {
+            return Err(ProtocolError::ConfigValidation(
+                "acp.prompt_idle_timeout_ms must be > 0".to_string(),
+            ));
+        }
+        if self.acp.prompt_max_timeout_ms < self.acp.prompt_idle_timeout_ms {
+            return Err(ProtocolError::ConfigValidation(
+                "acp.prompt_max_timeout_ms must be >= acp.prompt_idle_timeout_ms".to_string(),
             ));
         }
         for (provider_id, command) in &self.acp.custom_providers {
@@ -140,6 +211,15 @@ pub struct AcpConfig {
     /// Optional mapping from custom provider IDs to executable binaries/commands.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_providers: BTreeMap<String, String>,
+    /// Interactive permission policy for agent-to-client `session/request_permission` callbacks.
+    #[serde(default)]
+    pub permission_policy: AcpPermissionPolicy,
+    /// Idle timeout (ms) without any `session/update` frame before aborting a `session/prompt` turn.
+    #[serde(default = "default_acp_prompt_idle_timeout_ms")]
+    pub prompt_idle_timeout_ms: u64,
+    /// Maximum total wall-clock timeout (ms) for a single `session/prompt` turn.
+    #[serde(default = "default_acp_prompt_max_timeout_ms")]
+    pub prompt_max_timeout_ms: u64,
 }
 
 impl Default for AcpConfig {
@@ -152,6 +232,9 @@ impl Default for AcpConfig {
             default_provider: AcpProviderKind::Antigravity,
             enabled_providers: Vec::new(),
             custom_providers: BTreeMap::new(),
+            permission_policy: AcpPermissionPolicy::ApprovalRequired,
+            prompt_idle_timeout_ms: DEFAULT_ACP_PROMPT_IDLE_TIMEOUT_MS,
+            prompt_max_timeout_ms: DEFAULT_ACP_PROMPT_MAX_TIMEOUT_MS,
         }
     }
 }
@@ -467,6 +550,61 @@ local-adapter = "/usr/local/bin/custom-acp"
                 .map(String::as_str),
             Some("/usr/local/bin/custom-acp")
         );
+        // v0.4 defaults remain backward-compatible when omitted from older config files.
+        assert_eq!(
+            cfg.acp.permission_policy,
+            AcpPermissionPolicy::ApprovalRequired
+        );
+        assert_eq!(
+            cfg.acp.prompt_idle_timeout_ms,
+            DEFAULT_ACP_PROMPT_IDLE_TIMEOUT_MS
+        );
+        assert_eq!(
+            cfg.acp.prompt_max_timeout_ms,
+            DEFAULT_ACP_PROMPT_MAX_TIMEOUT_MS
+        );
+    }
+
+    #[test]
+    fn parses_v04_acp_permission_policy_and_dual_timeouts() {
+        assert_eq!(
+            AcpPermissionPolicy::parse("approval-required").unwrap(),
+            AcpPermissionPolicy::ApprovalRequired
+        );
+        assert_eq!(
+            AcpPermissionPolicy::parse("auto_accept_edits").unwrap(),
+            AcpPermissionPolicy::AutoAcceptEdits
+        );
+        assert_eq!(
+            AcpPermissionPolicy::parse("auto-accept-edits").unwrap(),
+            AcpPermissionPolicy::AutoAcceptEdits
+        );
+        assert_eq!(
+            AcpPermissionPolicy::parse("full-access").unwrap(),
+            AcpPermissionPolicy::FullAccess
+        );
+        assert!(AcpPermissionPolicy::parse("unsafe-all").is_err());
+
+        let raw = r#"
+[acp]
+permission_policy = "auto_accept_edits"
+prompt_idle_timeout_ms = 240000
+prompt_max_timeout_ms = 2400000
+"#;
+        let cfg = ProfileConfig::parse_toml(raw).expect("v0.4 ACP config must parse");
+        assert_eq!(
+            cfg.acp.permission_policy,
+            AcpPermissionPolicy::AutoAcceptEdits
+        );
+        assert_eq!(cfg.acp.prompt_idle_timeout_ms, 240_000);
+        assert_eq!(cfg.acp.prompt_max_timeout_ms, 2_400_000);
+
+        let invalid = r#"
+[acp]
+prompt_idle_timeout_ms = 5000
+prompt_max_timeout_ms = 1000
+"#;
+        assert!(ProfileConfig::parse_toml(invalid).is_err());
     }
 
     #[test]

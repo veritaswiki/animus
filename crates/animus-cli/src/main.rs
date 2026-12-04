@@ -10,8 +10,10 @@ use animus_protocol::Channel;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
+use cmd::acp::AcpCommand;
 use cmd::context::ContextCommand;
 use cmd::evolve::EvolveCommand;
+use cmd::goal::GoalArgs;
 use cmd::hot_reload::HotReloadArgs;
 use cmd::mcp::McpCommand;
 use cmd::memory::MemoryCommand;
@@ -57,6 +59,15 @@ enum Commands {
         #[arg(long)]
         strict: bool,
     },
+
+    /// Official Antigravity ACP login & isolated channel status (`login|status`).
+    Acp {
+        #[command(subcommand)]
+        action: AcpCommand,
+    },
+
+    /// Execute an autonomous multi-turn ACP engineering goal with optional verification loop.
+    Goal(GoalArgs),
 
     /// Display deterministic isolation paths, ports, sockets, service units, and macOS bundle identifiers.
     #[command(visible_alias = "channel-spec")]
@@ -224,6 +235,8 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Commands::Daemon { .. } => Ok(()),
+        Commands::Acp { action } => cmd::acp::run(&spec, action, cli.json),
+        Commands::Goal(args) => cmd::goal::run(&spec, args, cli.json).await,
         Commands::Channel => cmd::channel::run(&spec, cli.json),
         Commands::InitProfile { force } => cmd::profile::run_init_profile(&spec, force, cli.json),
         Commands::Doctor { strict } => cmd::doctor::run(&spec, strict, cli.json).await,

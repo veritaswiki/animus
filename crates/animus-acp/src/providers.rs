@@ -483,6 +483,12 @@ pub fn discover_local_agents_with_path(
     }
 }
 
+/// Resolves an ACP provider executable binary on the current process `PATH` (or as a direct path).
+pub fn resolve_provider_binary(binary: &str) -> Option<PathBuf> {
+    let path_env = std::env::var_os("PATH");
+    find_executable(binary, path_env.as_deref())
+}
+
 fn find_executable(binary: &str, search_path: Option<&OsStr>) -> Option<PathBuf> {
     let trimmed = binary.trim();
     if trimmed.is_empty() {

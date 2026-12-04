@@ -16,7 +16,10 @@ pub mod providers;
 pub mod transcript;
 pub mod transport;
 
-pub use client::{AcpClient, AcpPromptOutcome, AcpWarmPool, PermissionHandler};
+pub use client::{
+    sync_permission_handler, AcpClient, AcpPromptOutcome, AcpWarmPool, AsyncPermissionHandler,
+    PermissionFuture, PermissionHandler,
+};
 pub use config::{assert_no_agent_flag, scrub_environment, AcpLaunchSpec, AcpProcessConfig};
 pub use error::AcpError;
 pub use headless::{
@@ -33,9 +36,9 @@ pub use protocol::{
     AntigravitySystemPromptCapability, SessionNewRequest, DEFAULT_SYSTEM_PROMPT_APPEND,
 };
 pub use providers::{
-    discover_local_agents, discover_local_agents_with_path, sanitize_version_output,
-    validate_provider_args, AcpProviderRegistry, AcpProviderSpec, ProviderRouteDecision,
-    ENV_ANIMUS_ACP_PROVIDER,
+    discover_local_agents, discover_local_agents_with_path, resolve_provider_binary,
+    sanitize_version_output, validate_provider_args, AcpProviderRegistry, AcpProviderSpec,
+    ProviderRouteDecision, ENV_ANIMUS_ACP_PROVIDER,
 };
 pub use transcript::{TranscriptEntry, TranscriptReader, TranscriptSummary, TranscriptToolCall};
 pub use transport::{AcpTransport, AcpTransportFactory, StdioAcpTransport, StdioTransportFactory};

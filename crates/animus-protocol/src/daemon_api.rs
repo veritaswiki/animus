@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::a2a::HubApprovalAttestation;
 use crate::ai_memory::{CausalMemoryEdge, SkillIndexEntry};
 use crate::channel::Channel;
+use crate::config::AcpPermissionPolicy;
 pub use crate::harness::{DaemonStreamEvent, ToolActivityStep};
 use crate::mesh::{AcpProviderKind, MeshAgentDescriptor, MeshHostSummary};
 use crate::self_improve::SelfPrRun;
@@ -320,6 +321,80 @@ pub struct UiPreferencesPatch {
     pub inspector_visible: Option<bool>,
 }
 
+/// Default maximum autonomous turns executed by `POST /api/v1/sessions/{id}/goal`.
+pub const DEFAULT_GOAL_MAX_TURNS: u32 = 6;
+
+const fn default_goal_max_turns() -> u32 {
+    DEFAULT_GOAL_MAX_TURNS
+}
+
+/// Request body for `POST /api/v1/sessions/{id}/goal` and `POST /api/v1/field/loci/{id}/execute`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalRunRequest {
+    /// Natural-language engineering goal or task specification.
+    pub goal: String,
+    /// Optional workspace working directory override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Optional verification shell command executed with `SCRUB_ENV` after each turn.
+    #[serde(
+        default,
+        alias = "verify_command",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub verify_command: Option<String>,
+    /// Maximum autonomous retry/fix turns before tripping the safety breaker (default `6`).
+    #[serde(default = "default_goal_max_turns", alias = "max_turns")]
+    pub max_turns: u32,
+    /// Optional per-run ACP permission policy override (defaults to daemon config policy).
+    #[serde(
+        default,
+        alias = "permission_policy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub permission_policy: Option<AcpPermissionPolicy>,
+    /// Optional target ACP provider override (defaults to session / daemon default provider).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<AcpProviderKind>,
+}
+
+/// Per-turn execution & verification audit log entry inside [`GoalRunResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalTurnLog {
+    pub turn: u32,
+    pub stop_reason: String,
+    pub response_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_exit_code: Option<i32>,
+    #[serde(default)]
+    pub verification_passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_tail: Option<String>,
+    pub duration_ms: u64,
+}
+
+/// Outcome returned by `POST /api/v1/sessions/{id}/goal` and `POST /api/v1/field/loci/{id}/execute`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalRunResult {
+    pub goal_id: String,
+    pub session_id: String,
+    /// `"completed"` | `"failed"` | `"cancelled"` | `"max_turns_reached"`
+    pub status: String,
+    pub turns_executed: u32,
+    pub verification_passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_tail: Option<String>,
+    pub final_summary: String,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub turn_logs: Vec<GoalTurnLog>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,5 +474,47 @@ mod tests {
 
         assert!(serde_json::from_str::<UiPreferencesPatch>(r#"{"language":"fr"}"#).is_err());
         assert!(serde_json::from_str::<UiPreferencesPatch>(r#"{"theme":"neon"}"#).is_err());
+    }
+
+    #[test]
+    fn goal_run_request_and_result_wire_format_roundtrip() {
+        let req: GoalRunRequest = serde_json::from_str(
+            r#"{"goal":"Fix tests","verifyCommand":"cargo test","permissionPolicy":"auto_accept_edits"}"#,
+        )
+        .unwrap();
+        assert_eq!(req.goal, "Fix tests");
+        assert_eq!(req.max_turns, DEFAULT_GOAL_MAX_TURNS);
+        assert_eq!(req.verify_command.as_deref(), Some("cargo test"));
+        assert_eq!(
+            req.permission_policy,
+            Some(AcpPermissionPolicy::AutoAcceptEdits)
+        );
+
+        let res = GoalRunResult {
+            goal_id: "goal-1".to_string(),
+            session_id: "sess-1".to_string(),
+            status: "completed".to_string(),
+            turns_executed: 2,
+            verification_passed: true,
+            verification_exit_code: Some(0),
+            verification_tail: Some("ok".to_string()),
+            final_summary: "All tests pass".to_string(),
+            duration_ms: 420,
+            turn_logs: vec![GoalTurnLog {
+                turn: 1,
+                stop_reason: "end_turn".to_string(),
+                response_summary: "Fixed".to_string(),
+                verification_exit_code: Some(0),
+                verification_passed: true,
+                verification_tail: Some("ok".to_string()),
+                duration_ms: 210,
+            }],
+        };
+        let encoded = serde_json::to_string(&res).unwrap();
+        assert!(encoded.contains("\"goalId\":\"goal-1\""));
+        assert!(encoded.contains("\"turnsExecuted\":2"));
+        assert!(encoded.contains("\"verificationPassed\":true"));
+        let decoded: GoalRunResult = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(res, decoded);
     }
 }

@@ -62,16 +62,17 @@ pub use channel::{
     Channel, ChannelSpec, ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR,
 };
 pub use config::{
-    A2aRelayConfig, AcpConfig, ChannelConfig, DaemonConfig, EvolutionConfig, GenUiConfig,
-    McpPlaneConfig, MemoryConfig, MemoryProviderConfig, MemoryProviderKind, ProfileConfig,
-    SecurityConfig, VarlockProxyConfig, VarlockRoute,
+    A2aRelayConfig, AcpConfig, AcpPermissionPolicy, ChannelConfig, DaemonConfig, EvolutionConfig,
+    GenUiConfig, McpPlaneConfig, MemoryConfig, MemoryProviderConfig, MemoryProviderKind,
+    ProfileConfig, SecurityConfig, VarlockProxyConfig, VarlockRoute,
+    DEFAULT_ACP_PROMPT_IDLE_TIMEOUT_MS, DEFAULT_ACP_PROMPT_MAX_TIMEOUT_MS,
 };
 pub use daemon_api::{
-    ApprovalDecideRequest, HealthResponse, MemoryGraphResponse, MeshAgentsResponse,
-    MeshHostsResponse, MeshSessionControlRequest, OpsActionRequest, OpsActionResponse,
-    OpsStatusResponse, RolloverRequest, RolloverResponse, SelfImproveResponse, ThinkingDisplayMode,
-    UiLanguage, UiPreferences, UiPreferencesPatch, UiThemeMode, WidgetActionRequest,
-    WidgetActionResponse,
+    ApprovalDecideRequest, GoalRunRequest, GoalRunResult, GoalTurnLog, HealthResponse,
+    MemoryGraphResponse, MeshAgentsResponse, MeshHostsResponse, MeshSessionControlRequest,
+    OpsActionRequest, OpsActionResponse, OpsStatusResponse, RolloverRequest, RolloverResponse,
+    SelfImproveResponse, ThinkingDisplayMode, UiLanguage, UiPreferences, UiPreferencesPatch,
+    UiThemeMode, WidgetActionRequest, WidgetActionResponse, DEFAULT_GOAL_MAX_TURNS,
 };
 pub use error::ProtocolError;
 pub use genui::{

@@ -5,19 +5,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use animus_acp::{
-    validate_provider_args, AcpContentBlock, AcpProviderRegistry, AcpSessionUpdate,
-    SessionNewRequest,
-};
+use animus_acp::{validate_provider_args, AcpProviderRegistry};
 use animus_core::context::{JournalAuthor, JournalEntryKind};
 use animus_protocol::security::truncate_utf8_bytes;
 use animus_protocol::{
-    AcpProviderKind, CardBlock, CardSchema, DaemonStreamEvent, GenUiCard, KpiItem, KpiTone,
-    MeshControlAction, MeshDispatchRequest, MeshDispatchResponse, MeshDispatchStatus,
-    MeshTransportKind, Severity,
+    AcpProviderKind, CardBlock, CardSchema, GenUiCard, KpiItem, KpiTone, MeshControlAction,
+    MeshDispatchRequest, MeshDispatchResponse, MeshDispatchStatus, MeshTransportKind, Severity,
 };
 use chrono::Utc;
 
+use crate::acp_session::{execute_external_provider_prompt, execute_live_acp_turn};
 use crate::error::DaemonError;
 use crate::mesh_transport::dispatch_direct_a2a_peer;
 use crate::state::{DaemonState, SessionMessage};
@@ -107,15 +104,15 @@ pub async fn dispatch_local_mesh(
         MeshControlAction::Prompt => {
             execute_prompt_action(state, &req, route.spec.kind, require_existing_session).await?
         }
-        MeshControlAction::Steer => {
-            execute_steer_action(state, &req, &host_id, route.spec.kind).await?
-        }
+        MeshControlAction::Steer => execute_steer_action(state, &req, route.spec.kind).await?,
         MeshControlAction::Interrupt => {
             let sid = require_session_id(&req)?;
             let turn =
                 record_control_marker(state, &sid, "interrupt", "Session interrupted").await?;
+            let goal_cancelled = state.cancel_active_goal(&sid).await;
+            let acp_cancelled = send_acp_session_cancel(state, &sid).await;
             let reply_text = format!(
-                "Interrupted active turn {turn} on session '{sid}' ({})",
+                "Interrupted active turn {turn} on session '{sid}' ({}, acp_cancel={acp_cancelled}, goal_cancel={goal_cancelled})",
                 route.spec.kind
             );
             (sid, MeshDispatchStatus::Completed, reply_text, None)
@@ -174,8 +171,11 @@ pub async fn dispatch_local_mesh(
         MeshControlAction::Cancel => {
             let sid = require_session_id(&req)?;
             let turn = record_control_marker(state, &sid, "cancel", "Session canceled").await?;
+            let goal_cancelled = state.cancel_active_goal(&sid).await;
+            let acp_cancelled = send_acp_session_cancel(state, &sid).await;
+            state.close_session_acp_binding(&sid).await;
             let reply_text = format!(
-                "Canceled session '{sid}' at turn {turn} on '{host_id}' ({})",
+                "Canceled session '{sid}' at turn {turn} on '{host_id}' ({}, acp_cancel={acp_cancelled}, goal_cancel={goal_cancelled})",
                 route.spec.kind
             );
             (sid, MeshDispatchStatus::Completed, reply_text, None)
@@ -300,7 +300,6 @@ async fn execute_prompt_action(
 async fn execute_steer_action(
     state: &Arc<DaemonState>,
     req: &MeshDispatchRequest,
-    host_id: &str,
     provider: AcpProviderKind,
 ) -> Result<(String, MeshDispatchStatus, String, Option<String>), DaemonError> {
     let sid = require_session_id(req)?;
@@ -312,7 +311,7 @@ async fn execute_steer_action(
         .ok_or_else(|| {
             DaemonError::BadRequest("prompt directive is required for steer".to_string())
         })?;
-    let turn = {
+    let (turn, cwd) = {
         let mut sessions = state.sessions.write().await;
         let sess = sessions
             .get_mut(&sid)
@@ -329,7 +328,7 @@ async fn execute_steer_action(
                 timestamp: Utc::now(),
             },
         );
-        sess.turn
+        (sess.turn, sess.cwd.clone())
     };
     state.append_journal_entry(
         &sid,
@@ -339,16 +338,70 @@ async fn execute_steer_action(
         format!("steer: {}", truncate_utf8_bytes(directive, 400)),
         Vec::new(),
     );
-    let reply_text = format!(
-        "Steered session '{sid}' on '{host_id}' ({provider}) with directive: {}",
-        truncate_utf8_bytes(directive, 160)
-    );
-    state.emit_event(DaemonStreamEvent::TextDelta {
-        session_id: sid.clone(),
+
+    // If a turn or goal is currently in flight on this session, cancel it first before steering.
+    let _ = state.cancel_active_goal(&sid).await;
+    if let Some(binding) = state.acp_bindings.read().await.get(&sid).cloned() {
+        if binding.turn_lock.try_lock().is_err() && binding.client.is_alive() {
+            if let Err(err) = binding.client.session_cancel(&binding.acp_session_id).await {
+                tracing::warn!(
+                    session_id = %sid,
+                    error = %err,
+                    "pre-steer session/cancel failed; proceeding with steer prompt"
+                );
+            }
+        }
+    }
+
+    let reply_text =
+        execute_local_provider_prompt(state, &sid, turn, &cwd, provider, directive).await?;
+
+    {
+        let mut sessions = state.sessions.write().await;
+        if let Some(sess) = sessions.get_mut(&sid) {
+            DaemonState::push_session_message(
+                sess,
+                SessionMessage {
+                    turn,
+                    role: "assistant".to_string(),
+                    text: reply_text.clone(),
+                    artifact_ref: None,
+                    timestamp: Utc::now(),
+                },
+            );
+            sess.updated_at = Utc::now();
+        }
+    }
+    state.append_journal_entry(
+        &sid,
         turn,
-        delta: reply_text.clone(),
-    });
+        JournalAuthor::Agent,
+        JournalEntryKind::Message,
+        truncate_utf8_bytes(&reply_text, 512).to_string(),
+        Vec::new(),
+    );
+
     Ok((sid, MeshDispatchStatus::Completed, reply_text, None))
+}
+
+async fn send_acp_session_cancel(state: &Arc<DaemonState>, session_id: &str) -> bool {
+    let maybe_binding = state.acp_bindings.read().await.get(session_id).cloned();
+    if let Some(binding) = maybe_binding {
+        if binding.client.is_alive() {
+            match binding.client.session_cancel(&binding.acp_session_id).await {
+                Ok(()) => return true,
+                Err(err) => {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        acp_session_id = %binding.acp_session_id,
+                        error = %err,
+                        "ACP session/cancel returned error"
+                    );
+                }
+            }
+        }
+    }
+    false
 }
 
 async fn resolve_or_create_local_session(
@@ -397,47 +450,11 @@ async fn execute_local_provider_prompt(
     prompt_text: &str,
 ) -> Result<String, DaemonError> {
     if provider == AcpProviderKind::Antigravity {
-        if let Some(pool) = &state.acp_pool {
-            let client = pool.acquire().await?;
-            let mcp_url = format!("http://{}/mcp", state.bind_addr);
-            let acp_sess = client
-                .session_new(&SessionNewRequest::new(cwd, mcp_url))
-                .await?;
-            let outcome = client
-                .session_prompt(
-                    &acp_sess.session_id,
-                    vec![AcpContentBlock::text(prompt_text)],
-                )
-                .await?;
-            let mut reply = String::new();
-            for ev in outcome.updates {
-                if let AcpSessionUpdate::AgentMessageChunk { text } = ev.update {
-                    reply.push_str(&text);
-                    state.emit_event(DaemonStreamEvent::TextDelta {
-                        session_id: session_id.to_string(),
-                        turn,
-                        delta: text,
-                    });
-                }
-            }
-            let _ = client.close().await;
-            return Ok(reply);
-        }
+        let outcome = execute_live_acp_turn(state, session_id, turn, cwd, prompt_text).await?;
+        return Ok(outcome.response_text);
     }
 
-    let reply = format!(
-        "Dispatched to {} on '{}' (channel={}): {}",
-        provider,
-        state.mesh.local_host_id(),
-        state.spec.channel,
-        prompt_text
-    );
-    state.emit_event(DaemonStreamEvent::TextDelta {
-        session_id: session_id.to_string(),
-        turn,
-        delta: reply.clone(),
-    });
-    Ok(reply)
+    execute_external_provider_prompt(state, session_id, turn, cwd, provider, prompt_text).await
 }
 
 async fn record_control_marker(

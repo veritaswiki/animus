@@ -331,7 +331,61 @@ impl DaemonState {
         record.decided_by = Some(resolved_approver);
         record.decided_at = Some(Utc::now());
         record.reason = reason;
-        Ok(record.clone())
+        let final_record = record.clone();
+        let final_status = final_record.status;
+        drop(approvals);
+
+        // Wake any async HITL callers (e.g. `session/request_permission` handlers) awaiting this approval.
+        let waiters = self.approval_waiters.write().await.remove(approval_id);
+        if let Some(txs) = waiters {
+            for tx in txs {
+                let _ = tx.send(final_status);
+            }
+        }
+        Ok(final_record)
+    }
+
+    /// Suspends asynchronously until `approval_id` reaches a terminal [`ApprovalStatus`] via
+    /// `/api/v1/approvals/{id}/decide`, or returns [`ApprovalStatus::Expired`] on timeout.
+    pub async fn wait_for_approval(
+        &self,
+        approval_id: &str,
+        timeout: std::time::Duration,
+    ) -> ApprovalStatus {
+        let rx = {
+            // Lock approvals read + waiters write in consistent order to prevent missed wakeups.
+            let approvals = self.approvals.read().await;
+            match approvals.get(approval_id) {
+                Some(rec) if rec.status != ApprovalStatus::Pending => return rec.status,
+                None => return ApprovalStatus::Rejected,
+                Some(_) => {}
+            }
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            self.approval_waiters
+                .write()
+                .await
+                .entry(approval_id.to_string())
+                .or_default()
+                .push(tx);
+            rx
+        };
+
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(status)) => status,
+            Ok(Err(_)) => ApprovalStatus::Rejected,
+            Err(_) => {
+                // Fail-closed expiration on timeout.
+                let mut approvals = self.approvals.write().await;
+                if let Some(rec) = approvals.get_mut(approval_id) {
+                    if rec.status == ApprovalStatus::Pending {
+                        rec.status = ApprovalStatus::Expired;
+                    }
+                }
+                drop(approvals);
+                self.approval_waiters.write().await.remove(approval_id);
+                ApprovalStatus::Expired
+            }
+        }
     }
 
     fn find_matching_pending_proposal(
