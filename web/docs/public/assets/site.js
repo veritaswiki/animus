@@ -9,7 +9,10 @@ let zhCatalog = null;
 function captureOriginals() {
   document.querySelectorAll("[data-docs-i18n]").forEach((node) => {
     if (!enOriginals.has(node)) {
-      enOriginals.set(node, node.textContent || "");
+      enOriginals.set(
+        node,
+        Array.from(node.childNodes).map((child) => child.cloneNode(true)),
+      );
     }
   });
 }
@@ -34,7 +37,10 @@ async function applyDocsLocale(locale, persist = false) {
     if (effective === "zh-CN" && key && zhCatalog?.[key]) {
       node.textContent = zhCatalog[key];
     } else if (enOriginals.has(node)) {
-      node.textContent = enOriginals.get(node);
+      node.textContent = "";
+      for (const child of enOriginals.get(node)) {
+        node.appendChild(child.cloneNode(true));
+      }
     }
   });
 
@@ -78,7 +84,8 @@ const menuBtn = document.getElementById("mobile-menu-btn");
 const navLinks = document.getElementById("nav-links");
 if (menuBtn && navLinks) {
   menuBtn.addEventListener("click", () => {
-    navLinks.classList.toggle("open");
+    const isOpen = navLinks.classList.toggle("open");
+    menuBtn.setAttribute("aria-expanded", String(isOpen));
   });
 }
 

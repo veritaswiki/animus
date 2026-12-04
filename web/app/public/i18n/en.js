@@ -32,7 +32,7 @@ export const messages = Object.freeze({
   "conn.httpError": "Error {status}",
 
   "sidebar.newSession": "New session",
-  "sidebar.sessionsHeading": "Sessions & Work Units",
+  "sidebar.sessionsHeading": "Sessions",
   "sidebar.filterAll": "All",
   "sidebar.filterDev": "Dev",
   "sidebar.filterStable": "Stable",
@@ -284,8 +284,8 @@ export const messages = Object.freeze({
   "cmd.themeLight": "Switch theme to Light",
   "cmd.themeSystem": "Follow system theme",
   "cmd.toggleSidebar": "Toggle sessions sidebar",
-  "cmd.toggleWorkbench": "Toggle context workbench (⌘⇧\\)",
-  "cmd.openSettings": "Open settings (⌘,)",
+  "cmd.toggleWorkbench": "Toggle context workbench",
+  "cmd.openSettings": "Open settings",
   "cmd.openPair": "Pair new device",
 
   "pair.title": "Pair a Private Device",

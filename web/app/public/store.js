@@ -3,6 +3,17 @@
  */
 
 const PREFS_STORAGE_KEY = "animus-prefs";
+const PREFS_TS_KEY = "animus-prefs-ts";
+
+export function getLocalPreferencesTimestamp() {
+  try {
+    if (typeof localStorage === "undefined") return 0;
+    const raw = Number(localStorage.getItem(PREFS_TS_KEY) || "0");
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
 
 function loadInitialPreferences() {
   const defaults = {
@@ -43,10 +54,13 @@ function loadInitialPreferences() {
   }
 }
 
-export function saveLocalPreferences(prefs) {
+export function saveLocalPreferences(prefs, { touch = true } = {}) {
   try {
     if (typeof localStorage === "undefined") return;
     localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    if (touch) {
+      localStorage.setItem(PREFS_TS_KEY, String(Date.now()));
+    }
     if (prefs.theme === "dark" || prefs.theme === "light") {
       localStorage.setItem("animus-theme", prefs.theme);
     } else {

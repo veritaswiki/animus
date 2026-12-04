@@ -71,14 +71,14 @@
 
       <div id="app-body" class="app-body">
         <!-- Left Rail: Sessions & Parallel Work Units -->
-        <aside id="sidebar-left" class="sidebar-left" data-i18n-aria="sidebar.sessionsHeading" aria-label="Sessions & Work Units">
+        <aside id="sidebar-left" class="sidebar-left" data-i18n-aria="sidebar.sessionsHeading" aria-label="Sessions">
           <div class="sidebar-top">
             <button id="new-session-btn" type="button" class="btn sidebar-new-btn">
               <span id="new-session-icon"></span>
               <span data-i18n="sidebar.newSession">New session</span>
             </button>
             <div class="sidebar-filter-bar">
-              <span class="sidebar-section-label" data-i18n="sidebar.sessionsHeading">Sessions &amp; Work Units</span>
+              <span class="sidebar-section-label" data-i18n="sidebar.sessionsHeading">Sessions</span>
               <div class="filter-tabs" role="tablist" aria-label="Channel filter">
                 <button class="filter-tab active" data-channel-filter="all" type="button" role="tab" aria-selected="true" data-i18n="sidebar.filterAll">All</button>
                 <button class="filter-tab" data-channel-filter="dev" type="button" role="tab" aria-selected="false" data-i18n="sidebar.filterDev">Dev</button>
@@ -108,12 +108,11 @@
         <main id="pane-chat" class="canvas-pane">
           <div id="chat-stream" class="chat-stream" role="log" aria-live="polite" data-animus-scroll-pinned="true"></div>
 
-          <button id="jump-latest-btn" type="button" class="jump-latest-btn hidden">
-            <span id="jump-latest-dot" class="status-dot running hidden" aria-hidden="true"></span>
-            <span data-i18n="chat.jumpLatest">Jump to latest</span>
-          </button>
-
           <div class="composer-wrap">
+            <button id="jump-latest-btn" type="button" class="jump-latest-btn hidden">
+              <span id="jump-latest-dot" class="status-dot running hidden" aria-hidden="true"></span>
+              <span data-i18n="chat.jumpLatest">Jump to latest</span>
+            </button>
             <form id="chat-form" class="composer">
               <textarea
                 id="chat-input"

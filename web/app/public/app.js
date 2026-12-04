@@ -21,7 +21,13 @@ import {
   updateTopbarContext,
 } from "./controllers/layout.js";
 import { getLocale, onLocaleChange, setLanguagePreference, t } from "./i18n/index.js";
-import { $, saveLocalPreferences, state, syncActiveSessionSnapshot } from "./store.js";
+import {
+  $,
+  getLocalPreferencesTimestamp,
+  saveLocalPreferences,
+  state,
+  syncActiveSessionSnapshot,
+} from "./store.js";
 import { applyThemeMode } from "./theme.js";
 import {
   appendChatMessage,
@@ -187,7 +193,12 @@ noemaActions = createNoemaActions({
 
 async function updatePreference(patch, { syncServer = true } = {}) {
   state.preferences = { ...state.preferences, ...patch };
-  saveLocalPreferences(state.preferences);
+  saveLocalPreferences(state.preferences, { touch: syncServer });
+
+  if (syncServer) {
+    // Always sync user preferences (even in Demo mode); silently ignores offline/HTTP failures.
+    void patchPreferences(patch);
+  }
 
   if (patch.theme !== undefined) {
     applyThemeMode(state.preferences.theme);
@@ -206,10 +217,6 @@ async function updatePreference(patch, { syncServer = true } = {}) {
       state.preferences.inspectorVisible ? "visible" : "hidden",
     );
     syncLayoutVisibility();
-  }
-
-  if (syncServer && !state.demoMode) {
-    void patchPreferences(patch);
   }
 }
 
@@ -526,10 +533,14 @@ function wireEvents() {
   onLocaleChange(() => {
     updateDemoButtons();
     setComposerMode(state.composerMode);
-    refreshSidebar();
-    refreshComposer();
-    refreshWorkbench();
-    rebuildChatForLocale(handleGenUiAction);
+    if (state.demoMode && !state.streamingActive) {
+      void runtime.enableDemoMode(true, { stress: state.stressMode });
+    } else {
+      refreshSidebar();
+      refreshComposer();
+      refreshWorkbench();
+      rebuildChatForLocale(handleGenUiAction);
+    }
     if (artifactModPromise) {
       void artifactModPromise.then((m) => m.refreshArtifactDrawerLocale(handleGenUiAction));
     }
@@ -573,9 +584,22 @@ async function boot() {
     ) {
       patch.inspectorVisible = remote.inspectorVisible;
     }
-    if (Object.keys(patch).length > 0) {
-      await updatePreference(patch, { syncServer: false });
+    if (Object.keys(patch).length === 0) return;
+
+    const localTs = getLocalPreferencesTimestamp();
+    const remoteTs = remote.updatedAt ? Date.parse(remote.updatedAt) : 0;
+    if (localTs > 0 && (!Number.isFinite(remoteTs) || remoteTs <= localTs)) {
+      // Preserve explicit local preference; quietly bring server up to date without bouncing UI.
+      void patchPreferences({
+        language: state.preferences.language,
+        theme: state.preferences.theme,
+        thinkingDisplay: state.preferences.thinkingDisplay,
+        inspectorVisible: state.preferences.inspectorVisible,
+      });
+      return;
     }
+
+    await updatePreference(patch, { syncServer: false });
   });
 
   await runtime.loadLiveFleet();

@@ -32,7 +32,7 @@ export const messages = Object.freeze({
   "conn.httpError": "异常 {status}",
 
   "sidebar.newSession": "新建会话",
-  "sidebar.sessionsHeading": "会话与并行工作单元",
+  "sidebar.sessionsHeading": "会话",
   "sidebar.filterAll": "全部",
   "sidebar.filterDev": "开发",
   "sidebar.filterStable": "稳定",
@@ -284,8 +284,8 @@ export const messages = Object.freeze({
   "cmd.themeLight": "切换为浅色主题",
   "cmd.themeSystem": "主题跟随系统",
   "cmd.toggleSidebar": "显示 / 隐藏左侧会话栏",
-  "cmd.toggleWorkbench": "显示 / 隐藏右侧工作台（⌘⇧\\）",
-  "cmd.openSettings": "打开设置（⌘,）",
+  "cmd.toggleWorkbench": "显示 / 隐藏右侧工作台",
+  "cmd.openSettings": "打开设置",
   "cmd.openPair": "配对新设备",
 
   "pair.title": "配对私有设备",

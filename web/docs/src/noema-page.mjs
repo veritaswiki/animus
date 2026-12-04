@@ -58,8 +58,8 @@ export function createNoemaPage(codeBlock) {
     activeHref: "/docs/noema/",
     isDocsPage: true,
     content: `
-      <h1>Project <code>NOEMA</code> — First-Principles Architecture</h1>
-      <p>
+      <h1 data-docs-i18n="noema.h1">Project <code>NOEMA</code> — First-Principles Architecture</h1>
+      <p data-docs-i18n="noema.lead">
         <strong>NOEMA</strong> (from <em>noēma</em>, the coherent object of thought) is Animus's self-named autonomous intelligence architecture.
         Rather than treating an AI runtime as a single fragile daemon bound to one machine and static bearer secrets, Project NOEMA models the runtime as a
         <strong>polycentric autonomous intelligence field</strong>: one continuous cognitive identity projected across arbitrary parallel <strong>Loci</strong>,
@@ -68,7 +68,7 @@ export function createNoemaPage(codeBlock) {
 
       ${NOEMA_MITOSIS_SVG}
 
-      <h2>1. Polycentric Field Philosophy &amp; Fluid Sovereignty</h2>
+      <h2 data-docs-i18n="noema.h2.field">1. Polycentric Field Philosophy &amp; Fluid Sovereignty</h2>
       <p>
         Traditional agent orchestrators hardcode a static master/worker hierarchy: if the master restarts or upgrades, active sessions drop; if a worker diverges, split-brain writes corrupt shared memory.
         NOEMA replaces rigid master/slave roles with <strong>Fluid Sovereignty</strong> anchored by strictly monotonic <strong>Fencing Epochs</strong>:
@@ -93,7 +93,7 @@ export function createNoemaPage(codeBlock) {
         Any stale daemon or superseded locus presenting an older epoch is fenced automatically — eliminating split-brain mutations without requiring a central lock server.
       </div>
 
-      <h2>2. Unbounded Parallel Loci &amp; Offline Lineage Delegation</h2>
+      <h2 data-docs-i18n="noema.h2.loci">2. Unbounded Parallel Loci &amp; Offline Lineage Delegation</h2>
       <p>
         A NOEMA field imposes <strong>no artificial small cap</strong> on parallel loci (<code>count &gt;= 1</code>, up to 65,535 per spawn directive).
         Any locus with <code>canSpawn = true</code> can spawn child forks or shadows locally or across enrolled Mesh hosts using <strong>offline Ed25519 lineage certificates</strong> (<code>LocusLineageCert</code>, domain <code>noema-lineage-cert-v1</code>):
@@ -104,7 +104,7 @@ export function createNoemaPage(codeBlock) {
         <li><strong>Fluid Promotion</strong>: any active locus holding <code>canPromotePrime = true</code> can be promoted to <code>Prime</code> in one tap via <code>POST /api/noema/loci/:locusId/promote</code>, draining the previous Prime cleanly.</li>
       </ul>
 
-      <h2>3. Living Mitosis — Zero-Downtime Shadow Handover Hot Upgrade</h2>
+      <h2 data-docs-i18n="noema.h2.mitosis">3. Living Mitosis — Zero-Downtime Shadow Handover Hot Upgrade</h2>
       <p>
         Restarting a live daemon to install a new binary normally severs active agent turns. <strong>Living Mitosis</strong> treats binary upgrades like biological cell division: the runtime splits into a verified twin, transfers live sovereignty while upgrading the original binary, syncs encrypted state deltas back, and reclaims sovereignty — guaranteeing <code>droppedRequests === 0</code>:
       </p>
@@ -117,7 +117,7 @@ export function createNoemaPage(codeBlock) {
         <li><strong>Automatic Failover (<code>rolled_back_to_shadow</code>)</strong>: if the upgraded candidate fails readiness checks, Primary aborts promotion and Shadow retains <code>ActingPrime</code> seamlessly — still achieving <strong>0 dropped requests</strong>.</li>
       </ol>
 
-      <h2>4. <code>NOEMA-CIPHER v1</code> (NSRP) — Relay-Blind End-to-End Cognitive Encryption</h2>
+      <h2 data-docs-i18n="noema.h2.cipher">4. <code>NOEMA-CIPHER v1</code> (NSRP) — Relay-Blind End-to-End Cognitive Encryption</h2>
       <p>
         Static shared secrets and bearer tokens break down in a polycentric cloud-relayed system because any intermediate proxy or leaked long-term key exposes past and future agent thoughts.
         <strong>NOEMA-CIPHER v1</strong> (<em>Noetic Sovereign Ratchet Protocol</em>, wire identifier <code>noema-cipher/v1</code>) eliminates static encryption keys from first principles:
@@ -129,7 +129,7 @@ export function createNoemaPage(codeBlock) {
         <li><strong>Strictly Relay-Blind Cloudflare Routing (<code>relayBlind: true</code>)</strong>: Cloudflare Workers and Durable Objects validate envelope headers and route opaque <code>ciphertextB64</code> to the owning host's <code>HarnessSessionDO</code>. The Relay <strong>never holds decryption keys</strong>, never calls decrypt, and automatically redacts <code>ciphertextB64</code> and <code>nonceB64</code> from all structured logs.</li>
       </ul>
 
-      <h2>5. NOEMA Relay &amp; Control Plane Endpoints</h2>
+      <h2 data-docs-i18n="noema.h2.api">5. NOEMA Relay &amp; Control Plane Endpoints</h2>
       <div class="table-scroll">
         <table>
           <thead><tr><th>Endpoint (and <code>/api/v1/noema/*</code> alias)</th><th>Auth Policy</th><th>Responsibility</th></tr></thead>

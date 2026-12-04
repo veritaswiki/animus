@@ -149,4 +149,16 @@ test("Incremental Streaming Markdown parser auto-closes unfinished fences and re
     streamMod.resolveThinkingVisibility({ status: "summarized", userExpanded: true }, "auto_collapse"),
     { visible: true, expanded: true },
   );
+
+  // Regression guard (P0-1): updatePreference must always sync to /api/v1/preferences even in demo mode
+  const appSrc = readFileSync(resolve(REPO_ROOT, "web/app/public/app.js"), "utf8");
+  assert.equal(
+    appSrc.includes("if (syncServer && !state.demoMode)"),
+    false,
+    "updatePreference MUST NOT skip PATCH /api/v1/preferences in demoMode",
+  );
+  assert.ok(
+    appSrc.includes("getLocalPreferencesTimestamp"),
+    "boot() MUST guard against stale server defaults overwriting newer local preferences",
+  );
 });

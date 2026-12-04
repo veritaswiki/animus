@@ -171,18 +171,23 @@ test("Zero Jargon & Docs i18n Parity: forbids raw engineering banners in UI and 
     assert.equal(indexHtml.includes(forbidden), false, `index.html must not expose jargon '${forbidden}'`);
   }
 
-  // Verify web/docs bilingual catalog covers every data-docs-i18n key in pages.mjs
-  const pagesSrc = readFileSync(resolve(REPO_ROOT, "web/docs/src/pages.mjs"), "utf8");
+  // Verify web/docs bilingual catalog covers every data-docs-i18n key in pages.mjs & noema-page.mjs
+  const docsSources = [
+    readFileSync(resolve(REPO_ROOT, "web/docs/src/pages.mjs"), "utf8"),
+    readFileSync(resolve(REPO_ROOT, "web/docs/src/noema-page.mjs"), "utf8"),
+  ];
   const docsZhMod = (await import(resolve(REPO_ROOT, "web/docs/public/assets/i18n-zh.js"))) as {
     docsZh: Record<string, string>;
   };
   const docsKeyRe = /data-docs-i18n="([a-zA-Z0-9_.-]+)"/g;
   const docsKeys = new Set<string>();
-  let m: RegExpExecArray | null;
-  while ((m = docsKeyRe.exec(pagesSrc)) !== null) {
-    docsKeys.add(m[1]!);
+  for (const src of docsSources) {
+    let m: RegExpExecArray | null;
+    while ((m = docsKeyRe.exec(src)) !== null) {
+      docsKeys.add(m[1]!);
+    }
   }
-  assert.ok(docsKeys.size >= 15, "Expected web/docs pages to expose data-docs-i18n attributes");
+  assert.ok(docsKeys.size >= 40, `Expected >= 40 web/docs data-docs-i18n keys, found ${docsKeys.size}`);
   for (const k of docsKeys) {
     assert.ok(
       typeof docsZhMod.docsZh[k] === "string" && docsZhMod.docsZh[k]!.trim().length > 0,
