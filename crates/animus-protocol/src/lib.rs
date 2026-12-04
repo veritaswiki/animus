@@ -69,7 +69,8 @@ pub use config::{
 pub use daemon_api::{
     ApprovalDecideRequest, HealthResponse, MemoryGraphResponse, MeshAgentsResponse,
     MeshHostsResponse, MeshSessionControlRequest, OpsActionRequest, OpsActionResponse,
-    OpsStatusResponse, RolloverRequest, RolloverResponse, SelfImproveResponse, WidgetActionRequest,
+    OpsStatusResponse, RolloverRequest, RolloverResponse, SelfImproveResponse, ThinkingDisplayMode,
+    UiLanguage, UiPreferences, UiPreferencesPatch, UiThemeMode, WidgetActionRequest,
     WidgetActionResponse,
 };
 pub use error::ProtocolError;
@@ -81,8 +82,8 @@ pub use genui::{
 };
 pub use harness::{
     ApprovalLane, AttributionVerdict, ContextMeter, DaemonStreamEvent, DagNodeKind, DagNodeState,
-    EvolutionProposal, GeneComponent, LearningEdge, RolloverReason, UnitReworkTicket,
-    DEFAULT_LOW_CACHE_CONSECUTIVE_TURNS, DEFAULT_LOW_CACHE_HIT_THRESHOLD,
+    EvolutionProposal, GeneComponent, LearningEdge, RolloverReason, ToolActivityStep,
+    UnitReworkTicket, DEFAULT_LOW_CACHE_CONSECUTIVE_TURNS, DEFAULT_LOW_CACHE_HIT_THRESHOLD,
     DEFAULT_ROLLOVER_UTILIZATION_THRESHOLD, MAX_UNIT_REWORK_ROUNDS, SHORT_TASK_TURN_PROTECTION,
 };
 pub use hook::{

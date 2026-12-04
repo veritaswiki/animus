@@ -12,6 +12,7 @@
 mod approvals;
 mod artifacts;
 mod sessions;
+mod stream;
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -44,6 +45,10 @@ use crate::security_mw::is_local_auth_required_env;
 pub use approvals::{ApprovalDecisionInput, ApprovalRecord, ApprovalStatus, BoundedNonceSet};
 pub use artifacts::{ArtifactStore, StoredArtifactMeta};
 pub use sessions::{DaemonRolloverOutcome, SessionMessage, SessionState};
+pub use stream::{
+    build_tool_group_label, classify_tool_category, normalize_tool_status, summarize_thinking_text,
+    TurnStreamTracker, MAX_THINKING_SUMMARY_BYTES,
+};
 
 /// Hard upper bounds preventing unbounded memory growth in 7x24h daemon processes.
 pub const MAX_IN_MEMORY_SESSIONS: usize = 256;
@@ -140,6 +145,7 @@ pub struct DaemonState {
     pub noema: NoemaFieldSupervisor,
     pub memory_store_lock: AsyncMutex<()>,
     pub self_improve_store_lock: AsyncMutex<()>,
+    pub preferences_store_lock: AsyncMutex<()>,
     self_improve_override: StdRwLock<Option<Arc<SelfImproveOrchestrator>>>,
     pub local_auth_token: String,
     pub local_auth_token_path: PathBuf,
@@ -232,6 +238,7 @@ impl DaemonState {
             noema,
             memory_store_lock: AsyncMutex::new(()),
             self_improve_store_lock: AsyncMutex::new(()),
+            preferences_store_lock: AsyncMutex::new(()),
             self_improve_override: StdRwLock::new(None),
             local_auth_token,
             local_auth_token_path,

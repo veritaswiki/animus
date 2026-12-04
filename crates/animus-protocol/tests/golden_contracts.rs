@@ -28,7 +28,8 @@ use animus_protocol::channel::{Channel, ChannelSpec, ENV_ANIMUS_CHANNEL, ENV_ANI
 use animus_protocol::daemon_api::{
     ApprovalDecideRequest, HealthResponse, MemoryGraphResponse, MeshAgentsResponse,
     MeshHostsResponse, MeshSessionControlRequest, OpsStatusResponse, RolloverRequest,
-    RolloverResponse, SelfImproveResponse, WidgetActionRequest, WidgetActionResponse,
+    RolloverResponse, SelfImproveResponse, ThinkingDisplayMode, UiLanguage, UiPreferences,
+    UiThemeMode, WidgetActionRequest, WidgetActionResponse,
 };
 use animus_protocol::genui::{
     validate_tier2_html, ActionButton, ActionStyle, CardBlock, CardSchema, DagNodeView,
@@ -38,7 +39,7 @@ use animus_protocol::genui::{
 };
 use animus_protocol::harness::{
     ApprovalLane, AttributionVerdict, ContextMeter, DaemonStreamEvent, DagNodeKind, DagNodeState,
-    EvolutionProposal, GeneComponent, UnitReworkTicket,
+    EvolutionProposal, GeneComponent, ToolActivityStep, UnitReworkTicket,
 };
 use animus_protocol::mesh::{
     AcpProviderKind, HotReloadReport, HotReloadRequest, MeshAgentDescriptor, MeshAgentStatus,
@@ -987,6 +988,60 @@ fn golden_daemon_api() {
         },
     ];
 
+    let thinking_delta = DaemonStreamEvent::ThinkingDelta {
+        session_id: "sess-golden-001".to_string(),
+        turn_id: "sess-golden-001:turn-1".to_string(),
+        phase_label: Some("Auditing golden contract parity".to_string()),
+        delta: "Checking snake_case stream tags and camelCase preference fields.".to_string(),
+        elapsed_ms: 180,
+    };
+    let thinking_summary = DaemonStreamEvent::ThinkingSummary {
+        session_id: "sess-golden-001".to_string(),
+        turn_id: "sess-golden-001:turn-1".to_string(),
+        summary: "Verified backwards-compatible stream & preferences wire contracts.".to_string(),
+        duration_ms: 920,
+        full_text_len: 384,
+    };
+    let tool_activity_group = DaemonStreamEvent::ToolActivityGroup {
+        session_id: "sess-golden-001".to_string(),
+        turn_id: "sess-golden-001:turn-1".to_string(),
+        group_id: "grp-golden-001".to_string(),
+        status: "completed".to_string(),
+        semantic_label: "Read 1 file, ran 1 test".to_string(),
+        completed_count: 2,
+        total_count: 2,
+        duration_ms: 740,
+        steps: vec![
+            ToolActivityStep {
+                step_id: "step-golden-01".to_string(),
+                category: "read".to_string(),
+                title: "Inspect daemon_api.rs".to_string(),
+                target: Some("crates/animus-protocol/src/daemon_api.rs".to_string()),
+                status: "completed".to_string(),
+                exit_code: None,
+                diff_summary: None,
+                duration_ms: 90,
+            },
+            ToolActivityStep {
+                step_id: "step-golden-02".to_string(),
+                category: "test".to_string(),
+                title: "Verify golden contracts".to_string(),
+                target: Some("animus-protocol".to_string()),
+                status: "completed".to_string(),
+                exit_code: Some(0),
+                diff_summary: Some("+48 -0".to_string()),
+                duration_ms: 650,
+            },
+        ],
+    };
+    let ui_preferences = UiPreferences {
+        language: UiLanguage::ZhCn,
+        thinking_display: ThinkingDisplayMode::AutoCollapse,
+        theme: UiThemeMode::Dark,
+        inspector_visible: true,
+        updated_at: Some("2026-06-01T12:00:00.000Z".to_string()),
+    };
+
     let doc = json!({
         "schemaVersion": "1.0",
         "sourceOfTruth": "crates/animus-protocol/src/daemon_api.rs",
@@ -997,7 +1052,11 @@ fn golden_daemon_api() {
         "approvalDecideRequest": approval_decide_req,
         "widgetActionRequest": widget_action_req,
         "widgetActionResponse": widget_action_resp,
-        "streamEvents": stream_events
+        "streamEvents": stream_events,
+        "thinkingDelta": thinking_delta,
+        "thinkingSummary": thinking_summary,
+        "toolActivityGroup": tool_activity_group,
+        "uiPreferences": ui_preferences
     });
 
     let loaded = assert_or_update_golden("daemon-api.json", &doc);
@@ -1037,6 +1096,37 @@ fn golden_daemon_api() {
         serde_json::from_value(loaded["streamEvents"].clone()).expect("decode DaemonStreamEvents");
     assert_eq!(decoded_events.len(), 12);
     assert_eq!(decoded_events, stream_events);
+
+    let decoded_thinking_delta: DaemonStreamEvent =
+        serde_json::from_value(loaded["thinkingDelta"].clone()).expect("decode thinkingDelta");
+    assert_eq!(decoded_thinking_delta, thinking_delta);
+    assert_eq!(loaded["thinkingDelta"]["event"], "thinking_delta");
+
+    let decoded_thinking_summary: DaemonStreamEvent =
+        serde_json::from_value(loaded["thinkingSummary"].clone()).expect("decode thinkingSummary");
+    assert_eq!(decoded_thinking_summary, thinking_summary);
+    assert_eq!(loaded["thinkingSummary"]["event"], "thinking_summary");
+
+    let decoded_tool_group: DaemonStreamEvent =
+        serde_json::from_value(loaded["toolActivityGroup"].clone())
+            .expect("decode toolActivityGroup");
+    assert_eq!(decoded_tool_group, tool_activity_group);
+    assert_eq!(loaded["toolActivityGroup"]["event"], "tool_activity_group");
+    assert_eq!(
+        loaded["toolActivityGroup"]["steps"]
+            .as_array()
+            .expect("steps array")
+            .len(),
+        2
+    );
+
+    let decoded_prefs: UiPreferences =
+        serde_json::from_value(loaded["uiPreferences"].clone()).expect("decode uiPreferences");
+    assert_eq!(decoded_prefs, ui_preferences);
+    assert_eq!(loaded["uiPreferences"]["language"], "zh-CN");
+    assert_eq!(loaded["uiPreferences"]["thinkingDisplay"], "auto_collapse");
+    assert_eq!(loaded["uiPreferences"]["theme"], "dark");
+    assert_eq!(loaded["uiPreferences"]["inspectorVisible"], true);
 }
 
 #[test]

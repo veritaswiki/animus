@@ -36,7 +36,8 @@ pub use crate::noema::{
     post_noema_locus_promote, post_noema_locus_retire, post_noema_mitosis,
 };
 use crate::ops::{build_ops_status, execute_ops_action};
-use crate::state::{DaemonState, SessionMessage};
+pub use crate::preferences::{get_preferences, patch_preferences_handler as patch_preferences};
+use crate::state::{DaemonState, SessionMessage, TurnStreamTracker};
 
 /// Strict Content-Security-Policy applied when serving Tier 2 HTML artifacts over `/api/v1/artifacts/{id}`.
 pub const TIER2_ARTIFACT_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-ancestors 'none';";
@@ -167,6 +168,7 @@ pub async fn prompt_session(
 
     let mut response_text = String::new();
     let mut stop_reason = "end_turn".to_string();
+    let mut stream_tracker = TurnStreamTracker::new(&id, turn);
 
     if let Some(pool) = &state.acp_pool {
         let client = pool.acquire().await?;
@@ -184,7 +186,11 @@ pub async fn prompt_session(
 
         for ev in outcome.updates {
             match ev.update {
+                AcpSessionUpdate::AgentThoughtChunk { text } => {
+                    stream_tracker.on_thinking_chunk(&state, None, text);
+                }
                 AcpSessionUpdate::AgentMessageChunk { text } => {
+                    stream_tracker.flush_thinking_summary(&state);
                     response_text.push_str(&text);
                     state.emit_event(DaemonStreamEvent::TextDelta {
                         session_id: id.clone(),
@@ -193,14 +199,35 @@ pub async fn prompt_session(
                     });
                 }
                 AcpSessionUpdate::ToolCall {
-                    tool_call_id, name, ..
+                    tool_call_id,
+                    name,
+                    title,
+                    status,
+                    raw_input,
                 } => {
-                    state.emit_event(DaemonStreamEvent::ToolCallStarted {
-                        session_id: id.clone(),
-                        turn,
+                    stream_tracker.on_tool_call_started(
+                        &state,
                         tool_call_id,
-                        tool_name: name,
-                    });
+                        name,
+                        title,
+                        status,
+                        raw_input.as_ref(),
+                    );
+                }
+                AcpSessionUpdate::ToolCallUpdate {
+                    tool_call_id,
+                    status,
+                    raw_output,
+                    diff,
+                    ..
+                } => {
+                    stream_tracker.on_tool_call_updated(
+                        &state,
+                        &tool_call_id,
+                        status.as_deref(),
+                        raw_output.as_ref(),
+                        diff.as_ref(),
+                    );
                 }
                 AcpSessionUpdate::UsageUpdate {
                     input_tokens,
@@ -242,6 +269,7 @@ pub async fn prompt_session(
                 _ => {}
             }
         }
+        stream_tracker.finish(&state);
         let _ = client.close().await;
     } else {
         response_text = format!(
