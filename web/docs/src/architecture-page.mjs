@@ -1,20 +1,31 @@
 /**
- * System Architecture documentation page for `animus.wiki`.
+ * System Architecture reference documentation page for `animus.wiki`.
  * Strictly zero inline `style=` attributes and zero external CDN references.
  */
 
 export function createArchitecturePage() {
   return {
     outPath: "docs/architecture/index.html",
-    title: "Animus Architecture — Harness², FreeHand, MyGo, ACP & A2A v1.0.1",
+    title: "Animus Architecture — Harness², FreeHand, MyGo, Android, ACP & A2A v1.0.1",
     titleI18nKey: "page.title.architecture",
     description:
-      "Deep technical architecture of Animus: Rust daemon, Harness² c1..c8 self-evolution, FreeHand context metering, Dual-Plane MCP, MyGo GPU desktop, and Google A2A v1.0.1.",
+      "Deep technical architecture of Animus: Rust daemon, Harness² c1..c8 self-evolution, FreeHand context metering, Dual-Plane MCP, MyGo GPU desktop, Android Compose client, and Google A2A v1.0.1.",
     activeHref: "/docs/architecture/",
     isDocsPage: true,
+    isTextbookPage: false,
+    i18nChunk: "arch-channels",
     content: `
+      <div class="callout">
+        <strong data-docs-i18n="docs.tbBanner.title">Part of the Complete Animus Textbook</strong>
+        <span data-docs-i18n="arch.tbBanner.body">Read the full textbook derivations across:</span>
+        <a href="/textbook/ch02/" data-docs-i18n="arch.tbBanner.l1">Ch 2 (Multi-ACP)</a> ·
+        <a href="/textbook/ch03/" data-docs-i18n="arch.tbBanner.l2">Ch 3 (Cognitive Memory)</a> ·
+        <a href="/textbook/ch06/" data-docs-i18n="arch.tbBanner.l3">Ch 6 (Self-Evolution)</a> ·
+        <a href="/textbook/ch07/" data-docs-i18n="arch.tbBanner.l4">Ch 7 (Four-Platform UI)</a>
+      </div>
+
       <h1 data-docs-i18n="arch.h1">Animus System Architecture</h1>
-      <p data-docs-i18n="arch.lead">Animus separates durable execution, context engineering, native GPU rendering, and remote multi-harness federation into cleanly decoupled planes.</p>
+      <p data-docs-i18n="arch.lead">Animus separates durable execution, context engineering, native desktop/mobile GPU rendering, and remote multi-harness federation into cleanly decoupled planes.</p>
 
       <h2 id="harness-evolution" data-docs-i18n="arch.h2.harness">1. Harness² Dual-Speed Self-Evolution (<code>c1..c8</code>)</h2>
       <p data-docs-i18n="arch.harness.p1">Every harness configuration is content-addressed in a CAS gene store partitioned into 8 atomic components following the <strong>Evolution Gravity Descent Law</strong> — deterministic code and hooks first, always-on prompts last:</p>
@@ -39,7 +50,7 @@ export function createArchitecturePage() {
       <ul>
         <li data-docs-i18n="arch.harness.li1"><strong>Fast Loop</strong>: zero-rollout trace capture and execution feedback inside <code>$ANIMUS_PROFILE_DIR/traces/</code>.</li>
         <li data-docs-i18n="arch.harness.li2"><strong>Slow Loop</strong>: opt-in asynchronous worktree shadow replay producing <code>EvolutionProposal</code> patches tagged with <code>AttributionVerdict</code> (<code>attributed</code> / <code>confounded</code> / <code>no_entry</code>). Only causally attributed improvements may write back to long-term memory.</li>
-        <li data-docs-i18n="arch.harness.li3"><strong>Blast-Radius Lanes &amp; Pruning</strong>: proposals default to the <code>guarded</code> approval lane, carry an Addy Osmani <code>Kill Date</code>, and trigger automatic pruning when <code>revert_rate &gt; 0.15</code>. Single-unit rework tickets enforce a strict 3-round Hanako circuit breaker feeding structured <code>LearningEdge</code> rules back into DAG splitting.</li>
+        <li data-docs-i18n="arch.harness.li3"><strong>Blast-Radius Lanes &amp; Pruning</strong>: proposals default to the <code>guarded</code> approval lane, carry a <code>Kill Date</code>, and trigger automatic pruning when <code>revert_rate &gt; 0.15</code>. Single-unit rework tickets enforce a strict 3-round circuit breaker feeding structured <code>LearningEdge</code> rules back into DAG splitting.</li>
       </ul>
 
       <h2 id="freehand-context" data-docs-i18n="arch.h2.freehand">2. FreeHand Context Engineering</h2>
@@ -59,28 +70,28 @@ export function createArchitecturePage() {
       </ul>
 
       <h2 id="cognitive-memory" data-docs-i18n="arch.h2.memory">4. AI-Native 4-Layer Cognitive Memory Fabric</h2>
-      <p data-docs-i18n="arch.memory.p1">Beyond flat transcripts, v0.2.0 introduces a deterministic 4-layer memory engine backed by <code>/api/v1/memory/{frame,graph,decay}</code>:</p>
+      <p data-docs-i18n="arch.memory.p1">Beyond flat transcripts, Animus runs a deterministic 4-layer memory engine backed by <code>/api/v1/memory/{frame,graph,decay}</code>:</p>
       <ol>
         <li data-docs-i18n="arch.memory.li1"><strong>Attention Working Frame (<code>AiMemoryFrame</code>)</strong>: hard-capped at &le; 3072 bytes by default; enforces strict KV-cache prefix ordering (all <code>stablePrefix: true</code> identity &amp; causal invariant slots MUST precede dynamic slots).</li>
         <li data-docs-i18n="arch.memory.li2"><strong>Causal Memory Graph (<code>CausalMemoryEdge</code>)</strong>: stores structured <code>symptom &rarr; rootCause &rarr; invariant &rarr; verification &rarr; blastRadius</code> edges scored by surprise weight, prevented failures, and causal attribution.</li>
         <li data-docs-i18n="arch.memory.li3"><strong>Progressive Skill Index (<code>SkillIndexEntry</code>)</strong>: lazy L0 summary &rarr; L1 outline &rarr; L2 URI loading keeps prompt bloat near zero.</li>
-        <li data-docs-i18n="arch.memory.li4"><strong>Utility Half-Life Decay &amp; Federation</strong>: exponential decay (14-day default half-life) prunes stale edges below threshold while preserving pinned invariants and promoting high-utility edges across the Mesh.</li>
+        <li data-docs-i18n="arch.memory.li4"><strong>Utility Half-Life Decay &amp; Federation</strong>: exponential decay (14-day default half-life) prunes stale edges below threshold while preserving pinned invariants (<code>prevented_failures &gt;= 2</code>) and promoting high-utility edges across the Mesh.</li>
       </ol>
 
       <h2 id="self-pr-hot-reload" data-docs-i18n="arch.h2.selfpr">5. Autonomous Self-Critique, 4-Layer Self-PR &amp; Zero-Downtime Hot Reload</h2>
-      <p data-docs-i18n="arch.selfpr.p1">The v0.2.0 evolution pipeline (<code>/api/v1/evolve/self-improve</code> &amp; <code>/api/v1/hot-reload</code>) closes the self-improvement loop safely:</p>
+      <p data-docs-i18n="arch.selfpr.p1">The evolution pipeline (<code>/api/v1/evolve/self-improve</code> &amp; <code>/api/v1/hot-reload</code>) closes the self-improvement loop safely:</p>
       <ul>
-        <li data-docs-i18n="arch.selfpr.li1"><strong>Isolated Worktree Patching</strong>: diagnoses recurring failures from transcripts, revert telemetry, and architecture gates, then patches strictly inside an isolated git worktree branch.</li>
-        <li data-docs-i18n="arch.selfpr.li2"><strong>4 Mandatory Verification Layers</strong>: every <code>SelfPrRun</code> must pass <code>privacy_scan</code>, <code>arch_check</code> (11/11 gates), <code>unit_and_contract_tests</code>, and <code>shadow_replay</code> with <code>attributionVerdict = "attributed"</code> before Guarded HITL approval is unlocked.</li>
+        <li data-docs-i18n="arch.selfpr.li1"><strong>Isolated Worktree Patching</strong>: diagnoses recurring failures from transcripts, revert telemetry, and architecture gates, then patches strictly inside an isolated git worktree branch (<code>evolve/auto-*</code>).</li>
+        <li data-docs-i18n="arch.selfpr.li2"><strong>4 Mandatory Verification Layers + Top-Tier Visual Gate</strong>: every <code>SelfPrRun</code> must pass <code>privacy_scan</code>, <code>arch_check</code> (11/11 gates), <code>unit_and_contract_tests</code>, and <code>shadow_replay</code> with <code>attributionVerdict = "attributed"</code> (plus <code>Gemini 4 Carbon High</code> / <code>Neon XHigh</code> visual sign-off for UI changes) before Guarded HITL approval is unlocked.</li>
         <li data-docs-i18n="arch.selfpr.li3"><strong>Zero-Downtime Hot Reload</strong>: approved genes, rules, and memory indexes reload atomically via <code>POST /api/v1/hot-reload</code> (or <code>POST /api/mesh/hosts/:hostId/hot-reload</code>) without dropping live ACP sessions.</li>
       </ul>
 
-      <h2 id="tiered-genui-mygo" data-docs-i18n="arch.h2.genui">6. Always-On Tiered GenUI &amp; MyGo Zero-CGO GPU Desktop Shell</h2>
+      <h2 id="tiered-genui-mygo" data-docs-i18n="arch.h2.genui">6. Tiered GenUI, MyGo GPU Desktop &amp; Native Android Compose</h2>
       <p data-docs-i18n="arch.genui.p1">Enforced by the synchronous <code>Stop</code> hook in <code>strict_genui</code> mode (with <code>compact</code> and <code>plain</code> modes available):</p>
       <ul>
         <li data-docs-i18n="arch.genui.li1"><strong>Tier 1 (~80–85% of turns)</strong>: typed declarative <code>CardSchema</code> JSON with 7 native primitives — <code>summary</code>, <code>kpi_row</code>, <code>compare_table</code>, <code>diff_approval</code>, <code>dag_status</code>, <code>code_block</code>, and <code>action_bar</code>. Zero arbitrary HTML, zero XSS.</li>
         <li data-docs-i18n="arch.genui.li2"><strong>Tier 2 (~15–20% of turns)</strong>: pre-packaged <code>ui://</code> templates (<code>ui_template</code>) and self-contained offline <code>html_widget</code> micro-apps rendered inside untrusted sandboxes. Raw HTML is <strong>never</strong> persisted in trajectories — history records only <code>UiArtifactRef { ui_artifact_id, summary, content_sha256 }</code>.</li>
-        <li data-docs-i18n="arch.genui.li3"><strong>MyGo Zero-CGO Desktop Shell</strong>: native Apple Silicon <code>Animus.app</code> (<code>CGO_ENABLED=0</code>) with embedded <code>Untrusted: true</code> WebView and multi-host Mesh control panel mirroring <code>app.animus.wiki</code>.</li>
+        <li data-docs-i18n="arch.genui.li3"><strong>Four-Platform Native Reach</strong>: Apple Silicon <strong>MyGo</strong> zero-CGO Metal GPU <code>Animus.app</code>, native <strong>Kotlin + Jetpack Compose Material 3</strong> Android <code>Animus.apk</code>, and the <code>74.94 KiB</code> Cloudflare edge SPA share one Golden Contract SSOT.</li>
       </ul>
     `,
   };

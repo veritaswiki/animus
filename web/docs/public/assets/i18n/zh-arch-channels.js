@@ -2,9 +2,18 @@
  * Architecture and Dual-Channel Isolation documentation pages zh-CN translations.
  */
 export const zhArchChannels = Object.freeze({
+  "arch.tbBanner.body": "深入形式化推导请阅读《Animus 原理全书》相关章节：",
+  "arch.tbBanner.l1": "第 2 章（多 ACP）",
+  "arch.tbBanner.l2": "第 3 章（认知记忆）",
+  "arch.tbBanner.l3": "第 6 章（自进化）",
+  "arch.tbBanner.l4": "第 7 章（四端交互）",
+
+  "channels.tbBanner.body": "完整运维防线证明、零 unsafe UDS `peer_cred()` 鉴权与 N-1 原子回滚机制请参阅：",
+  "channels.tbBanner.link": "阅读第 8 章 →",
+
   "arch.h1": "Animus 系统架构",
   "arch.lead":
-    "Animus 将持久执行层、上下文工程、原生 GPU 桌面渲染与跨主机多智能体联邦清晰解耦为职责分明的独立平面。",
+    "Animus 将持久执行层、上下文工程、桌面与移动原生 GPU 渲染以及跨主机多智能体联邦清晰解耦为职责分明的独立平面。",
 
   "arch.h2.harness": "1. Harness² 双速自演进（`c1..c8`）",
   "arch.harness.p1":
@@ -30,11 +39,11 @@ export const zhArchChannels = Object.freeze({
   "arch.harness.li2":
     "**慢回路（Slow Loop）**：按需开启的异步隔离 worktree 影子回放，产出携带 `AttributionVerdict`（`attributed` / `confounded` / `no_entry`）归因结论的 `EvolutionProposal` 补丁；仅因果归因成立的改进才允许写回长期记忆。",
   "arch.harness.li3":
-    "**爆炸半径车道与自动剪枝**：演进提案默认进入 `guarded` 受控审批车道并附带 Addy Osmani `Kill Date`，当 `revert_rate > 0.15` 时触发自动剪枝；单单元返工票强制执行 3 轮 Hanako 熔断器，并将结构化 `LearningEdge` 经验规则回馈至任务 DAG 拆分器。",
+    "**爆炸半径车道与自动剪枝**：演进提案默认进入 `guarded` 受控审批车道并附带 `Kill Date`，当 `revert_rate > 0.15` 时触发自动剪枝；单单元返工票强制执行 3 轮熔断器，并将结构化 `LearningEdge` 经验规则回馈至任务 DAG 拆分器。",
 
   "arch.h2.freehand": "2. FreeHand 长周期上下文工程",
   "arch.freehand.p1":
-    "为防止长会话出现上下文腐化， `animus-core` 将活跃工作状态外置到提示词窗口之外：",
+    "为防止长会话出现上下文腐化，`animus-core` 将活跃工作状态外置到提示词窗口之外：",
   "arch.freehand.li1": "状态外置于 `.animus/working_context.md` 与只追加（append-only）的 `journal.jsonl` 日志。",
   "arch.freehand.li2":
     "`PreInvocation` 钩子自动注入单行计量尾标 `[animus-meter] turn=N in=... out=... cache_hit=...% ctx=...% rollover=...`。",
@@ -53,7 +62,7 @@ export const zhArchChannels = Object.freeze({
 
   "arch.h2.memory": "4. AI 原生四层认知记忆网络",
   "arch.memory.p1":
-    "超越扁平聊天记录，v0.2.0 起引入由 `/api/v1/memory/{frame,graph,decay}` 驱动的确定性四层认知记忆引擎：",
+    "超越扁平聊天记录，Animus 运行由 `/api/v1/memory/{frame,graph,decay}` 驱动的确定性四层认知记忆引擎：",
   "arch.memory.li1":
     "**注意力工作帧（`AiMemoryFrame`）**：默认硬上限 ≤ 3072 字节；强制执行严格的 KV 缓存前缀顺序（所有 `stablePrefix: true` 的身份与因果不变量槽位必须位于动态槽位之前）。",
   "arch.memory.li2":
@@ -61,19 +70,19 @@ export const zhArchChannels = Object.freeze({
   "arch.memory.li3":
     "**渐进式技能索引（`SkillIndexEntry`）**：采用 L0 摘要 → L1 大纲 → L2 URI 懒加载三级展开机制，使提示词膨胀趋近于零。",
   "arch.memory.li4":
-    "**效用半衰期衰减与联邦提升**：以默认 14 天半衰期指数衰减自动清理低于阈值的陈旧边，同时永久保留置顶不变量，并将高价值记忆边在跨主机 Mesh 中联邦推广。",
+    "**效用半衰期衰减与联邦提升**：以默认 14 天半衰期指数衰减自动清理低于阈值的陈旧边，同时永久保留免疫不变量（`prevented_failures >= 2`），并将高价值记忆边在跨主机 Mesh 中联邦推广。",
 
   "arch.h2.selfpr": "5. 自主反思、四层门禁 Self-PR 与零停机热更新",
   "arch.selfpr.p1":
     "由 `/api/v1/evolve/self-improve` 与 `/api/v1/hot-reload` 组成的演进管线安全闭合了自改进闭环：",
   "arch.selfpr.li1":
-    "**隔离 Worktree 补丁修复**：从执行轨迹、回滚遥测与架构门禁日志中诊断复发缺陷，并严格在独立隔离的 git worktree 分支中生成补丁。",
+    "**隔离 Worktree 补丁修复**：从执行轨迹、回滚遥测与架构门禁日志中诊断复发缺陷，并严格在独立隔离的 git worktree 分支（`evolve/auto-*`）中生成补丁。",
   "arch.selfpr.li2":
-    "**四层强制校验门禁**：每次 `SelfPrRun` 必须依次通过 `privacy_scan`、`arch_check`（11/11 门禁）、`unit_and_contract_tests` 与 `shadow_replay`（且 `attributionVerdict = \"attributed\"`），方可解锁受控人工审批。",
+    "**四层强制校验门禁 + 顶级视觉门禁**：每次 `SelfPrRun` 必须依次通过 `privacy_scan`、`arch_check`（11/11 门禁）、`unit_and_contract_tests` 与 `shadow_replay`（且 `attributionVerdict = \"attributed\"`），UI 变更须额外通过 `Gemini 4 Carbon High` / `Neon XHigh` 视觉终审，方可解锁受控人工审批。",
   "arch.selfpr.li3":
     "**零停机热更新**：获批的基因、规则与记忆索引通过 `POST /api/v1/hot-reload`（或 `POST /api/mesh/hosts/:hostId/hot-reload`）原子生效，不中断任何在线 ACP 会话。",
 
-  "arch.h2.genui": "6. 分级生成式界面与 MyGo 零 CGO 原生桌面壳",
+  "arch.h2.genui": "6. 分级生成式界面、MyGo GPU 桌面与原生 Android Compose",
   "arch.genui.p1":
     "由同步 `Stop` 钩子在 `strict_genui` 模式下强制保障（同步提供 `compact` 与 `plain` 模式）：",
   "arch.genui.li1":
@@ -81,11 +90,11 @@ export const zhArchChannels = Object.freeze({
   "arch.genui.li2":
     "**Tier 2（约占 15%–20% 回合）**：预置 `ui://` 模板（`ui_template`）与自包含离线 `html_widget` 微应用，仅在不可信零源沙箱中渲染。原始 HTML **永不**落盘写入轨迹——历史记录仅保存 `UiArtifactRef { ui_artifact_id, summary, content_sha256 }`。",
   "arch.genui.li3":
-    "**MyGo 零 CGO 桌面壳**：原生 Apple Silicon `Animus.app`（`CGO_ENABLED=0`），内嵌 `Untrusted: true` 隔离 WebView，并提供与 `app.animus.wiki` 一致的多主机 Mesh 控制面板。",
+    "**四端原生覆盖**：Apple Silicon 零 CGO **MyGo** Metal GPU `Animus.app`、原生 **Kotlin + Jetpack Compose Material 3** 安卓 `Animus.apk`，以及 `74.94 KiB` Cloudflare 边缘 SPA 共享同一黄金契约 SSOT。",
 
   "channels.h1": "双通道物理隔离规范（`dev` 与 `stable`）",
   "channels.lead":
-    "Animus 在同一台主机上对开发验证（`dev`）与日常生产主力（`stable`）强制实施物理边界隔离。启动时由 `ChannelSpec::ensure_isolated` 自动阻断任何跨通道污染。",
+    "Animus 在同一台主机与移动设备上对开发验证（`dev`）与日常生产主力（`stable`）强制实施物理边界隔离。启动时由 `ChannelSpec::ensure_isolated` 自动阻断任何跨通道污染。",
   "channels.h2.matrix": "物理边界隔离对照矩阵",
   "channels.tbl.dim": "隔离维度",
   "channels.tbl.devCh": "通道",
@@ -97,7 +106,7 @@ export const zhArchChannels = Object.freeze({
   "channels.r5": "ACP 隔离目录",
   "channels.r6": "守护进程 UDS（`0600`）",
   "channels.r7": "本地 HTTP/2 + SSE 监听地址",
-  "channels.r8": "macOS Bundle ID / 应用包",
+  "channels.r8": "macOS 与 Android 应用标识",
   "channels.r9": "Linux systemd 用户服务",
   "channels.r10": "macOS LaunchAgent 配置",
   "channels.r11": "已安装二进制路径",

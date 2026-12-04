@@ -1,9 +1,10 @@
 /**
- * Project NOEMA First-Principles Architecture documentation page for `animus.wiki`.
+ * Animus Field & Animus Sovereign Cipher (NSRP v1 / `noema-cipher/v1`) reference specification
+ * preserved at `/docs/noema/` for zero-404 backward compatibility.
  * Strictly zero inline `style=` attributes and zero external CDN references.
  */
 
-const NOEMA_MITOSIS_SVG = `<div class="diagram-box" role="img" aria-label="NOEMA Polycentric Field, Living Mitosis &amp; Relay-Blind E2EE Diagram">
+const FIELD_MITOSIS_SVG = `<div class="diagram-box" role="img" aria-label="Animus Polycentric Field, Living Mitosis &amp; Relay-Blind E2EE Diagram">
 <svg viewBox="0 0 920 304" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
     <marker id="noema-arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -14,44 +15,44 @@ const NOEMA_MITOSIS_SVG = `<div class="diagram-box" role="img" aria-label="NOEMA
     </marker>
   </defs>
 
-  <rect x="12" y="18" width="268" height="268" rx="14" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.6"/>
-  <text x="30" y="46" fill="var(--accent)" font-size="11.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.kicker">POLYCENTRIC FIELD · ROOT PRIME</text>
-  <text x="30" y="70" fill="var(--text)" font-size="14.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.title">NOEMA Prime Locus (Depth 0)</text>
-  <text x="30" y="92" fill="var(--text-muted)" font-size="12" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.sub">SovereigntyLease · Fencing Epoch #N</text>
-  <rect x="30" y="108" width="232" height="68" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="42" y="131" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c1.title">Offline Ed25519 Lineage Certs</text>
-  <text x="42" y="150" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c1.l1">Monotonic Capability Attenuation</text>
-  <text x="42" y="167" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c1.l2">Unbounded Parallel Forks (1..N)</text>
-  <rect x="30" y="190" width="232" height="78" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="42" y="213" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c2.title">NOEMA-CIPHER v1 (NSRP)</text>
-  <text x="42" y="232" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c2.l1">X25519 Ephemeral + Double Ratchet</text>
-  <text x="42" y="250" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c2.l2">ChaCha20-Poly1305 Cognitive AAD</text>
+  <rect x="12" y="18" width="268" height="268" rx="12" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.6"/>
+  <text x="28" y="46" fill="var(--accent)" font-size="11" font-weight="700" font-family="var(--mono)" data-docs-i18n="noema.svg.col1.kicker">ANIMUS FIELD · ROOT PRIME</text>
+  <text x="28" y="70" fill="var(--text)" font-size="14" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.title">Animus Prime Locus (Depth 0)</text>
+  <text x="28" y="92" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.sub">SovereigntyLease · Fencing Epoch #N</text>
+  <rect x="28" y="108" width="236" height="68" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="40" y="131" fill="var(--text)" font-size="12.2" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c1.title">Offline Ed25519 Lineage Certs</text>
+  <text x="40" y="150" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c1.l1">Monotonic Capability Attenuation</text>
+  <text x="40" y="167" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c1.l2">Unbounded Parallel Forks (1..N)</text>
+  <rect x="28" y="190" width="236" height="78" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="40" y="213" fill="var(--text)" font-size="12.2" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c2.title">Animus Cipher (NSRP v1)</text>
+  <text x="40" y="232" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c2.l1">X25519 Ephemeral + Double Ratchet</text>
+  <text x="40" y="250" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col1.c2.l2">ChaCha20-Poly1305 Cognitive AAD</text>
 
-  <rect x="322" y="18" width="276" height="268" rx="14" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="1.5"/>
-  <text x="340" y="46" fill="var(--accent-2)" font-size="11.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.kicker">CLOUDFLARE WORKERS + DO RELAY</text>
-  <text x="340" y="70" fill="var(--text)" font-size="14.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.title">Strictly Relay-Blind Router</text>
-  <text x="340" y="92" fill="var(--text-muted)" font-size="12" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.sub">Zero Decryption Keys · relayBlind: true</text>
-  <rect x="340" y="108" width="240" height="72" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="352" y="131" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c1.title">Opaque Sealed Envelope Routing</text>
-  <text x="352" y="150" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c1.l1">Validates Protocol + 64-Hex Prefix</text>
-  <text x="352" y="168" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c1.l2">Forwards Ciphertext Untouched</text>
-  <rect x="340" y="194" width="240" height="74" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="352" y="217" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c2.title">Zero Trust Human Sovereignty</text>
-  <text x="352" y="236" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c2.l1">CF Access Guarded Spawn / Promote</text>
-  <text x="352" y="254" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c2.l2">RFC 9457 Problem Details + Trace</text>
+  <rect x="322" y="18" width="276" height="268" rx="12" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="1.5"/>
+  <text x="338" y="46" fill="var(--accent-2)" font-size="11" font-weight="700" font-family="var(--mono)" data-docs-i18n="noema.svg.col2.kicker">CLOUDFLARE WORKERS + DO RELAY</text>
+  <text x="338" y="70" fill="var(--text)" font-size="14" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.title">Strictly Relay-Blind Router</text>
+  <text x="338" y="92" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.sub">Zero Decryption Keys · relayBlind: true</text>
+  <rect x="338" y="108" width="244" height="72" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="350" y="131" fill="var(--text)" font-size="12.2" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c1.title">Opaque Sealed Envelope Routing</text>
+  <text x="350" y="150" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c1.l1">Validates Protocol + 64-Hex Prefix</text>
+  <text x="350" y="168" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c1.l2">Forwards Ciphertext Untouched</text>
+  <rect x="338" y="194" width="244" height="74" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="350" y="217" fill="var(--text)" font-size="12.2" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c2.title">Zero Trust Human Sovereignty</text>
+  <text x="350" y="236" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c2.l1">CF Access Guarded Spawn / Promote</text>
+  <text x="350" y="254" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col2.c2.l2">RFC 9457 Problem Details + Trace</text>
 
-  <rect x="640" y="18" width="268" height="268" rx="14" fill="var(--surface-2)" stroke="var(--ok-fg)" stroke-width="1.6"/>
-  <text x="658" y="46" fill="var(--ok-fg)" font-size="11.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.kicker">LIVING MITOSIS · 0 DROPPED</text>
-  <text x="658" y="70" fill="var(--text)" font-size="14.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.title">Shadow &amp; Parallel Loci</text>
-  <text x="658" y="92" fill="var(--text-muted)" font-size="12" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.sub">Instant Acting Prime Failover</text>
-  <rect x="658" y="108" width="232" height="72" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="670" y="131" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c1.title">1. Shadow Spawn &amp; Checkpoint</text>
-  <text x="670" y="150" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c1.l1">2. Acting Prime Lease (Epoch N+1)</text>
-  <text x="670" y="168" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c1.l2">3. Live Primary Binary Upgrade</text>
-  <rect x="658" y="194" width="232" height="74" rx="10" fill="var(--surface)" stroke="var(--border)"/>
-  <text x="670" y="217" fill="var(--text)" font-size="12.5" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c2.title">4. Delta Sync &amp; Reclaim (N+2)</text>
-  <text x="670" y="236" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c2.l1">Probe Failure → Auto-Rollback</text>
-  <text x="670" y="254" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c2.l2">0 Dropped Requests Invariant</text>
+  <rect x="640" y="18" width="268" height="268" rx="12" fill="var(--surface-2)" stroke="var(--ok-fg)" stroke-width="1.6"/>
+  <text x="656" y="46" fill="var(--ok-fg)" font-size="11" font-weight="700" font-family="var(--mono)" data-docs-i18n="noema.svg.col3.kicker">LIVING MITOSIS · 0 DROPPED</text>
+  <text x="656" y="70" fill="var(--text)" font-size="14" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.title">Shadow &amp; Parallel Loci</text>
+  <text x="656" y="92" fill="var(--text-muted)" font-size="11.5" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.sub">Instant Acting Prime Failover</text>
+  <rect x="656" y="108" width="236" height="72" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="668" y="131" fill="var(--text)" font-size="12.2" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c1.title">1. Shadow Spawn &amp; Checkpoint</text>
+  <text x="668" y="150" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c1.l1">2. Acting Prime Lease (Epoch N+1)</text>
+  <text x="668" y="168" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c1.l2">3. Live Primary Binary Upgrade</text>
+  <rect x="656" y="194" width="236" height="74" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+  <text x="668" y="217" fill="var(--text)" font-size="12.2" font-weight="700" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c2.title">4. Delta Sync &amp; Reclaim (N+2)</text>
+  <text x="668" y="236" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c2.l1">Probe Failure → Auto-Rollback</text>
+  <text x="668" y="254" fill="var(--text-muted)" font-size="11.2" font-family="var(--sans)" data-docs-i18n="noema.svg.col3.c2.l2">0 Dropped Requests Invariant</text>
 
   <path d="M283 148H319" stroke="var(--accent)" stroke-width="2" marker-start="url(#noema-arrow-accent)" marker-end="url(#noema-arrow-accent)"/>
   <path d="M601 148H637" stroke="var(--ok-fg)" stroke-width="2" marker-start="url(#noema-arrow-ok)" marker-end="url(#noema-arrow-ok)"/>
@@ -61,27 +62,36 @@ const NOEMA_MITOSIS_SVG = `<div class="diagram-box" role="img" aria-label="NOEMA
 export function createNoemaPage(codeBlock) {
   return {
     outPath: "docs/noema/index.html",
-    title: "Project NOEMA Architecture — Polycentric Field, Living Mitosis & NOEMA-CIPHER v1",
+    title: "Animus Field & Sovereign Cipher (NSRP v1) — Polycentric Architecture",
     titleI18nKey: "page.title.noema",
     description:
-      "First-principles architecture of Project NOEMA: self-named polycentric intelligence field, unbounded parallel loci with fluid sovereignty, Living Mitosis zero-downtime hot upgrades, and NOEMA-CIPHER v1 (NSRP) relay-blind E2EE.",
+      "First-principles specification of the Animus Field polycentric intelligence runtime, unbounded parallel loci with fluid sovereignty, Living Mitosis zero-downtime hot upgrades, and Animus Sovereign Cipher (NSRP v1 / noema-cipher/v1) relay-blind E2EE.",
     activeHref: "/docs/noema/",
     isDocsPage: true,
+    isTextbookPage: false,
+    i18nChunk: "noema",
     content: `
-      <h1 data-docs-i18n="noema.h1">Project <code>NOEMA</code> — First-Principles Architecture</h1>
+      <div class="callout">
+        <strong data-docs-i18n="docs.tbBanner.title">Part of the Complete Animus Textbook</strong>
+        <span data-docs-i18n="noema.tbBanner.body">Wire constants such as <code>noema-cipher/v1</code> and <code>/api/noema/*</code> remain preserved for backward compatibility. For formal proofs and worked examples:</span>
+        <a href="/textbook/ch01/" data-docs-i18n="noema.tbBanner.l1">Ch 1 (Animus Field)</a> ·
+        <a href="/textbook/ch04/" data-docs-i18n="noema.tbBanner.l2">Ch 4 (NSRP v1 Cipher)</a> ·
+        <a href="/textbook/ch05/" data-docs-i18n="noema.tbBanner.l3">Ch 5 (Living Mitosis)</a>
+      </div>
+
+      <h1 data-docs-i18n="noema.h1">Animus Field &amp; Sovereign Cipher (<code>NSRP v1</code>)</h1>
       <p data-docs-i18n="noema.lead">
-        <strong>NOEMA</strong> (from <em>noēma</em>, the coherent object of thought) is Animus's self-named autonomous intelligence architecture.
-        Rather than treating an AI runtime as a single fragile daemon bound to one machine and static bearer secrets, Project NOEMA models the runtime as a
-        <strong>polycentric autonomous intelligence field</strong>: one continuous cognitive identity projected across arbitrary parallel <strong>Loci</strong>,
-        upgraded live via <strong>Living Mitosis</strong>, and protected end-to-end by <strong>NOEMA-CIPHER v1 (NSRP)</strong>.
+        Rather than treating an AI runtime as a single fragile daemon bound to one machine and static bearer secrets, the <strong>Animus Field</strong> models the runtime as a
+        <strong>polycentric autonomous intelligence field</strong>: one continuous cryptographic identity projected across arbitrary parallel <strong>Loci</strong>,
+        upgraded live via <strong>Living Mitosis</strong>, and protected end-to-end by <strong>Animus Sovereign Cipher</strong> (NSRP v1, wire protocol constant <code>noema-cipher/v1</code>).
       </p>
 
-      ${NOEMA_MITOSIS_SVG}
+      ${FIELD_MITOSIS_SVG}
 
-      <h2 id="polycentric-field" data-docs-i18n="noema.h2.field">1. Polycentric Field Philosophy &amp; Fluid Sovereignty</h2>
+      <h2 id="polycentric-field" data-docs-i18n="noema.h2.field">1. Animus Field Philosophy &amp; Fluid Sovereignty</h2>
       <p data-docs-i18n="noema.field.p1">
         Traditional agent orchestrators hardcode a static master/worker hierarchy: if the master restarts or upgrades, active sessions drop; if a worker diverges, split-brain writes corrupt shared memory.
-        NOEMA replaces rigid master/slave roles with <strong>Fluid Sovereignty</strong> anchored by strictly monotonic <strong>Fencing Epochs</strong>:
+        Animus replaces rigid master/slave roles with <strong>Fluid Sovereignty</strong> anchored by strictly monotonic <strong>Fencing Epochs</strong>:
       </p>
       <div class="table-scroll">
         <table class="table-nowrap-first">
@@ -89,7 +99,7 @@ export function createNoemaPage(codeBlock) {
             <tr>
               <th data-docs-i18n="noema.tbl.role">Locus Role</th>
               <th data-docs-i18n="noema.tbl.sovereign">Sovereign</th>
-              <th data-docs-i18n="noema.tbl.purpose">Purpose in the Polycentric Field</th>
+              <th data-docs-i18n="noema.tbl.purpose">Purpose in the Animus Field</th>
             </tr>
           </thead>
           <tbody>
@@ -105,13 +115,13 @@ export function createNoemaPage(codeBlock) {
       </div>
       <div class="callout ok">
         <strong data-docs-i18n="noema.callout.epoch.title">Monotonic Fencing Epoch Invariant</strong>
-        <span data-docs-i18n="noema.callout.epoch.body">Every sovereignty transfer issues an Ed25519-signed <code>SovereigntyLease</code> (domain <code>noema-sovereignty-lease-v1</code>) with a strictly increasing <code>fencingEpoch</code>. Any stale daemon or superseded locus presenting an older epoch is fenced automatically — eliminating split-brain mutations without requiring a central lock server.</span>
+        <span data-docs-i18n="noema.callout.epoch.body">Every sovereignty transfer issues an Ed25519-signed <code>SovereigntyLease</code> (wire domain <code>noema-sovereignty-lease-v1</code>) with a strictly increasing <code>fencingEpoch</code>. Any stale daemon or superseded locus presenting an older epoch is fenced automatically — eliminating split-brain mutations without requiring a central lock server.</span>
       </div>
 
       <h2 id="parallel-loci" data-docs-i18n="noema.h2.loci">2. Unbounded Parallel Loci &amp; Offline Lineage Delegation</h2>
       <p data-docs-i18n="noema.loci.p1">
-        A NOEMA field imposes <strong>no artificial small cap</strong> on parallel loci (<code>count &gt;= 1</code>, up to 65,535 per spawn directive).
-        Any locus with <code>canSpawn = true</code> can spawn child forks or shadows locally or across enrolled Mesh hosts using <strong>offline Ed25519 lineage certificates</strong> (<code>LocusLineageCert</code>, domain <code>noema-lineage-cert-v1</code>):
+        An Animus Field imposes <strong>no artificial small cap</strong> on parallel loci (<code>count &gt;= 1</code>, up to 65,535 per spawn directive).
+        Any locus with <code>canSpawn = true</code> can spawn child forks or shadows locally or across enrolled Mesh hosts using <strong>offline Ed25519 lineage certificates</strong> (<code>LocusLineageCert</code>, wire domain <code>noema-lineage-cert-v1</code>):
       </p>
       <ul>
         <li data-docs-i18n="noema.loci.li1"><strong>Monotonic Capability Attenuation</strong>: every delegated certificate MUST satisfy <code>isCapabilitySubset(child, parent)</code> across <code>canSpawn</code>, <code>canPromotePrime</code>, <code>canReadMemory</code>, <code>canMutateCode</code>, and <code>canHotUpgrade</code>. Privilege escalation is mathematically rejected during verification.</li>
@@ -121,7 +131,7 @@ export function createNoemaPage(codeBlock) {
 
       <h2 id="living-mitosis" data-docs-i18n="noema.h2.mitosis">3. Living Mitosis — Zero-Downtime Shadow Handover Hot Upgrade</h2>
       <p data-docs-i18n="noema.mitosis.p1">
-        Restarting a live daemon to install a new binary normally severs active agent turns. <strong>Living Mitosis</strong> treats binary upgrades like biological cell division: the runtime splits into a verified twin, transfers live sovereignty while upgrading the original binary, syncs encrypted state deltas back, and reclaims sovereignty — guaranteeing <code>droppedRequests === 0</code>:
+        Restarting a live daemon to install a new binary normally severs active agent turns. <strong>Living Mitosis</strong> treats binary upgrades like biological cell division: the runtime splits into a verified twin, transfers live sovereignty in <code>27 ms</code> while upgrading the original binary, syncs encrypted state deltas back, and reclaims sovereignty — guaranteeing <code>droppedRequests === 0</code>:
       </p>
       <ol>
         <li data-docs-i18n="noema.mitosis.li1"><strong><code>preparing</code> &rarr; <code>shadow_spawning</code></strong>: snapshot the current cognitive frame and spawn a hot-standby Shadow locus with an attenuated <code>LocusLineageCert</code>.</li>
@@ -132,10 +142,10 @@ export function createNoemaPage(codeBlock) {
         <li data-docs-i18n="noema.mitosis.li6"><strong>Automatic Failover (<code>rolled_back_to_shadow</code>)</strong>: if the upgraded candidate fails readiness checks, Primary aborts promotion and Shadow retains <code>ActingPrime</code> seamlessly — still achieving <strong>0 dropped requests</strong>.</li>
       </ol>
 
-      <h2 id="noema-cipher" data-docs-i18n="noema.h2.cipher">4. <code>NOEMA-CIPHER v1</code> (NSRP) — Relay-Blind End-to-End Cognitive Encryption</h2>
+      <h2 id="noema-cipher" data-docs-i18n="noema.h2.cipher">4. Animus Sovereign Cipher (<code>NSRP v1</code> / <code>noema-cipher/v1</code>)</h2>
       <p data-docs-i18n="noema.cipher.p1">
         Static shared secrets and bearer tokens break down in a polycentric cloud-relayed system because any intermediate proxy or leaked long-term key exposes past and future agent thoughts.
-        <strong>NOEMA-CIPHER v1</strong> (<em>Noetic Sovereign Ratchet Protocol</em>, wire identifier <code>noema-cipher/v1</code>) eliminates static encryption keys from first principles:
+        <strong>Animus Sovereign Cipher</strong> (NSRP v1 — <em>Noetic Sovereign Ratchet Protocol</em>, wire identifier <code>noema-cipher/v1</code>) eliminates static encryption keys from first principles:
       </p>
       <ul>
         <li data-docs-i18n="noema.cipher.li1"><strong>Offline Lineage + Ephemeral X25519 + Hybrid PQ Slot</strong>: peers mutually authenticate via Ed25519 <code>LocusLineageCert</code> chains (<code>noema-handshake-init-v1</code> / <code>noema-handshake-ack-v1</code>), derive session secrets via ephemeral X25519 Diffie-Hellman + HKDF-SHA256, and reserve an explicit post-quantum hybrid KEM slot (<code>ml-kem-768-slot-reserved</code>).</li>
@@ -144,12 +154,12 @@ export function createNoemaPage(codeBlock) {
         <li data-docs-i18n="noema.cipher.li4"><strong>Strictly Relay-Blind Cloudflare Routing (<code>relayBlind: true</code>)</strong>: Cloudflare Workers and Durable Objects validate envelope headers and route opaque <code>ciphertextB64</code> to the owning host's <code>HarnessSessionDO</code>. The Relay <strong>never holds decryption keys</strong>, never calls decrypt, and automatically redacts <code>ciphertextB64</code> and <code>nonceB64</code> from all structured logs.</li>
       </ul>
 
-      <h2 id="noema-api" data-docs-i18n="noema.h2.api">5. NOEMA Relay &amp; Control Plane Endpoints</h2>
+      <h2 id="noema-api" data-docs-i18n="noema.h2.api">5. Animus Field Relay &amp; Control Plane Endpoints</h2>
       <div class="table-scroll">
         <table>
           <thead>
             <tr>
-              <th data-docs-i18n="noema.api.th.endpoint">Endpoint (and <code>/api/v1/noema/*</code> alias)</th>
+              <th data-docs-i18n="noema.api.th.endpoint">Endpoint (wire compatibility <code>/api/v1/noema/*</code>)</th>
               <th data-docs-i18n="noema.api.th.auth">Auth Policy</th>
               <th data-docs-i18n="noema.api.th.resp">Responsibility</th>
             </tr>
@@ -165,7 +175,7 @@ export function createNoemaPage(codeBlock) {
         </table>
       </div>
 
-      ${codeBlock("bash (inspect NOEMA topology & trigger Living Mitosis via Relay)", `# Inspect aggregated multi-host NOEMA field topology
+      ${codeBlock("bash (inspect Animus Field topology & trigger Living Mitosis via Relay)", `# Inspect aggregated multi-host Animus Field topology
 curl -fsS https://app.example.com/api/noema/topology \\
   -H "Cf-Access-Jwt-Assertion: <human-access-jwt>"
 
@@ -175,7 +185,8 @@ curl -fsS -X POST https://app.example.com/api/noema/loci/spawn \\
   -H "Cf-Access-Jwt-Assertion: <human-access-jwt>" \\
   -d '{"count":5,"role":"fork"}'
 
-# Execute Living Mitosis zero-downtime upgrade (or set simulateCandidateFailure:true for rollback drill)
+# Execute Living Mitosis zero-downtime upgrade
+# (set simulateCandidateFailure:true for rollback drill)
 curl -fsS -X POST https://app.example.com/api/noema/mitosis \\
   -H "content-type: application/json" \\
   -H "Cf-Access-Jwt-Assertion: <human-access-jwt>" \\
