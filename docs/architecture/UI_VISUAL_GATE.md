@@ -77,15 +77,15 @@ Every UI audit MUST render the live interface in a real browser or native GPU wi
 - Every generated PNG MUST be read and audited **serially one image at a time** (never issue parallel multi-image reads that risk cancellation or skipped inspection).
 - All temporary capture scripts, PNG artifacts, and metric JSON files MUST live strictly **outside the repository** (e.g. a scratch/temp directory) and all browser/mock-server child processes MUST be terminated after capture.
 
-### Step 2: Independent Clean Short-Session Reviewer & Model Policy
+### Step 2: Independent Clean Reviewer & Top-Tier Model Policy
 
 | Role / Policy | Requirement |
 |---|---|
-| **Isolation** | Run in a **clean, independent, read-only short session** with zero shared authoring context and strict read-only access to the repository under review. |
+| **Isolation** | Run in a **clean, independent, read-only reviewer session** with zero shared authoring context and strict read-only access to the repository under review. |
 | **Persona** | Act as a demanding real human user + Apple/Swiss product designer: audit 90/10 neutral restraint, Zero-Pill cleanliness, bilingual CJK/Latin typography rhythm, streaming scroll ergonomics, 3-layer disclosure clarity, right-inspector density, and `break-ui` resilience. |
-| **Default Reviewer Model** | **`Gemini 4 Hydrogen (medium)`** (`gemini-4-hydrogen`) — optimized for crisp, short-session visual and interactive critique without long-session drift. |
-| **Major Release Escalation** | For major milestone releases or foundational design overhauls, low-frequency escalation to **`Claude Opus 5.5 (medium)`** (`claude-opus-5-5`, strictly `medium`, never `high`) is permitted. |
-| **Retired / Forbidden Models** | Retired low-cost models such as **`DeepSeek V4.1 Flash`** (`deepseek-v4.1-flash`, `deepseek_v4.1_flash`, `deepseek-v4-flash`) are **permanently banned** and automatically rejected by code validation. |
+| **Mandatory Top-Tier Reviewer Models** | Every UI/UX visual & aesthetic audit MUST use a top-tier frontier model at its compliant maximum reasoning effort: **`Gemini 4 Neon (xhigh)`** (`gemini-4-neon-xhigh` or `reviewerModel: "gemini-4-neon"` + `reviewerReasoningLevel: "xhigh"`) **OR** **`Gemini 4 Carbon (high)`** (`gemini-4-carbon-high` or `reviewerModel: "gemini-4-carbon"` + `reviewerReasoningLevel: "high"`). Provider prefixes (`antigravity/`, `agy-tui/`, `magpie/`, etc.) are normalized automatically; lower tiers (`low`, `medium`, or non-`xhigh` for Neon / non-`high` for Carbon) are rejected fail-closed. |
+| **Optional Dual-Model Cross-Sign-Off (Primary Cloud / Linux Host)** | On the primary Linux/cloud orchestrator host, major milestone releases or flagship UI overhauls may optionally layer **`Claude Opus 5.5 (medium)`** (`claude-opus-5-5-medium` or `reviewerModel: "claude-opus-5-5"` + `reviewerReasoningLevel: "medium"`) for dual-model aesthetic cross-sign-off. **Global Guardrail**: `claude-opus-5-5` is **strictly capped at `medium` — `high` / `xhigh` is permanently forbidden and rejected fail-closed**. |
+| **Forbidden Low-Tier / Fast / Retired Models (Visual & Aesthetic Ban List)** | **`Gemini 4 Hydrogen (HY)`** (`gemini-4-hydrogen`, `hydrogen`, `hy4`), **`DeepSeek V4.1 Flash`** (`deepseek-v4.1-flash`, `deepseek_v4.1_flash`, `deepseek-v4-flash`), and **all** fast/low-tier model families (`flash`, `lite`, `mini`, `haiku`) as well as any non-whitelisted model are **permanently prohibited for UI/UX visual & aesthetic review** and automatically rejected fail-closed by code validation. Fast/low-tier models miss subtle typographic rhythm, visual hierarchy, contrast, and craft regressions. |
 
 ### Step 3: Severity Classification, Targeted Iteration & `<= 3` Round Circuit Breaker
 
@@ -104,8 +104,8 @@ Every defect reported by the independent reviewer MUST be classified by severity
 
 | Target Surface | Execution Environment | Mandatory Isolation & Honesty Rules |
 |---|---|---|
-| **Web (`web/app`, `web/docs`, `web/shared`)** | Local Headless Chrome / Chromium CDP or Playwright (or cross-host macOS browser) against a local static + mock API server | Never commit `node_modules/`, `dist/`, or PNG captures; clean up Chrome & Node child processes after each audit round. |
-| **MyGo GPU Desktop (`desktop/`)** | Cross-host Apple Silicon macOS (e.g. MacBook Air) | **Strictly isolated to `dev` channel** (`ANIMUS_CHANNEL=dev`, `~/.animus-dev/`, `Animus Dev.app`, `wiki.veritas.animus.dev`, `127.0.0.1:17421`). **NEVER touch `stable`** (`Animus.app`, `~/.animus/`, `127.0.0.1:17420`). Use MyGo `CapturePage()` / native window capture; if macOS TCC (Screen Recording or Accessibility) blocks headless GUI capture, **report the exact TCC block honestly**—never fabricate visual PASS evidence. |
+| **Web (`web/app`, `web/docs`, `web/shared`)** | Local Headless Chrome / Chromium CDP or Playwright (or cross-host macOS browser) against a local static + mock API server | Never commit `node_modules/`, `dist/`, or PNG captures; clean up Chrome & Node child processes after each audit round. Visual sign-off MUST use **`Gemini 4 Neon (xhigh)`** or **`Gemini 4 Carbon (high)`** (optionally layered with **`Claude Opus 5.5 (medium)`** on the primary Linux/cloud host; `Gemini 4 Hydrogen` and all fast/low-tier models are strictly forbidden). |
+| **MyGo GPU Desktop (`desktop/`)** | Cross-host Apple Silicon macOS (e.g. MacBook Air) | **Strictly isolated to `dev` channel** (`ANIMUS_CHANNEL=dev`, `~/.animus-dev/`, `Animus Dev.app`, `wiki.veritas.animus.dev`, `127.0.0.1:17421`). **NEVER touch `stable`** (`Animus.app`, `~/.animus/`, `127.0.0.1:17420`). Native Metal visual audits on the MacBook Air `dev` channel MUST equally use **`Gemini 4 Neon (xhigh)`** or **`Gemini 4 Carbon (high)`** (never `Gemini 4 Hydrogen (HY)` or any fast/low-tier model). Use MyGo `CapturePage()` / native window capture; if macOS TCC (Screen Recording or Accessibility) blocks headless GUI capture, **report the exact TCC block honestly**—never fabricate visual PASS evidence. |
 
 ---
 
@@ -116,15 +116,21 @@ The visual gate is permanently embedded in the Rust core self-improvement pipeli
 1. **Surface Detection (`touches_ui_surface` + `extract_diff_changed_paths`)**: Inspects both executor-reported `changed_files` and unified git diff headers (`diff --git` / `+++ b/`). Any path touching `web/`, `desktop/`, `genui`, or `generative_ui` activates the mandatory visual gate.
 2. **Fail-Closed v1 Backwards-Compatible Validation (`validate_ui_visual_audit`)**: Rejects the run into `SelfPrStage::Rejected` (preventing PR creation and Guarded HITL approval challenge creation) if:
    - `UiVisualAuditEvidence` is missing (`None`);
-   - `reviewer_model` is empty or matches any retired pattern (`deepseek-v4.1-flash`, `deepseek_v4.1_flash`, `deepseek-v4-flash`);
+   - `reviewer_model` is empty;
+   - `reviewer_model` matches any forbidden low-tier / fast / retired model pattern (case-insensitive): `gemini-4-hydrogen`, `hydrogen`, `hy4`, `deepseek-v4.1-flash`, `deepseek_v4.1_flash`, `deepseek-v4-flash`, `flash`, `lite`, `mini`, or `haiku`;
+   - Normalized `reviewer_model` (after stripping provider prefixes such as `antigravity/`, `agy-tui/`, `magpie/`) is outside the explicit top-tier aesthetic whitelist (`APPROVED_TOP_TIER_REVIEWER_MODELS`: `gemini-4-neon`, `gemini-4-carbon`, `claude-opus-5-5`);
+   - Reasoning tier (supplied via `reviewer_reasoning_level` / `reviewerReasoningLevel` or canonical `-xhigh` / `-high` / `-medium` suffix on `reviewer_model`) is missing, conflicting, or does not match the sole compliant maximum tier for the model:
+     - `gemini-4-neon` MUST run at `xhigh` (`low` / `medium` / `high` rejected fail-closed);
+     - `gemini-4-carbon` MUST run at `high` (`low` / `medium` / `xhigh` rejected fail-closed);
+     - `claude-opus-5-5` MUST run strictly at `medium` (**`high` / `xhigh` is permanently forbidden per global routing guardrail and rejected fail-closed**);
    - `iteration_round` is `0` or `> 3` (`MAX_UI_VISUAL_AUDIT_ROUNDS`);
    - Any required viewport (`1440x900`, `1024x768`, `390x844`) or theme (`dark`, `light`) is absent;
    - `locales` is non-empty yet omits either `"zh-CN"` or `"en"`;
    - `screenshot_paths` contains zero non-empty paths;
    - `interactive_checks_passed` is `false`;
    - `p0_count > 0` or `p1_count > 0`.
-3. **Fail-Closed Flagship v2 Validation (`validate_ui_visual_audit_v2`)**: Enforces every v1 invariant plus:
+3. **Fail-Closed Flagship v2 Validation (`validate_ui_visual_audit_v2`)**: Enforces every v1 invariant (including the top-tier model whitelist, low-tier/Hydrogen ban list, and compliant reasoning tier) plus:
    - `locales` MUST cover both `"zh-CN"` and `"en"` (`REQUIRED_UI_LOCALES`);
    - `break_ui_checked` MUST be `true`;
    - `bundle_budget_passed` MUST be `true`.
-4. **Self-PR Evidence Card Embedding (`format_ui_visual_audit_section`)**: When the visual gate passes, `format_pr_evidence_card_with_visual_audit` automatically appends the reviewer model, viewport × theme matrix, verified bilingual locales, `Break-UI Stress Check` & `Bundle Budget` statuses, verified screenshot count, iteration round (`round/3`), and `P0 / P1 / P2` findings summary directly into the PR evidence body alongside the 4-layer verification gates (`PrivacyScan`, `ArchCheck`, `UnitAndContractTests`, `ShadowReplay`).
+4. **Self-PR Evidence Card Embedding (`format_ui_visual_audit_section`)**: When the visual gate passes, `format_pr_evidence_card_with_visual_audit` automatically appends both **Reviewer Model** and **Reviewer Reasoning Level** (`xhigh` / `high` / `medium`), viewport × theme matrix, verified bilingual locales, `Break-UI Stress Check` & `Bundle Budget` statuses, verified screenshot count, iteration round (`round/3`), and `P0 / P1 / P2` findings summary directly into the PR evidence body alongside the 4-layer verification gates (`PrivacyScan`, `ArchCheck`, `UnitAndContractTests`, `ShadowReplay`).
