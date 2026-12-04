@@ -1,7 +1,25 @@
 /**
- * Shared light/dark theme controller for `animus.wiki` & `app.animus.wiki`.
- * Correctly reads system `prefers-color-scheme` on first click and persists preference.
+ * Shared light/dark/system theme controller for `animus.wiki` & `app.animus.wiki`.
  */
+
+export function applyThemeMode(mode) {
+  if (typeof document === "undefined") return "system";
+  const root = document.documentElement;
+  if (mode === "dark" || mode === "light") {
+    root.setAttribute("data-theme", mode);
+    return mode;
+  }
+  root.removeAttribute("data-theme");
+  return "system";
+}
+
+export function resolveEffectiveTheme(mode) {
+  if (mode === "dark" || mode === "light") return mode;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return "dark";
+}
 
 export function initThemeToggle(buttonId, storageKey = "animus-theme") {
   const root = document.documentElement;

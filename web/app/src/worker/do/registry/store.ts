@@ -19,6 +19,13 @@ import {
   type NoemaTopologyResponse,
   type SovereigntyLease,
 } from "../../../shared/noema.ts";
+import {
+  applyUiPreferencesPatch,
+  createDefaultUiPreferences,
+  normalizeStoredUiPreferences,
+  type UiPreferences,
+  type UiPreferencesPatch,
+} from "../../../shared/preferences.ts";
 import { safeJsonParse } from "../../lib/http.ts";
 import type { AuditEntry, HarnessRecord } from "../../types.ts";
 
@@ -126,6 +133,13 @@ export class RegistryStore {
     `);
     this.sql.exec(`
       CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(ts DESC);
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS ui_preferences (
+        principal_id       TEXT PRIMARY KEY,
+        prefs_json         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL
+      );
     `);
     // Safe zero-downtime migration for pre-v0.2.0 / pre-v0.3.0 RegistryDO SQLite databases
     const cols = this.sql.exec(`PRAGMA table_info(harnesses)`).toArray();
@@ -441,5 +455,35 @@ export class RegistryStore {
       now,
       harnessId,
     );
+  }
+
+  getUserPreferences(principalId: string): UiPreferences {
+    const rows = this.sql
+      .exec(`SELECT prefs_json FROM ui_preferences WHERE principal_id = ?`, principalId)
+      .toArray();
+    if (rows.length === 0) {
+      return createDefaultUiPreferences();
+    }
+    const raw = safeJsonParse<unknown>(
+      String((rows[0] as Record<string, unknown>).prefs_json || "{}"),
+      {},
+    );
+    return normalizeStoredUiPreferences(raw);
+  }
+
+  patchUserPreferences(principalId: string, patch: UiPreferencesPatch, updatedAt: string): UiPreferences {
+    const current = this.getUserPreferences(principalId);
+    const next = applyUiPreferencesPatch(current, patch, updatedAt);
+    this.sql.exec(
+      `INSERT INTO ui_preferences (principal_id, prefs_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(principal_id) DO UPDATE SET
+         prefs_json = excluded.prefs_json,
+         updated_at = excluded.updated_at`,
+      principalId,
+      JSON.stringify(next),
+      updatedAt,
+    );
+    return next;
   }
 }

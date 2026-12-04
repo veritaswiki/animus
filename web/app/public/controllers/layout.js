@@ -1,0 +1,129 @@
+/**
+ * Responsive shell layout, drawer visibility, topbar context, and static chrome helpers.
+ */
+
+import { t } from "../i18n/index.js";
+import { $, getActiveSession, state } from "../store.js";
+import { createIcon } from "../views/icons.js";
+
+export function isNarrowDesktop() {
+  return typeof window !== "undefined" && window.innerWidth <= 1279;
+}
+
+export function isMobileViewport() {
+  return typeof window !== "undefined" && window.innerWidth <= 768;
+}
+
+export function closeDrawers() {
+  state.leftDrawerOpen = false;
+  state.rightDrawerOpen = false;
+  $("sidebar-left")?.classList.remove("drawer-open");
+  $("pane-workbench")?.classList.remove("drawer-open");
+  $("artifact-drawer")?.classList.remove("open");
+  $("drawer-backdrop")?.classList.remove("open");
+}
+
+export function syncLayoutVisibility() {
+  const body = $("app-body");
+  if (!body) return;
+  body.classList.toggle("left-collapsed", Boolean(state.leftCollapsed));
+  body.classList.toggle("right-collapsed", !state.preferences.inspectorVisible);
+
+  const wbBtn = $("workbench-toggle-btn");
+  if (wbBtn) {
+    const active = isNarrowDesktop()
+      ? state.rightDrawerOpen
+      : Boolean(state.preferences.inspectorVisible);
+    wbBtn.classList.toggle("btn-active", active);
+  }
+}
+
+export function toggleLeftSidebar() {
+  if (isMobileViewport()) {
+    const next = !state.leftDrawerOpen;
+    closeDrawers();
+    state.leftDrawerOpen = next;
+    $("sidebar-left")?.classList.toggle("drawer-open", next);
+    $("drawer-backdrop")?.classList.toggle("open", next);
+    return;
+  }
+  state.leftCollapsed = !state.leftCollapsed;
+  syncLayoutVisibility();
+}
+
+export function toggleRightWorkbench(onPersistVisible, forceOpen = null) {
+  if (isNarrowDesktop()) {
+    const next = forceOpen !== null ? Boolean(forceOpen) : !state.rightDrawerOpen;
+    closeDrawers();
+    state.rightDrawerOpen = next;
+    $("pane-workbench")?.classList.toggle("drawer-open", next);
+    $("drawer-backdrop")?.classList.toggle("open", next);
+    syncLayoutVisibility();
+    return;
+  }
+  const next = forceOpen !== null ? Boolean(forceOpen) : !state.preferences.inspectorVisible;
+  onPersistVisible?.(next);
+}
+
+export function updateTopbarContext() {
+  const sess = getActiveSession();
+  const host = state.harnesses.find((h) => h.harnessId === state.selectedHarnessId);
+  const titleEl = $("active-session-title");
+  const metaEl = $("active-session-meta");
+  if (titleEl) {
+    titleEl.textContent = sess?.title || host?.displayName || t("app.title");
+    titleEl.title = titleEl.textContent;
+  }
+  if (metaEl) {
+    const parts = [
+      host?.harnessId || sess?.hostId || "",
+      host?.channel || sess?.channel || "",
+      state.stressMode ? t("demo.stressActive") : "",
+    ].filter(Boolean);
+    metaEl.textContent = parts.join(" · ");
+  }
+}
+
+export function setComposerMode(mode) {
+  const next = mode === "steer" ? "steer" : "prompt";
+  state.composerMode = next;
+  document.querySelectorAll("[data-mesh-mode]").forEach((btn) => {
+    const isActive = btn.dataset.meshMode === next;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-pressed", String(isActive));
+  });
+  const input = $("chat-input");
+  if (input) {
+    input.placeholder =
+      next === "steer" ? t("composer.placeholderSteer") : t("composer.placeholderPrompt");
+  }
+}
+
+export function updateDemoButtons() {
+  const demoBtn = $("demo-toggle-btn");
+  const streamBtn = $("stream-demo-btn");
+  if (demoBtn) demoBtn.textContent = state.demoMode ? t("nav.demoExit") : t("nav.demoStart");
+  if (streamBtn) {
+    streamBtn.classList.toggle("hidden", !state.demoMode);
+    streamBtn.textContent = t("nav.streamDemo");
+  }
+}
+
+export function openPairModal() {
+  $("pair-modal")?.classList.add("open");
+  $("pair-result")?.classList.add("hidden");
+}
+
+export function closePairModal() {
+  $("pair-modal")?.classList.remove("open");
+}
+
+export function mountStaticIcons() {
+  $("sidebar-toggle-btn")?.appendChild(createIcon("sidebarLeft", 16));
+  const wbBtn = $("workbench-toggle-btn");
+  if (wbBtn) wbBtn.prepend(createIcon("sidebarRight", 16));
+  $("settings-open-btn")?.appendChild(createIcon("settings", 16));
+  $("new-session-icon")?.appendChild(createIcon("plus", 14));
+  $("settings-search-icon")?.appendChild(createIcon("search", 15));
+  $("cmd-search-icon")?.appendChild(createIcon("search", 15));
+}

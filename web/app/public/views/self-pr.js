@@ -1,16 +1,16 @@
 /**
- * Autonomous Self-Evolution (Self-PR) Evidence & Guarded Approval Card Renderer.
+ * Autonomous Self-Evolution (Self-PR) Evidence & Guarded Approval Renderer (Zero-Pill).
  *
- * Strictly textContent-only DOM construction, zero inline styles, and zero unsafe URLs.
- * Enforces the 4-layer verification gate (`privacy_scan`, `arch_check`,
- * `unit_and_contract_tests`, `shadow_replay`) + `attributed` causal verdict
- * before enabling one-tap Guarded Approve.
+ * Strictly textContent-only DOM construction, zero inline styles, zero unsafe URLs.
+ * Preserves `evaluateSelfPrGateReadiness(run)` export verified by `mesh-control.test.ts`.
  */
+
+import { t } from "../i18n/index.js";
 
 const REQUIRED_LAYERS = [
   { key: "privacy_scan", label: "Privacy Scan" },
-  { key: "arch_check", label: "Arch Check" },
-  { key: "unit_and_contract_tests", label: "Unit & Golden" },
+  { key: "arch_check", label: "Architecture Gate" },
+  { key: "unit_and_contract_tests", label: "Unit & Contracts" },
   { key: "shadow_replay", label: "Shadow Replay" },
 ];
 
@@ -63,97 +63,91 @@ function isSafeHttpsUrl(raw) {
   }
 }
 
+function formatStageLabel(stage) {
+  switch (stage) {
+    case "hot_reloaded":
+      return { text: t("approvals.statusApplied"), cls: "applied" };
+    case "pr_opened":
+      return { text: t("approvals.statusApproved"), cls: "approved" };
+    case "rejected":
+    case "auto_reverted":
+      return { text: t("approvals.statusRejected"), cls: "rejected" };
+    default:
+      return { text: t("approvals.statusPending"), cls: "pending" };
+  }
+}
+
 export function renderSelfPrCard(run, handlers = {}) {
-  const card = el("article", "self-pr-card");
-  const readiness = evaluateSelfPrGateReadiness(run);
-
-  // Header row
-  const head = el("div", "self-pr-head");
-  const titleWrap = el("div", "self-pr-title-wrap");
-  const sev = String(run.defect?.severity || "p2").toUpperCase();
-  const sevClass = sev === "P0" ? "pill-danger" : sev === "P1" ? "pill-warn" : "pill-info";
-  titleWrap.appendChild(el("span", `pill ${sevClass}`, sev));
-  titleWrap.appendChild(el("strong", "self-pr-title", run.defect?.title || run.runId));
-  head.appendChild(titleWrap);
-
   const stage = String(run.stage || "awaiting_approval");
-  const stageClass =
-    stage === "hot_reloaded"
-      ? "pill-ok"
-      : stage === "rejected" || stage === "auto_reverted"
-        ? "pill-danger"
-        : "pill-warn";
-  head.appendChild(el("span", `pill ${stageClass}`, stage));
+  const stageMeta = formatStageLabel(stage);
+  const readiness = evaluateSelfPrGateReadiness(run);
+  const isPending = stage === "awaiting_approval";
+
+  const card = el("article", `approval-item${isPending ? " is-pending" : ""}`);
+
+  const head = el("div", "approval-head");
+  head.appendChild(el("strong", "approval-title", run.defect?.title || run.runId));
+  head.appendChild(el("span", `approval-status ${stageMeta.cls}`, stageMeta.text));
   card.appendChild(head);
 
-  // Subtitle / description
   if (run.defect?.description || run.summary) {
     card.appendChild(el("div", "muted", run.defect?.description || run.summary));
   }
 
-  // Telemetry & causal attribution badges
-  const metaRow = el("div", "badge-row");
-  metaRow.appendChild(el("span", "pill pill-info", `ACP · ${run.provider || "antigravity"}`));
-  const verdict = String(run.attributionVerdict || "no_entry");
-  const verdictCls = verdict === "attributed" ? "pill-ok" : "pill-danger";
-  metaRow.appendChild(el("span", `pill ${verdictCls}`, `verdict: ${verdict}`));
-  if (typeof run.revertRateBefore === "number") {
-    const beforePct = (run.revertRateBefore * 100).toFixed(1);
-    const afterPct =
-      typeof run.revertRateAfter === "number" ? (run.revertRateAfter * 100).toFixed(1) : "n/a";
-    metaRow.appendChild(el("span", "pill tabular", `revert ${beforePct}% → ${afterPct}%`));
+  // Zero-pill monospace metadata line separated by `·`
+  const metaParts = [
+    String(run.defect?.severity || "p2").toUpperCase(),
+    run.provider || "antigravity",
+    t("approvals.gatesPassed", { passed: readiness.passedCount, total: REQUIRED_LAYERS.length }),
+  ];
+  if (typeof run.revertRateBefore === "number" && typeof run.revertRateAfter === "number") {
+    metaParts.push(
+      `revert ${(run.revertRateBefore * 100).toFixed(1)}% → ${(run.revertRateAfter * 100).toFixed(1)}%`,
+    );
   }
+  const metaRow = el("div", "meta-inline tabular");
+  metaRow.appendChild(el("span", "", metaParts.join(" · ")));
   if (run.prNumber && isSafeHttpsUrl(run.prUrl)) {
+    const sep = el("span", "", "·");
     const link = document.createElement("a");
-    link.className = "pill pill-link";
     link.href = run.prUrl;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     link.textContent = `PR #${run.prNumber}`;
-    metaRow.appendChild(link);
-  } else if (run.worktreeBranch) {
-    metaRow.appendChild(el("span", "pill mono", run.worktreeBranch));
+    metaRow.append(sep, link);
   }
   card.appendChild(metaRow);
 
-  // 4-Layer Verification Gate Matrix
+  // Clean hairline 4-layer gate list
   const byLayer = new Map();
   for (const l of run.verificationLayers || []) {
     if (l && typeof l.layer === "string") byLayer.set(l.layer, l);
   }
-  const gatesGrid = el("div", "self-pr-gates");
+  const gateList = el("div", "gate-list");
   for (const req of REQUIRED_LAYERS) {
     const item = byLayer.get(req.key);
     const passed = item?.passed === true;
-    const tile = el("div", `self-pr-gate ${passed ? "pass" : "fail"}`);
-    const gTop = el("div", "self-pr-gate-top");
-    gTop.appendChild(el("span", "self-pr-gate-name", req.label));
-    gTop.appendChild(
-      el("span", `pill ${passed ? "pill-ok" : "pill-danger"}`, item ? (passed ? "PASS" : "FAIL") : "MISSING"),
+    const row = el("div", "gate-row");
+    const left = el("div", "gate-row-left");
+    left.appendChild(el("span", `status-dot ${passed ? "ok" : "danger"}`));
+    left.appendChild(el("span", "", req.label));
+    const right = el(
+      "span",
+      "mono muted tabular",
+      item ? `${passed ? t("changes.gatePass") : t("changes.gateFail")} · ${item.durationMs ?? 0}ms` : t("changes.gateMissing"),
     );
-    tile.appendChild(gTop);
-    const detail = item
-      ? `${item.summary || req.key} (${item.durationMs ?? 0}ms)`
-      : "Required verification layer missing";
-    tile.appendChild(el("div", "muted tabular", detail));
-    gatesGrid.appendChild(tile);
+    row.append(left, right);
+    gateList.appendChild(row);
   }
-  card.appendChild(gatesGrid);
+  card.appendChild(gateList);
 
-  // Cryptographic Proof & Kill Date
-  const proof = el("div", "self-pr-proof");
-  const diffShort = run.diffSha256 ? `${String(run.diffSha256).slice(0, 28)}…` : "pending";
-  proof.appendChild(el("div", "mono muted", `diffSha256: ${diffShort}`));
-  const killDisplay = run.killDate ? String(run.killDate).replace("T", " ").replace("Z", " UTC") : "not set";
-  proof.appendChild(el("div", "mono muted", `Kill Date: ${killDisplay}`));
-  if (run.defect?.definitionOfDone) {
-    proof.appendChild(el("div", "muted", `DoD: ${run.defect.definitionOfDone}`));
-  }
+  const proof = el("div", "subtle mono truncate");
+  const diffShort = run.diffSha256 ? `${String(run.diffSha256).slice(0, 16)}…` : "—";
+  proof.textContent = t("approvals.proofHash", { hash: diffShort });
   card.appendChild(proof);
 
-  // One-Tap Guarded Approve / Reject / Hot Reload Bar
   const actions = el("div", "action-bar");
-  const approveBtn = el("button", "btn btn-primary btn-sm", "Guarded Approve");
+  const approveBtn = el("button", "btn btn-primary btn-sm", t("approvals.approve"));
   approveBtn.type = "button";
   const canApprove =
     readiness.ready &&
@@ -161,15 +155,15 @@ export function renderSelfPrCard(run, handlers = {}) {
     stage !== "rejected" &&
     Boolean(run.approvalChallengeId || run.runId);
   approveBtn.disabled = !canApprove;
-  approveBtn.title = canApprove ? readiness.reason : `Blocked: ${readiness.reason}`;
+  approveBtn.title = canApprove ? readiness.reason : t("approvals.blockedReason", { reason: readiness.reason });
   approveBtn.addEventListener("click", () => handlers.onApprove?.(run));
 
-  const rejectBtn = el("button", "btn btn-danger btn-sm", "Reject");
+  const rejectBtn = el("button", "btn btn-danger btn-sm", t("approvals.reject"));
   rejectBtn.type = "button";
   rejectBtn.disabled = stage === "rejected" || stage === "hot_reloaded";
   rejectBtn.addEventListener("click", () => handlers.onReject?.(run));
 
-  const reloadBtn = el("button", "btn btn-sm", "Hot Reload");
+  const reloadBtn = el("button", "btn btn-sm", t("approvals.hotReload"));
   reloadBtn.type = "button";
   reloadBtn.addEventListener("click", () => handlers.onHotReload?.(run));
 
@@ -179,59 +173,28 @@ export function renderSelfPrCard(run, handlers = {}) {
   return card;
 }
 
-/**
- * Compact Chat-stream summary banner for a Self-PR event.
- * Keeps full 4-layer gate evidence & Guarded Approve/Reject buttons exclusively in the
- * Approvals inspector column so operators never see duplicate approval controls.
- */
 export function renderSelfPrCompactCard(run, handlers = {}) {
-  const card = el("article", "self-pr-card self-pr-compact");
+  const stage = String(run.stage || "awaiting_approval");
+  const stageMeta = formatStageLabel(stage);
   const readiness = evaluateSelfPrGateReadiness(run);
 
-  const head = el("div", "self-pr-head");
-  const titleWrap = el("div", "self-pr-title-wrap");
-  const sev = String(run.defect?.severity || "p2").toUpperCase();
-  const sevClass = sev === "P0" ? "pill-danger" : sev === "P1" ? "pill-warn" : "pill-info";
-  titleWrap.appendChild(el("span", `pill ${sevClass}`, sev));
-  titleWrap.appendChild(el("strong", "self-pr-title", run.defect?.title || run.runId));
-  head.appendChild(titleWrap);
-
-  const stage = String(run.stage || "awaiting_approval");
-  const stageClass =
-    stage === "hot_reloaded"
-      ? "pill-ok"
-      : stage === "rejected" || stage === "auto_reverted"
-        ? "pill-danger"
-        : "pill-warn";
-  head.appendChild(el("span", `pill ${stageClass}`, stage));
+  const card = el("article", `approval-item${stage === "awaiting_approval" ? " is-pending" : ""}`);
+  const head = el("div", "approval-head");
+  head.appendChild(el("strong", "approval-title", run.defect?.title || run.runId));
+  head.appendChild(el("span", `approval-status ${stageMeta.cls}`, stageMeta.text));
   card.appendChild(head);
 
-  const meta = el("div", "badge-row");
-  meta.appendChild(
-    el(
-      "span",
-      `pill ${readiness.ready ? "pill-ok" : "pill-danger"}`,
-      `${readiness.passedCount}/${REQUIRED_LAYERS.length} Gates`,
-    ),
-  );
-  meta.appendChild(
-    el(
-      "span",
-      `pill ${run.attributionVerdict === "attributed" ? "pill-ok" : "pill-danger"}`,
-      `verdict: ${run.attributionVerdict || "no_entry"}`,
-    ),
-  );
-  if (run.prNumber) {
-    meta.appendChild(el("span", "pill pill-info", `PR #${run.prNumber}`));
-  }
-  card.appendChild(meta);
+  const metaParts = [
+    t("approvals.gatesPassed", { passed: readiness.passedCount, total: REQUIRED_LAYERS.length }),
+    run.prNumber ? `PR #${run.prNumber}` : run.worktreeBranch || "",
+  ].filter(Boolean);
+  card.appendChild(el("div", "meta-inline tabular", metaParts.join(" · ")));
 
   const bar = el("div", "action-bar");
-  const inspectBtn = el("button", "btn btn-accent-outline btn-sm", "Inspect in Approvals →");
+  const inspectBtn = el("button", "btn btn-sm", t("approvals.inspect"));
   inspectBtn.type = "button";
   inspectBtn.addEventListener("click", () => handlers.onInspect?.(run));
   bar.appendChild(inspectBtn);
   card.appendChild(bar);
-
   return card;
 }

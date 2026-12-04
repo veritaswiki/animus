@@ -1,16 +1,11 @@
 /**
  * Resilient clipboard helper (zero unhandled rejections) and top-level
- * dismissible error/status banner renderer for the Animus Web Console SPA.
+ * dismissible localized error/status banner renderer.
  */
 
+import { t } from "../i18n/index.js";
 import { $ } from "../store.js";
 
-/**
- * Copies text via Clipboard API when permitted, falling back safely to text
- * selection + legacy `execCommand("copy")` without ever rejecting.
- *
- * @returns {Promise<"copied" | "selected" | "empty">}
- */
 export async function copyTextWithFallback(text, sourceEl = null) {
   const value = String(text || "");
   if (!value) return "empty";
@@ -21,7 +16,7 @@ export async function copyTextWithFallback(text, sourceEl = null) {
       return "copied";
     }
   } catch {
-    // Expected in unfocused/headless/non-secure contexts; fall back gracefully.
+    // Expected in unfocused/headless contexts; fall back gracefully.
   }
 
   try {
@@ -36,7 +31,7 @@ export async function copyTextWithFallback(text, sourceEl = null) {
       return "copied";
     }
   } catch {
-    // Ignore legacy copy restrictions; text remains selected for manual Ctrl/Cmd+C.
+    // Keep text selected for manual Ctrl/Cmd+C.
   }
 
   return "selected";
@@ -46,21 +41,21 @@ export function hideAppBanner() {
   const banner = $("app-banner");
   if (!banner) return;
   banner.textContent = "";
-  banner.classList.add("hidden");
-  banner.classList.remove("banner-error", "banner-warn");
+  banner.classList?.add("hidden");
+  banner.classList?.remove("banner-error", "banner-warn");
 }
 
 export function showAppBanner({ severity = "error", title, detail, onRetry, onOpenDemo }) {
   const banner = $("app-banner");
   if (!banner) return;
   banner.textContent = "";
-  banner.classList.remove("hidden", "banner-error", "banner-warn");
-  banner.classList.add(severity === "warn" ? "banner-warn" : "banner-error");
+  banner.classList?.remove("hidden", "banner-error", "banner-warn");
+  banner.classList?.add(severity === "warn" ? "banner-warn" : "banner-error");
 
   const copy = document.createElement("div");
   copy.className = "app-banner-copy";
   const strong = document.createElement("strong");
-  strong.textContent = title || "Connection Error";
+  strong.textContent = title || t("banner.netErrorTitle");
   const msg = document.createElement("span");
   msg.textContent = detail || "";
   copy.append(strong, msg);
@@ -72,23 +67,23 @@ export function showAppBanner({ severity = "error", title, detail, onRetry, onOp
     const retryBtn = document.createElement("button");
     retryBtn.type = "button";
     retryBtn.className = "btn btn-sm";
-    retryBtn.textContent = "Retry";
+    retryBtn.textContent = t("banner.retry");
     retryBtn.addEventListener("click", () => onRetry());
     actions.appendChild(retryBtn);
   }
   if (onOpenDemo) {
     const demoBtn = document.createElement("button");
     demoBtn.type = "button";
-    demoBtn.className = "btn btn-accent-outline btn-sm";
-    demoBtn.textContent = "Open Demo Preview";
+    demoBtn.className = "btn btn-primary btn-sm";
+    demoBtn.textContent = t("banner.openDemo");
     demoBtn.addEventListener("click", () => onOpenDemo());
     actions.appendChild(demoBtn);
   }
   const dismissBtn = document.createElement("button");
   dismissBtn.type = "button";
   dismissBtn.className = "btn btn-ghost btn-sm";
-  dismissBtn.setAttribute("aria-label", "Dismiss banner");
-  dismissBtn.textContent = "Dismiss";
+  dismissBtn.setAttribute("aria-label", t("banner.dismissAria"));
+  dismissBtn.textContent = t("banner.dismiss");
   dismissBtn.addEventListener("click", () => hideAppBanner());
   actions.appendChild(dismissBtn);
 
