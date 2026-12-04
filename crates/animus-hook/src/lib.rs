@@ -198,9 +198,12 @@ pub fn post_hook_over_uds_with_context(
         body_bytes.len()
     );
 
+    let mut wire = Vec::with_capacity(req.len() + body_bytes.len());
+    wire.extend_from_slice(req.as_bytes());
+    wire.extend_from_slice(&body_bytes);
+
     stream
-        .write_all(req.as_bytes())
-        .and_then(|()| stream.write_all(&body_bytes))
+        .write_all(&wire)
         .and_then(|()| stream.flush())
         .map_err(|e| format!("uds write: {e}"))?;
 
@@ -282,6 +285,34 @@ mod tests {
 
     use super::*;
 
+    fn read_full_http_request(conn: &mut UnixStream) -> String {
+        let mut data = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = conn.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&buf[..n]);
+            if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&data[..pos]);
+                let content_len = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                if data.len() >= pos + 4 + content_len {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&data).into_owned()
+    }
+
     #[test]
     fn uds_dispatch_roundtrips_and_fails_safe_with_vault_redaction() {
         let dir = tempfile::Builder::new()
@@ -315,9 +346,7 @@ mod tests {
         let listener = UnixListener::bind(&sock_path).unwrap();
         let handle = thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = conn.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let req = read_full_http_request(&mut conn);
             assert!(req.starts_with("POST /api/v1/hooks/pre-invocation HTTP/1.1"));
             let body = r#"{"injectSteps":[{"systemMessage":{"systemMessage":"[animus-meter] turn=1 in=100 out=20 cache_hit=80% ctx=1% rollover=false"}}],"terminationBehavior":""}"#;
             let resp = format!(
@@ -326,6 +355,7 @@ mod tests {
                 body
             );
             conn.write_all(resp.as_bytes()).unwrap();
+            conn.flush().unwrap();
         });
 
         let out = dispatch_hook(
@@ -453,9 +483,7 @@ mod tests {
         let listener = UnixListener::bind(&sock_path).unwrap();
         let handle = thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = conn.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let req = read_full_http_request(&mut conn);
             assert!(
                 req.contains("X-Animus-Acp-Provider: claude-code\r\n"),
                 "expected provider header in UDS request: {req}"
@@ -467,6 +495,7 @@ mod tests {
                 body
             );
             conn.write_all(resp.as_bytes()).unwrap();
+            conn.flush().unwrap();
         });
 
         let out = post_hook_over_uds_with_provider(
@@ -499,9 +528,7 @@ mod tests {
         let listener = UnixListener::bind(&sock_path).unwrap();
         let handle = thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = conn.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let req = read_full_http_request(&mut conn);
             assert!(
                 req.contains("X-Animus-Noema-Locus: locus-fork-d2-07\r\n"),
                 "expected NOEMA locus header in UDS request: {req}"
@@ -513,6 +540,7 @@ mod tests {
                 body
             );
             conn.write_all(resp.as_bytes()).unwrap();
+            conn.flush().unwrap();
         });
 
         let out = post_hook_over_uds_with_context(
