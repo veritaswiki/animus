@@ -408,7 +408,7 @@ h1, h2, h3, h4 { text-wrap: balance; }
 }
 .stream-column {
   width: 100%;
-  max-width: min(100%, max(72ch, 640px));
+  max-width: min(100%, max(72ch, 680px));
   min-height: 100%;
   margin: 0 auto;
   display: flex;
