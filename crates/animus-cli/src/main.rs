@@ -93,7 +93,8 @@ enum Commands {
         action: MeshCommand,
     },
 
-    /// Project NOEMA polycentric field governance, Living Mitosis upgrades, and NSRP cipher self-test.
+    /// Animus Polycentric Field governance, Living Mitosis upgrades, and Sovereign Cipher self-test.
+    #[command(visible_alias = "field")]
     Noema {
         #[command(subcommand)]
         action: NoemaCommand,
@@ -433,6 +434,47 @@ mod tests {
         let noema_selftest = Cli::try_parse_from(["animus", "noema", "cipher-selftest"]).unwrap();
         assert!(matches!(
             noema_selftest.command,
+            Commands::Noema {
+                action: NoemaCommand::CipherSelftest
+            }
+        ));
+
+        // Verify `animus field ...` visible alias parity across every subcommand.
+        let field_topo = Cli::try_parse_from(["animus", "--json", "field", "topology"]).unwrap();
+        assert!(field_topo.json);
+        assert!(matches!(
+            field_topo.command,
+            Commands::Noema {
+                action: NoemaCommand::Topology
+            }
+        ));
+        let field_spawn =
+            Cli::try_parse_from(["animus", "field", "spawn", "--count", "4", "--role", "fork"])
+                .unwrap();
+        assert!(matches!(
+            field_spawn.command,
+            Commands::Noema {
+                action: NoemaCommand::Spawn(ref args)
+            } if args.count == 4 && args.role == "fork"
+        ));
+        let field_promote =
+            Cli::try_parse_from(["animus", "field", "promote", "locus-shadow-01"]).unwrap();
+        assert!(matches!(
+            field_promote.command,
+            Commands::Noema {
+                action: NoemaCommand::Promote { ref locus_id, .. }
+            } if locus_id == "locus-shadow-01"
+        ));
+        let field_mitosis = Cli::try_parse_from(["animus", "field", "mitosis"]).unwrap();
+        assert!(matches!(
+            field_mitosis.command,
+            Commands::Noema {
+                action: NoemaCommand::Mitosis(_)
+            }
+        ));
+        let field_selftest = Cli::try_parse_from(["animus", "field", "cipher-selftest"]).unwrap();
+        assert!(matches!(
+            field_selftest.command,
             Commands::Noema {
                 action: NoemaCommand::CipherSelftest
             }

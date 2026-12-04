@@ -1,5 +1,5 @@
-//! Living Mitosis zero-downtime hot-upgrade state machine and NOEMA Control API
-//! request/response DTOs (`/api/v1/noema/*`).
+//! Living Mitosis zero-downtime hot-upgrade state machine and Animus Polycentric
+//! Field Control API request/response DTOs (`/api/v1/field/*` & `/api/v1/noema/*`).
 
 use std::fmt;
 
@@ -75,7 +75,7 @@ pub struct MitosisStepRecord {
     pub duration_ms: u64,
 }
 
-/// Request body for `POST /api/v1/noema/mitosis`.
+/// Request body for `POST /api/v1/field/mitosis` (and `/api/v1/noema/mitosis`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MitosisUpgradeRequest {
@@ -148,7 +148,7 @@ impl MitosisUpgradeRun {
     }
 }
 
-/// Request body for `POST /api/v1/noema/loci/spawn`.
+/// Request body for `POST /api/v1/field/loci/spawn` (and `/api/v1/noema/loci/spawn`).
 ///
 /// Supports unbounded parallel spawning (`count >= 1`, no hardcoded small ceiling).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,7 +191,7 @@ impl LocusSpawnRequest {
     }
 }
 
-/// Response body returned by `POST /api/v1/noema/loci/spawn`.
+/// Response body returned by `POST /api/v1/field/loci/spawn` (and `/api/v1/noema/loci/spawn`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocusSpawnResponse {
@@ -202,7 +202,7 @@ pub struct LocusSpawnResponse {
     pub total_active_loci: usize,
 }
 
-/// Request body for `POST /api/v1/noema/loci/{locusId}/promote`.
+/// Request body for `POST /api/v1/field/loci/{locusId}/promote` (and `/api/v1/noema/loci/{locusId}/promote`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocusPromoteRequest {
@@ -221,7 +221,7 @@ impl Default for LocusPromoteRequest {
     }
 }
 
-/// Response body returned by `POST /api/v1/noema/loci/{locusId}/promote`.
+/// Response body returned by `POST /api/v1/field/loci/{locusId}/promote` (and `/api/v1/noema/loci/{locusId}/promote`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocusPromoteResponse {
@@ -231,7 +231,7 @@ pub struct LocusPromoteResponse {
     pub previous_prime: Option<NoemaLocusDescriptor>,
 }
 
-/// Request body for `POST /api/v1/noema/loci/{locusId}/retire`.
+/// Request body for `POST /api/v1/field/loci/{locusId}/retire` (and `/api/v1/noema/loci/{locusId}/retire`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocusRetireRequest {
@@ -250,7 +250,7 @@ impl Default for LocusRetireRequest {
     }
 }
 
-/// Response body returned by `POST /api/v1/noema/loci/{locusId}/retire`.
+/// Response body returned by `POST /api/v1/field/loci/{locusId}/retire` (and `/api/v1/noema/loci/{locusId}/retire`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocusRetireResponse {
@@ -259,7 +259,7 @@ pub struct LocusRetireResponse {
     pub remaining_active_loci: usize,
 }
 
-/// Response body returned by `GET /api/v1/noema/topology`.
+/// Response body returned by `GET /api/v1/field/topology` (and `/api/v1/noema/topology`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoemaTopologyResponse {

@@ -18,7 +18,7 @@
   "constants": {
     "aeadNonceBytes": 12,
     "cipherProtocol": "noema-cipher/v1",
-    "entitySpecies": "NOEMA",
+    "entitySpecies": "Animus",
     "envelopeAadDomain": "noema-envelope-aad-v1",
     "handshakeAckDomain": "noema-handshake-ack-v1",
     "handshakeInitDomain": "noema-handshake-init-v1",
@@ -445,7 +445,7 @@
       },
       "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
       "ed25519PublicKeyB64": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
-      "entityName": "NOEMA",
+      "entityName": "Animus",
       "fencingEpoch": 9,
       "fieldRootId": "field-noema-golden-01",
       "healthy": true,
@@ -473,7 +473,7 @@
       },
       "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
       "ed25519PublicKeyB64": "oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA",
-      "entityName": "NOEMA",
+      "entityName": "Animus",
       "fencingEpoch": 9,
       "fieldRootId": "field-noema-golden-01",
       "healthy": true,
@@ -509,7 +509,7 @@
       },
       "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
       "ed25519PublicKeyB64": "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
-      "entityName": "NOEMA",
+      "entityName": "Animus",
       "fencingEpoch": 9,
       "fieldRootId": "field-noema-golden-01",
       "healthy": true,
@@ -563,7 +563,7 @@
         },
         "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
         "ed25519PublicKeyB64": "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
-        "entityName": "NOEMA",
+        "entityName": "Animus",
         "fencingEpoch": 9,
         "fieldRootId": "field-noema-golden-01",
         "healthy": true,
@@ -621,7 +621,7 @@
   ],
   "mitosisUpgradeRequest": {
     "keepShadowStandby": true,
-    "reason": "Zero-downtime NOEMA Living Mitosis hot upgrade",
+    "reason": "Zero-downtime Animus Living Mitosis hot upgrade",
     "simulateCandidateFailure": false,
     "targetBinaryPath": "/usr/local/bin/animus-daemon-dev",
     "targetHostId": "shadow-01.example.com",
@@ -716,7 +716,7 @@
       "signatureB64": "e4FoPKZg6a3cFmfajGgfVS9aDC95BV1qEptddtDXc1H7UAGYgSHvH0JZtSbXA14SSMue0ez0L7TMJ9qva6HBDg"
     },
     "currentFencingEpoch": 9,
-    "entityName": "NOEMA",
+    "entityName": "Animus",
     "fieldRootId": "field-noema-golden-01",
     "loci": [
       {
@@ -731,7 +731,7 @@
         },
         "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
         "ed25519PublicKeyB64": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
-        "entityName": "NOEMA",
+        "entityName": "Animus",
         "fencingEpoch": 9,
         "fieldRootId": "field-noema-golden-01",
         "healthy": true,
@@ -759,7 +759,7 @@
         },
         "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
         "ed25519PublicKeyB64": "oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA",
-        "entityName": "NOEMA",
+        "entityName": "Animus",
         "fencingEpoch": 9,
         "fieldRootId": "field-noema-golden-01",
         "healthy": true,
@@ -787,7 +787,7 @@
         },
         "cognitivePrefixHash": "5dee2b16fd597f367895b6cf1c61ba4273907ef5b911eaa744a08af465c42555",
         "ed25519PublicKeyB64": "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
-        "entityName": "NOEMA",
+        "entityName": "Animus",
         "fencingEpoch": 9,
         "fieldRootId": "field-noema-golden-01",
         "healthy": true,
@@ -931,5 +931,5 @@
       "signatureB64": "bSsgUn6eF65hmja6Iwjc16zQ0ACh5v6iSsr4CwvGmVsg-2Hy1094mktL8YA8iEGXT_RboFK0781Hha_iZKvaAA"
     }
   },
-  "warning": "TEST_VECTOR_ONLY — deterministic Project NOEMA & NOEMA-CIPHER v1 test vectors; NEVER use in production"
+  "warning": "TEST_VECTOR_ONLY — deterministic Animus Polycentric Field & Animus Sovereign Cipher (noema-cipher/v1) test vectors; NEVER use in production"
 }

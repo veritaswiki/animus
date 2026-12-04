@@ -1,4 +1,4 @@
-//! Polycentric NOEMA Field Supervisor (`NoemaFieldSupervisor`):
+//! Animus Polycentric Field Supervisor (`NoemaFieldSupervisor`):
 //! - Loads or atomically generates (`0600`) `<profile>/noema/root-identity.json` via
 //!   [`animus_core::CoreRuntime::noema_root_keystore`].
 //! - Registers the host daemon as depth-0 initial `Prime` Locus with real Ed25519/X25519 keys,
@@ -23,8 +23,8 @@ use animus_protocol::security::sha256_hex;
 use animus_protocol::{
     Channel, LocusCapabilityMask, LocusLineageCert, LocusRole, LocusSpawnRequest,
     LocusSpawnResponse, MitosisUpgradeRun, NoemaEnvelopeAck, NoemaHandshakeAck, NoemaHandshakeInit,
-    NoemaSealedEnvelope, NoemaTopologyResponse, SovereigntyLease, ANIMUS_VERSION,
-    NOEMA_CIPHER_PROTOCOL, NOEMA_ENTITY_SPECIES,
+    NoemaSealedEnvelope, NoemaTopologyResponse, SovereigntyLease, ANIMUS_CIPHER_PROTOCOL,
+    ANIMUS_ENTITY_SPECIES, ANIMUS_VERSION,
 };
 use chrono::{Duration, Utc};
 use tokio::sync::{mpsc, Mutex as AsyncMutex, RwLock};
@@ -593,9 +593,9 @@ impl NoemaFieldSupervisor {
             .unwrap_or(0);
 
         NoemaTopologyResponse {
-            entity_name: NOEMA_ENTITY_SPECIES.to_string(),
+            entity_name: ANIMUS_ENTITY_SPECIES.to_string(),
             field_root_id: self.field_root_id().to_string(),
-            protocol: NOEMA_CIPHER_PROTOCOL.to_string(),
+            protocol: ANIMUS_CIPHER_PROTOCOL.to_string(),
             current_fencing_epoch: epoch,
             prime_locus_id: prime_id,
             loci,

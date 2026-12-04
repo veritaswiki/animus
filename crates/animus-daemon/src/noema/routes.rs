@@ -1,4 +1,5 @@
-//! Project NOEMA Control API HTTP route handlers (OpenAPI 3.1 `/api/v1/noema/*`).
+//! Animus Polycentric Field Control API HTTP route handlers
+//! (OpenAPI 3.1 `/api/v1/field/*` & backwards-compatible `/api/v1/noema/*`).
 //!
 //! All 7 routes run behind [`crate::security_mw::security_and_trace_middleware`]
 //! (DNS Rebinding guard, CSRF guard, optional `ANIMUS_LOCAL_AUTH_REQUIRED` Bearer auth,

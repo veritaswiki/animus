@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.com/schemas/v03-noema-field-cipher.v1.json",
-  "title": "Animus v0.3.0 Project NOEMA Polycentric Field, Living Mitosis & NOEMA-CIPHER v1 (NSRP) Contracts",
+  "title": "Animus Polycentric Field, Living Mitosis & Animus Sovereign Cipher (noema-cipher/v1) Contracts",
   "description": "Authoritative JSON Schema (Draft 2020-12) mirroring crates/animus-protocol/src/noema.rs.",
   "type": "object",
   "$defs": {
@@ -91,7 +91,7 @@
       "properties": {
         "locusId": { "type": "string", "minLength": 1 },
         "fieldRootId": { "type": "string", "minLength": 1 },
-        "entityName": { "type": "string", "default": "NOEMA" },
+        "entityName": { "type": "string", "default": "Animus" },
         "hostId": { "type": "string", "minLength": 1 },
         "role": { "$ref": "#/$defs/LocusRole" },
         "fencingEpoch": { "type": "integer", "minimum": 0 },
@@ -386,7 +386,7 @@
         "maxLineageDepth"
       ],
       "properties": {
-        "entityName": { "type": "string", "default": "NOEMA" },
+        "entityName": { "type": "string", "default": "Animus" },
         "fieldRootId": { "type": "string", "minLength": 1 },
         "protocol": { "type": "string", "const": "noema-cipher/v1" },
         "currentFencingEpoch": { "type": "integer", "minimum": 0 },

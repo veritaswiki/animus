@@ -9,13 +9,17 @@ import (
 	"strings"
 )
 
-// --- Project NOEMA Polycentric Field Core Contracts (crates/animus-protocol/src/noema.rs) ---
+// --- Animus Polycentric Field Core Contracts (crates/animus-protocol/src/noema.rs) ---
 
 const (
-	// NoemaCipherProtocol is the canonical wire identifier for NOEMA-CIPHER v1 (NSRP).
+	// NoemaCipherProtocol is the canonical wire identifier for Animus Sovereign Cipher v1 (wire `noema-cipher/v1`).
 	NoemaCipherProtocol = "noema-cipher/v1"
-	// NoemaEntitySpecies is the canonical autonomous entity species name for Project NOEMA.
-	NoemaEntitySpecies = "NOEMA"
+	// AnimusCipherProtocol is the canonical Animus brand alias for NoemaCipherProtocol.
+	AnimusCipherProtocol = NoemaCipherProtocol
+	// AnimusEntitySpecies is the canonical autonomous entity species name for Animus.
+	AnimusEntitySpecies = "Animus"
+	// NoemaEntitySpecies is a backwards-compatible alias for AnimusEntitySpecies ("Animus").
+	NoemaEntitySpecies = AnimusEntitySpecies
 	// NoemaLineageCertDomain is the Ed25519 domain separator for LocusLineageCert transcripts.
 	NoemaLineageCertDomain = "noema-lineage-cert-v1"
 	// NoemaHandshakeInitDomain is the Ed25519 domain separator for NoemaHandshakeInit transcripts.

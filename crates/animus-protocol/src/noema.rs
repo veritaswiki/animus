@@ -1,6 +1,12 @@
-//! Project NOEMA polycentric autonomous intelligence field, Living Mitosis
-//! zero-downtime hot-upgrade, and NOEMA-CIPHER v1 (NSRP: Noetic Sovereign
-//! Ratchet Protocol) relay-blind end-to-end cognitive encryption contracts.
+//! Animus Polycentric Autonomous Intelligence Field, Living Mitosis
+//! zero-downtime hot-upgrade, and Animus Sovereign Cipher (`noema-cipher/v1` / NSRP)
+//! relay-blind end-to-end cognitive encryption contracts.
+//!
+//! Brand & Wire Compatibility Note (v0.4.0+):
+//! - The unified autonomous entity identity is **`Animus`** (`ANIMUS_ENTITY_SPECIES = "Animus"`).
+//! - Wire protocol identifiers (`noema-cipher/v1`), Ed25519/AAD domain separators
+//!   (`noema-*-v1`), and `NOEMA_*` Rust/Go/TS symbol aliases remain 100% preserved for
+//!   strict v0.3.0 backwards compatibility.
 //!
 //! Shared SSOT across Rust (`animus-core`, `animus-daemon`, `animus-cli`),
 //! Go Desktop (`desktop/internal/protocol`), and Web/Cloudflare Relay
@@ -28,11 +34,17 @@ pub use mitosis::{
     MitosisUpgradeRun, NoemaTopologyResponse,
 };
 
-/// Canonical wire identifier for the NOEMA-CIPHER v1 (NSRP) protocol.
+/// Canonical wire identifier for Animus Sovereign Cipher v1 (wire `noema-cipher/v1` / NSRP).
 pub const NOEMA_CIPHER_PROTOCOL: &str = "noema-cipher/v1";
 
-/// Canonical autonomous entity species name for Project NOEMA.
-pub const NOEMA_ENTITY_SPECIES: &str = "NOEMA";
+/// Canonical Animus brand alias for [`NOEMA_CIPHER_PROTOCOL`] (`"noema-cipher/v1"`).
+pub const ANIMUS_CIPHER_PROTOCOL: &str = NOEMA_CIPHER_PROTOCOL;
+
+/// Canonical autonomous entity species name for the unified Animus Polycentric Field.
+pub const ANIMUS_ENTITY_SPECIES: &str = "Animus";
+
+/// Backwards-compatible alias for [`ANIMUS_ENTITY_SPECIES`] (`"Animus"`).
+pub const NOEMA_ENTITY_SPECIES: &str = ANIMUS_ENTITY_SPECIES;
 
 /// Domain separator for [`LocusLineageCert`] Ed25519 signing transcripts.
 pub const NOEMA_LINEAGE_CERT_DOMAIN: &str = "noema-lineage-cert-v1";
@@ -53,11 +65,11 @@ pub const NOEMA_ENVELOPE_AAD_DOMAIN: &str = "noema-envelope-aad-v1";
 pub const NOEMA_AEAD_NONCE_BYTES: usize = 12;
 
 pub(crate) fn default_entity_name() -> String {
-    NOEMA_ENTITY_SPECIES.to_string()
+    ANIMUS_ENTITY_SPECIES.to_string()
 }
 
 pub(crate) fn default_cipher_protocol() -> String {
-    NOEMA_CIPHER_PROTOCOL.to_string()
+    ANIMUS_CIPHER_PROTOCOL.to_string()
 }
 
 pub(crate) const fn default_true() -> bool {
@@ -95,7 +107,7 @@ pub(crate) fn ensure_base64_present(field: &str, value: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// Fluid sovereignty role held by an individual locus in a polycentric NOEMA field.
+/// Fluid sovereignty role held by an individual locus in an Animus Polycentric Field.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
@@ -169,7 +181,7 @@ impl fmt::Display for LocusRole {
     }
 }
 
-/// Cryptographically delegated capability mask for a NOEMA locus.
+/// Cryptographically delegated capability mask for an Animus field locus.
 ///
 /// Offline delegation enforces strict monotonic non-amplification via
 /// [`LocusCapabilityMask::is_subset_of`].
@@ -351,7 +363,7 @@ impl LocusLineageCert {
     }
 }
 
-/// Complete live descriptor for a single NOEMA locus (incarnation / node) in the field.
+/// Complete live descriptor for a single Animus locus (incarnation / node) in the field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoemaLocusDescriptor {
@@ -422,7 +434,7 @@ impl SovereigntyLease {
         )
     }
 
-    /// Returns `true` iff `self` belongs to the same NOEMA field and strictly advances
+    /// Returns `true` iff `self` belongs to the same Animus field and strictly advances
     /// the monotonic fencing epoch beyond `previous`.
     pub fn supersedes(&self, previous: &Self) -> bool {
         self.field_root_id == previous.field_root_id && self.fencing_epoch > previous.fencing_epoch

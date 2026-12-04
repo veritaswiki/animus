@@ -104,7 +104,8 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
             "/api/v1/evolve/self-improve",
             get(get_self_improve).post(post_self_improve),
         )
-        // v0.3.0 Project NOEMA Polycentric Field, Living Mitosis & NSRP Cipher API
+        // Animus Polycentric Field, Living Mitosis & Sovereign Cipher API
+        // (canonical `/api/v1/field/*` aliases + backwards-compatible `/api/v1/noema/*`)
         .route("/api/v1/noema/topology", get(get_noema_topology))
         .route("/api/v1/noema/loci/spawn", post(post_noema_loci_spawn))
         .route(
@@ -118,6 +119,19 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/api/v1/noema/mitosis", post(post_noema_mitosis))
         .route("/api/v1/noema/handshake", post(post_noema_handshake))
         .route("/api/v1/noema/envelopes", post(post_noema_envelopes))
+        .route("/api/v1/field/topology", get(get_noema_topology))
+        .route("/api/v1/field/loci/spawn", post(post_noema_loci_spawn))
+        .route(
+            "/api/v1/field/loci/{locus_id}/promote",
+            post(post_noema_locus_promote),
+        )
+        .route(
+            "/api/v1/field/loci/{locus_id}/retire",
+            post(post_noema_locus_retire),
+        )
+        .route("/api/v1/field/mitosis", post(post_noema_mitosis))
+        .route("/api/v1/field/handshake", post(post_noema_handshake))
+        .route("/api/v1/field/envelopes", post(post_noema_envelopes))
         // Google A2A v1.0.1 Discovery + JSON-RPC 2.0 + HTTP+JSON+SSE
         .route("/.well-known/agent-card.json", get(get_agent_card))
         .route("/a2a", post(post_a2a_jsonrpc))

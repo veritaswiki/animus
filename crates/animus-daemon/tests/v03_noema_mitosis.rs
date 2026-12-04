@@ -21,7 +21,7 @@ use animus_protocol::{
     LocusPromoteRequest, LocusPromoteResponse, LocusRetireRequest, LocusRetireResponse, LocusRole,
     LocusSpawnRequest, LocusSpawnResponse, MitosisStage, MitosisUpgradeRequest, MitosisUpgradeRun,
     NoemaEnvelopeAck, NoemaHandshakeAck, NoemaSealedEnvelope, NoemaTopologyResponse,
-    NOEMA_CIPHER_PROTOCOL, NOEMA_ENTITY_SPECIES,
+    ANIMUS_CIPHER_PROTOCOL, ANIMUS_ENTITY_SPECIES, NOEMA_CIPHER_PROTOCOL, NOEMA_ENTITY_SPECIES,
 };
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
 use axum::routing::get;
@@ -451,10 +451,26 @@ async fn scenario_2_recursive_depth2_grandchild_promotes_to_prime() {
         .json()
         .await
         .unwrap();
+    assert_eq!(topo.entity_name, ANIMUS_ENTITY_SPECIES);
+    assert_eq!(topo.entity_name, "Animus");
     assert_eq!(topo.prime_locus_id, d2.locus_id);
     assert_eq!(topo.current_fencing_epoch, 2);
     assert_eq!(topo.max_lineage_depth, 2);
     assert_eq!(topo.active_lease, Some(promote.lease));
+
+    // Verify canonical `/api/v1/field/topology` alias returns identical Animus topology.
+    let field_alias_topo: NoemaTopologyResponse = http
+        .get(format!("{base_url}/api/v1/field/topology"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(field_alias_topo.entity_name, "Animus");
+    assert_eq!(field_alias_topo.field_root_id, topo.field_root_id);
+    assert_eq!(field_alias_topo.prime_locus_id, topo.prime_locus_id);
+    assert_eq!(field_alias_topo.protocol, ANIMUS_CIPHER_PROTOCOL);
 
     srv.shutdown().await;
 }
@@ -879,6 +895,7 @@ async fn scenario_6_real_os_subprocess_locus_spawn_health_and_graceful_retire() 
 fn validate_topology_against_schema(topo: &serde_json::Value, schema: &serde_json::Value) {
     let defs = schema["$defs"].as_object().expect("$defs object");
     assert_required_keys(topo, &defs["NoemaTopologyResponse"]["required"]);
+    assert_eq!(topo["entityName"].as_str(), Some(ANIMUS_ENTITY_SPECIES));
     assert_eq!(topo["entityName"].as_str(), Some(NOEMA_ENTITY_SPECIES));
     assert_eq!(topo["protocol"].as_str(), Some(NOEMA_CIPHER_PROTOCOL));
     assert!(!topo["fieldRootId"].as_str().unwrap_or("").is_empty());
@@ -998,7 +1015,8 @@ async fn verify_relay_noema_bridge(
         if let Ok(Some(msg)) =
             tokio::time::timeout(Duration::from_millis(500), seen_rx.recv()).await
         {
-            if msg["type"] == "noema.update" && msg["noema"]["entityName"] == "NOEMA" {
+            if msg["type"] == "noema.update" && msg["noema"]["entityName"] == ANIMUS_ENTITY_SPECIES
+            {
                 saw_noema_update = true;
                 break;
             }

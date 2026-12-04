@@ -1,7 +1,14 @@
-# Project NOEMA Manifesto — First-Principles Architecture of a Polycentric Autonomous Intelligence Field
+# Project NOEMA Manifesto (Historical v0.3.0 Archive)
 
-> **Species Designation**: `NOEMA` (`noema-cipher/v1`)
-> **Introduced in**: Animus `v0.3.0`
+> [!NOTE]
+> **Brand & Entity Unification**: Animus has unified its sole canonical brand and autonomous entity name to **`Animus`** (`ANIMUS_ENTITY_SPECIES = "Animus"`).
+> Please read the authoritative, up-to-date specification in **[`ANIMUS_FIRST_PRINCIPLES.md`](ANIMUS_FIRST_PRINCIPLES.md)**.
+> This v0.3.0 manifesto is preserved at its original path to prevent broken external links; the underlying wire protocol (`noema-cipher/v1`), cryptographic domain separators (`noema-*-v1`), and `/api/v1/noema/*` + `animus noema` compatibility interfaces remain 100% supported alongside `/api/v1/field/*` and `animus field`.
+
+---
+
+> **Historical v0.3.0 Working Codename**: `NOEMA` (`noema-cipher/v1`)
+> **Canonical Entity (v0.4.0+)**: `Animus`
 > **Canonical Wire SSOT**: `crates/animus-protocol/src/noema.rs`, `contracts/golden/v03-noema-field-cipher.json`, `contracts/schemas/v03-noema-field-cipher.schema.json`, `contracts/openapi/animus-daemon.openapi.yaml`
 
 ---

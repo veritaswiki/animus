@@ -1,15 +1,17 @@
 /**
- * Project NOEMA (Animus v0.3.0) pure validation, RFC 8785 JCS signing transcripts,
- * cognitive AAD builders, capability attenuation checks, and topology sanitizers.
+ * Animus Polycentric Field & Animus Sovereign Cipher (`noema-cipher/v1`) pure validation,
+ * RFC 8785 JCS signing transcripts, cognitive AAD builders, capability attenuation checks,
+ * and topology sanitizers.
  *
  * Re-exports all types & constants from `./noema-types.ts`.
  */
 
 import {
+  ANIMUS_CIPHER_PROTOCOL,
+  ANIMUS_ENTITY_SPECIES,
   LOCUS_ROLES,
   MITOSIS_STAGES,
   NOEMA_CIPHER_PROTOCOL,
-  NOEMA_ENTITY_SPECIES,
   NOEMA_ENVELOPE_AAD_DOMAIN,
   NOEMA_HANDSHAKE_ACK_DOMAIN,
   NOEMA_HANDSHAKE_INIT_DOMAIN,
@@ -439,7 +441,7 @@ export function normalizeNoemaHostSnapshot(
     : `field-${hostId}`;
   const entityName = isNonEmptyString(obj.entityName)
     ? obj.entityName.trim().slice(0, 64)
-    : NOEMA_ENTITY_SPECIES;
+    : ANIMUS_ENTITY_SPECIES;
   const currentFencingEpoch = isNonNegativeInt(obj.currentFencingEpoch)
     ? obj.currentFencingEpoch
     : 1;
@@ -555,7 +557,7 @@ export function normalizeNoemaHostSnapshot(
   return {
     entityName,
     fieldRootId,
-    protocol: NOEMA_CIPHER_PROTOCOL,
+    protocol: ANIMUS_CIPHER_PROTOCOL,
     currentFencingEpoch,
     primeLocusId,
     loci,

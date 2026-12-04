@@ -905,23 +905,27 @@ fn route_a_multicall_supports_daemon_subcommand_and_argv0_symlink_dispatch() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_v03_noema_subcommands_and_cipher_selftest() {
-    // 1. Local zero-network `animus noema cipher-selftest` works even without a profile or daemon.
-    let selftest_out = Command::new(animus_bin())
-        .env_remove("HOME")
-        .args(["noema", "cipher-selftest"])
-        .output()
-        .expect("execute animus noema cipher-selftest");
-    assert!(
-        selftest_out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&selftest_out.stderr)
-    );
-    let selftest_json: serde_json::Value = serde_json::from_slice(&selftest_out.stdout).unwrap();
-    assert_eq!(selftest_json["protocol"], "noema-cipher/v1");
-    assert_eq!(selftest_json["allPassed"], true);
-    assert_eq!(selftest_json["ratchetRoundsCompleted"], 20);
-    assert!(selftest_json["dhRatchetRotations"].as_u64().unwrap() >= 2);
-    assert_eq!(selftest_json["attacksBlocked"].as_array().unwrap().len(), 5);
+    // 1. Local zero-network `animus noema cipher-selftest` AND `animus field cipher-selftest`
+    // work identically even without a profile or daemon.
+    for subcmd in ["noema", "field"] {
+        let selftest_out = Command::new(animus_bin())
+            .env_remove("HOME")
+            .args([subcmd, "cipher-selftest"])
+            .output()
+            .expect("execute cipher-selftest");
+        assert!(
+            selftest_out.status.success(),
+            "subcmd={subcmd} stderr: {}",
+            String::from_utf8_lossy(&selftest_out.stderr)
+        );
+        let selftest_json: serde_json::Value =
+            serde_json::from_slice(&selftest_out.stdout).unwrap();
+        assert_eq!(selftest_json["protocol"], "noema-cipher/v1");
+        assert_eq!(selftest_json["allPassed"], true);
+        assert_eq!(selftest_json["ratchetRoundsCompleted"], 20);
+        assert!(selftest_json["dhRatchetRotations"].as_u64().unwrap() >= 2);
+        assert_eq!(selftest_json["attacksBlocked"].as_array().unwrap().len(), 5);
+    }
 
     // 2. End-to-end mock daemon verification for topology, spawn, promote, retire, and mitosis.
     let golden_raw = fs::read_to_string(
@@ -940,7 +944,7 @@ async fn cli_v03_noema_subcommands_and_cipher_selftest() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        for _ in 0..5 {
+        for _ in 0..6 {
             if let Ok((mut sock, _)) = listener.accept().await {
                 let mut buf = vec![0u8; 8192];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
@@ -998,7 +1002,20 @@ async fn cli_v03_noema_subcommands_and_cipher_selftest() {
         String::from_utf8_lossy(&topo.stderr)
     );
     let topo_json: serde_json::Value = serde_json::from_slice(&topo.stdout).unwrap();
+    assert_eq!(topo_json["entityName"], "Animus");
     assert_eq!(topo_json["primeLocusId"], "locus-prime-01");
+
+    let field_topo = run_cli(&home, &["--channel", "dev", "field", "topology"], &[]);
+    assert!(
+        field_topo.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&field_topo.stderr)
+    );
+    let field_topo_text = String::from_utf8_lossy(&field_topo.stdout);
+    assert!(
+        field_topo_text.contains("Animus Field "),
+        "expected 'Animus Field' heading in CLI output, got: {field_topo_text}"
+    );
 
     let spawn = run_cli(
         &home,
