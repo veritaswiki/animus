@@ -1,0 +1,18 @@
+# Android / Gradle build outputs and local secrets
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+captures/
+.cxx/

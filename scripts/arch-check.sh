@@ -891,6 +891,17 @@ def gate_7_version_ssot() -> list[str]:
                 f"{rel(a2a_ts)}:{ln}: ANIMUS_VERSION mismatch: got '{m.group(1)}', expected '{ws_ver}'"
             )
 
+    # 6. Android Kotlin client: android/app/build.gradle.kts versionName
+    android_gradle = REPO_ROOT / "android/app/build.gradle.kts"
+    if android_gradle.is_file():
+        ln, m = find_line(android_gradle, r'versionName\s*=\s*"([^"]+)"')
+        if not m:
+            violations.append(f"{rel(android_gradle)}:1: missing `versionName = \"...\"`")
+        elif m.group(1) != ws_ver:
+            violations.append(
+                f"{rel(android_gradle)}:{ln}: versionName mismatch: got '{m.group(1)}', expected '{ws_ver}' (from Cargo.toml)"
+            )
+
     return violations
 
 
@@ -930,6 +941,11 @@ def gate_8_god_file_limit() -> list[str]:
 
     for p in sorted((REPO_ROOT / "web/app/public").rglob("*.js")):
         scanned[rel(p)] = len(p.read_text(encoding="utf-8").splitlines())
+
+    android_src = REPO_ROOT / "android/app/src/main"
+    if android_src.is_dir():
+        for p in sorted(android_src.rglob("*.kt")):
+            scanned[rel(p)] = len(p.read_text(encoding="utf-8").splitlines())
 
     for f_rel, prod_loc in sorted(scanned.items()):
         limit = RATCHET_CEILINGS.get(f_rel, DEFAULT_LIMIT)
