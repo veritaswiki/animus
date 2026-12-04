@@ -39,8 +39,8 @@ pub use publisher::{
 pub use scanner::{SelfCritiqueInput, SelfCritiqueScanner};
 pub use ui_visual_gate::{
     extract_diff_changed_paths, format_ui_visual_audit_section, touches_ui_surface,
-    validate_ui_visual_audit, UiVisualAuditEvidence, MAX_UI_VISUAL_AUDIT_ROUNDS,
-    REQUIRED_UI_THEMES, REQUIRED_UI_VIEWPORTS,
+    validate_ui_visual_audit, validate_ui_visual_audit_v2, UiVisualAuditEvidence,
+    MAX_UI_VISUAL_AUDIT_ROUNDS, REQUIRED_UI_LOCALES, REQUIRED_UI_THEMES, REQUIRED_UI_VIEWPORTS,
 };
 
 /// Filename for persisted autonomous self-PR execution runs inside `<profile>/evolution/`.
@@ -1002,11 +1002,14 @@ mod tests {
                 "390x844".to_string(),
             ],
             themes: vec!["dark".to_string(), "light".to_string()],
+            locales: vec!["zh-CN".to_string(), "en".to_string()],
             screenshot_paths: vec![
                 "artifacts/1440x900-dark.png".to_string(),
                 "artifacts/390x844-light.png".to_string(),
             ],
             interactive_checks_passed: true,
+            break_ui_checked: true,
+            bundle_budget_passed: true,
             p0_count: 0,
             p1_count: 0,
             p2_count: 0,

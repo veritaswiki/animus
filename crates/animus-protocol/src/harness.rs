@@ -284,6 +284,24 @@ pub enum DagNodeState {
     Skipped,
 }
 
+/// Single structured step inside a [`DaemonStreamEvent::ToolActivityGroup`] timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolActivityStep {
+    pub step_id: String,
+    /// Canonical tool category: `"read"` | `"edit"` | `"exec"` | `"test"` | `"search"` | `"mesh"`.
+    pub category: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Canonical step state: `"running"` | `"completed"` | `"failed"` | `"awaiting_approval"`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_summary: Option<String>,
+    pub duration_ms: u64,
+}
+
 /// Unified streaming event envelope emitted by `animus-daemon` over UDS, HTTP/2+SSE,
 /// MyGo `*mygo.Channel[T]`, and the `app.animus.wiki` A2A Relay.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -349,6 +367,36 @@ pub enum DaemonStreamEvent {
         session_id: Option<String>,
         code: String,
         message: String,
+    },
+    /// Incremental reasoning / thinking token stream for a turn.
+    ThinkingDelta {
+        session_id: String,
+        turn_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phase_label: Option<String>,
+        delta: String,
+        elapsed_ms: u64,
+    },
+    /// Compact Layer-1 summary emitted when a turn's reasoning phase concludes.
+    ThinkingSummary {
+        session_id: String,
+        turn_id: String,
+        summary: String,
+        duration_ms: u64,
+        full_text_len: usize,
+    },
+    /// Grouped semantic tool-execution timeline emitted for progressive Layer-2/3 UI disclosure.
+    ToolActivityGroup {
+        session_id: String,
+        turn_id: String,
+        group_id: String,
+        status: String,
+        semantic_label: String,
+        completed_count: u32,
+        total_count: u32,
+        duration_ms: u64,
+        #[serde(default)]
+        steps: Vec<ToolActivityStep>,
     },
 }
 
@@ -452,5 +500,73 @@ mod tests {
         let encoded = serde_json::to_string(&event).unwrap();
         let decoded: DaemonStreamEvent = serde_json::from_str(&encoded).unwrap();
         assert_eq!(event, decoded);
+    }
+
+    #[test]
+    fn structured_thinking_and_tool_activity_events_roundtrip_with_snake_case_tags() {
+        let thinking_delta = DaemonStreamEvent::ThinkingDelta {
+            session_id: "sess-1".to_string(),
+            turn_id: "sess-1:turn-1".to_string(),
+            phase_label: Some("Inspecting protocol contracts".to_string()),
+            delta: "Comparing serde tags across Rust, Go, and TypeScript.".to_string(),
+            elapsed_ms: 185,
+        };
+        let encoded_delta = serde_json::to_string(&thinking_delta).unwrap();
+        assert!(encoded_delta.contains("\"event\":\"thinking_delta\""));
+        assert!(encoded_delta.contains("\"turn_id\":\"sess-1:turn-1\""));
+        assert!(encoded_delta.contains("\"phase_label\":\"Inspecting protocol contracts\""));
+        let decoded_delta: DaemonStreamEvent = serde_json::from_str(&encoded_delta).unwrap();
+        assert_eq!(thinking_delta, decoded_delta);
+
+        let thinking_summary = DaemonStreamEvent::ThinkingSummary {
+            session_id: "sess-1".to_string(),
+            turn_id: "sess-1:turn-1".to_string(),
+            summary: "Verified protocol tag compatibility across all clients.".to_string(),
+            duration_ms: 940,
+            full_text_len: 312,
+        };
+        let encoded_summary = serde_json::to_string(&thinking_summary).unwrap();
+        assert!(encoded_summary.contains("\"event\":\"thinking_summary\""));
+        let decoded_summary: DaemonStreamEvent = serde_json::from_str(&encoded_summary).unwrap();
+        assert_eq!(thinking_summary, decoded_summary);
+
+        let group = DaemonStreamEvent::ToolActivityGroup {
+            session_id: "sess-1".to_string(),
+            turn_id: "sess-1:turn-1".to_string(),
+            group_id: "grp-1".to_string(),
+            status: "completed".to_string(),
+            semantic_label: "Read 1 file, ran 1 test".to_string(),
+            completed_count: 2,
+            total_count: 2,
+            duration_ms: 620,
+            steps: vec![
+                ToolActivityStep {
+                    step_id: "step-1".to_string(),
+                    category: "read".to_string(),
+                    title: "Read daemon_api.rs".to_string(),
+                    target: Some("crates/animus-protocol/src/daemon_api.rs".to_string()),
+                    status: "completed".to_string(),
+                    exit_code: None,
+                    diff_summary: None,
+                    duration_ms: 45,
+                },
+                ToolActivityStep {
+                    step_id: "step-2".to_string(),
+                    category: "test".to_string(),
+                    title: "Run cargo test -p animus-protocol".to_string(),
+                    target: Some("animus-protocol".to_string()),
+                    status: "completed".to_string(),
+                    exit_code: Some(0),
+                    diff_summary: Some("+48 -0".to_string()),
+                    duration_ms: 575,
+                },
+            ],
+        };
+        let encoded_group = serde_json::to_string(&group).unwrap();
+        assert!(encoded_group.contains("\"event\":\"tool_activity_group\""));
+        assert!(encoded_group.contains("\"step_id\":\"step-1\""));
+        assert!(!encoded_group.contains("\"exit_code\":null"));
+        let decoded_group: DaemonStreamEvent = serde_json::from_str(&encoded_group).unwrap();
+        assert_eq!(group, decoded_group);
     }
 }

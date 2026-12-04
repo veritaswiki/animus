@@ -97,6 +97,49 @@ components:
       properties:
         actionId: { type: string, minLength: 1 }
         payload: { type: object }
+    UiLanguage:
+      type: string
+      enum: [system, zh-CN, en]
+      default: system
+    ThinkingDisplayMode:
+      type: string
+      enum: [auto_collapse, always_hide, always_expand]
+      default: auto_collapse
+    UiThemeMode:
+      type: string
+      enum: [system, dark, light]
+      default: system
+    UiPreferences:
+      type: object
+      description: Channel-isolated UI preferences persisted in `<profile>/preferences.json` (`0600`).
+      required: [language, thinkingDisplay, theme, inspectorVisible]
+      properties:
+        language: { $ref: "#/components/schemas/UiLanguage" }
+        thinkingDisplay: { $ref: "#/components/schemas/ThinkingDisplayMode" }
+        theme: { $ref: "#/components/schemas/UiThemeMode" }
+        inspectorVisible: { type: boolean, default: true }
+        updatedAt: { type: string, format: date-time }
+    UiPreferencesPatch:
+      type: object
+      description: Partial update payload for `PATCH /api/v1/preferences`.
+      properties:
+        language: { $ref: "#/components/schemas/UiLanguage" }
+        thinkingDisplay: { $ref: "#/components/schemas/ThinkingDisplayMode" }
+        theme: { $ref: "#/components/schemas/UiThemeMode" }
+        inspectorVisible: { type: boolean }
+    ToolActivityStep:
+      type: object
+      description: Single structured step inside a `tool_activity_group` SSE stream event.
+      required: [step_id, category, title, status, duration_ms]
+      properties:
+        step_id: { type: string, minLength: 1 }
+        category: { type: string, enum: [read, edit, exec, test, search, mesh] }
+        title: { type: string }
+        target: { type: string }
+        status: { type: string, enum: [running, completed, failed, awaiting_approval] }
+        exit_code: { type: integer }
+        diff_summary: { type: string }
+        duration_ms: { type: integer, minimum: 0 }
     AcpProviderKind:
       type: string
       enum: [antigravity, claude-code, codex, pi, opencode, custom]
@@ -889,6 +932,67 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
+        "403":
+          description: Blocked by DNS-rebinding or cross-origin CSRF guard
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/preferences:
+    get:
+      operationId: getPreferences
+      summary: Read channel-isolated UI preferences (`<profile>/preferences.json`)
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      responses:
+        "200":
+          description: Active UI preferences (or channel defaults if not yet customized)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UiPreferences"
+        "401":
+          description: Missing or invalid per-boot Bearer token when local auth is required
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: Blocked by DNS-rebinding or cross-origin CSRF guard
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+    patch:
+      operationId: patchPreferences
+      summary: Atomically merge and persist partial UI preference updates (`0600` per channel profile)
+      parameters:
+        - $ref: "#/components/parameters/TraceparentHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UiPreferencesPatch"
+      responses:
+        "200":
+          description: Updated channel-isolated UI preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UiPreferences"
+        "400":
+          description: Malformed JSON or invalid preference enum value
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "401":
+          description: Missing or invalid per-boot Bearer token when local auth is required
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
         "403":
           description: Blocked by DNS-rebinding or cross-origin CSRF guard
           content:

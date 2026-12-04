@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::a2a::HubApprovalAttestation;
 use crate::ai_memory::{CausalMemoryEdge, SkillIndexEntry};
 use crate::channel::Channel;
+pub use crate::harness::{DaemonStreamEvent, ToolActivityStep};
 use crate::mesh::{AcpProviderKind, MeshAgentDescriptor, MeshHostSummary};
 use crate::self_improve::SelfPrRun;
 
@@ -221,6 +222,104 @@ pub struct SelfImproveResponse {
     pub dry_run: bool,
 }
 
+/// Preferred UI locale persisted per isolated channel profile (`<profile>/preferences.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum UiLanguage {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    #[serde(rename = "en")]
+    En,
+}
+
+/// Controls progressive disclosure of model thinking / reasoning streams in Animus UI clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingDisplayMode {
+    #[default]
+    AutoCollapse,
+    AlwaysHide,
+    AlwaysExpand,
+}
+
+/// Preferred color theme persisted per isolated channel profile (`<profile>/preferences.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiThemeMode {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+const fn default_inspector_visible() -> bool {
+    true
+}
+
+/// Channel-isolated user UI preferences returned by `GET /api/v1/preferences` and
+/// updated via `PATCH /api/v1/preferences`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPreferences {
+    #[serde(default)]
+    pub language: UiLanguage,
+    #[serde(default)]
+    pub thinking_display: ThinkingDisplayMode,
+    #[serde(default)]
+    pub theme: UiThemeMode,
+    #[serde(default = "default_inspector_visible")]
+    pub inspector_visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            language: UiLanguage::System,
+            thinking_display: ThinkingDisplayMode::AutoCollapse,
+            theme: UiThemeMode::System,
+            inspector_visible: true,
+            updated_at: None,
+        }
+    }
+}
+
+impl UiPreferences {
+    /// Applies a partial [`UiPreferencesPatch`] in place and stamps `updated_at`.
+    pub fn apply_patch(&mut self, patch: &UiPreferencesPatch, updated_at: String) {
+        if let Some(language) = patch.language {
+            self.language = language;
+        }
+        if let Some(thinking_display) = patch.thinking_display {
+            self.thinking_display = thinking_display;
+        }
+        if let Some(theme) = patch.theme {
+            self.theme = theme;
+        }
+        if let Some(inspector_visible) = patch.inspector_visible {
+            self.inspector_visible = inspector_visible;
+        }
+        self.updated_at = Some(updated_at);
+    }
+}
+
+/// Partial update request payload for `PATCH /api/v1/preferences`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPreferencesPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<UiLanguage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_display: Option<ThinkingDisplayMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<UiThemeMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspector_visible: Option<bool>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +354,50 @@ mod tests {
         assert!(encoded.contains("\"diffSha256\":"));
         let back: ApprovalDecideRequest = serde_json::from_str(&encoded).unwrap();
         assert_eq!(req, back);
+    }
+
+    #[test]
+    fn ui_preferences_defaults_camel_case_and_partial_patch() {
+        let mut prefs = UiPreferences::default();
+        assert_eq!(prefs.language, UiLanguage::System);
+        assert_eq!(prefs.thinking_display, ThinkingDisplayMode::AutoCollapse);
+        assert_eq!(prefs.theme, UiThemeMode::System);
+        assert!(prefs.inspector_visible);
+        assert!(prefs.updated_at.is_none());
+
+        let default_json = serde_json::to_string(&prefs).unwrap();
+        assert!(default_json.contains("\"language\":\"system\""));
+        assert!(default_json.contains("\"thinkingDisplay\":\"auto_collapse\""));
+        assert!(default_json.contains("\"theme\":\"system\""));
+        assert!(default_json.contains("\"inspectorVisible\":true"));
+        assert!(!default_json.contains("\"updatedAt\""));
+
+        let empty_decoded: UiPreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty_decoded, UiPreferences::default());
+
+        let patch: UiPreferencesPatch = serde_json::from_str(
+            r#"{"language":"zh-CN","thinkingDisplay":"always_expand","theme":"dark","inspectorVisible":false}"#,
+        )
+        .unwrap();
+        prefs.apply_patch(&patch, "2026-06-01T12:00:00.000Z".to_string());
+        assert_eq!(prefs.language, UiLanguage::ZhCn);
+        assert_eq!(prefs.thinking_display, ThinkingDisplayMode::AlwaysExpand);
+        assert_eq!(prefs.theme, UiThemeMode::Dark);
+        assert!(!prefs.inspector_visible);
+        assert_eq!(
+            prefs.updated_at.as_deref(),
+            Some("2026-06-01T12:00:00.000Z")
+        );
+
+        let partial: UiPreferencesPatch =
+            serde_json::from_str(r#"{"language":"en","thinkingDisplay":"always_hide"}"#).unwrap();
+        prefs.apply_patch(&partial, "2026-06-01T12:05:00.000Z".to_string());
+        assert_eq!(prefs.language, UiLanguage::En);
+        assert_eq!(prefs.thinking_display, ThinkingDisplayMode::AlwaysHide);
+        assert_eq!(prefs.theme, UiThemeMode::Dark);
+        assert!(!prefs.inspector_visible);
+
+        assert!(serde_json::from_str::<UiPreferencesPatch>(r#"{"language":"fr"}"#).is_err());
+        assert!(serde_json::from_str::<UiPreferencesPatch>(r#"{"theme":"neon"}"#).is_err());
     }
 }

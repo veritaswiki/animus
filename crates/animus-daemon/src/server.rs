@@ -26,8 +26,9 @@ use crate::a2a::{
 };
 use crate::api::{
     create_approval, create_session, decide_approval, get_artifact, get_health, get_healthz,
-    get_ops_status, get_session, handle_hook, list_approvals, list_sessions, post_artifact_action,
-    post_ops_action, prompt_session, rollover_session, set_session_genui_mode, stream_events,
+    get_ops_status, get_preferences, get_session, handle_hook, list_approvals, list_sessions,
+    patch_preferences, post_artifact_action, post_ops_action, prompt_session, rollover_session,
+    set_session_genui_mode, stream_events,
 };
 use crate::error::DaemonError;
 use crate::hot_reload::post_hot_reload;
@@ -58,6 +59,10 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/mcp", post(handle_mcp_post).delete(handle_mcp_delete))
         // Desktop / Web Control API
         .route("/api/v1/health", get(get_health))
+        .route(
+            "/api/v1/preferences",
+            get(get_preferences).patch(patch_preferences),
+        )
         .route("/api/v1/sessions", get(list_sessions).post(create_session))
         .route("/api/v1/sessions/{id}", get(get_session))
         .route("/api/v1/sessions/{id}/prompt", post(prompt_session))

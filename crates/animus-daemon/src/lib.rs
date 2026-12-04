@@ -19,6 +19,7 @@ mod mesh_dispatch;
 mod mesh_transport;
 pub mod noema;
 pub mod ops;
+pub mod preferences;
 pub mod relay;
 pub mod security_mw;
 pub mod server;
@@ -56,6 +57,9 @@ pub use noema::{MitosisHotUpgradeOrchestrator, NoemaFieldSupervisor};
 pub use ops::{
     build_ops_status, execute_ops_action, is_strict_semver_release_tag,
     validate_stable_signed_release, OpsActionRequest, OpsActionResponse, OpsStatusResponse,
+};
+pub use preferences::{
+    load_preferences, patch_preferences, preferences_path, save_preferences, PREFERENCES_FILENAME,
 };
 pub use relay::{
     compute_reconnect_backoff_ms, validate_relay_url, DisconnectReason, RelayConnector,

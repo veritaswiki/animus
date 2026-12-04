@@ -299,6 +299,60 @@
       "session_id": "sess-golden-001"
     }
   ],
+  "thinkingDelta": {
+    "delta": "Checking snake_case stream tags and camelCase preference fields.",
+    "elapsed_ms": 180,
+    "event": "thinking_delta",
+    "phase_label": "Auditing golden contract parity",
+    "session_id": "sess-golden-001",
+    "turn_id": "sess-golden-001:turn-1"
+  },
+  "thinkingSummary": {
+    "duration_ms": 920,
+    "event": "thinking_summary",
+    "full_text_len": 384,
+    "session_id": "sess-golden-001",
+    "summary": "Verified backwards-compatible stream & preferences wire contracts.",
+    "turn_id": "sess-golden-001:turn-1"
+  },
+  "toolActivityGroup": {
+    "completed_count": 2,
+    "duration_ms": 740,
+    "event": "tool_activity_group",
+    "group_id": "grp-golden-001",
+    "semantic_label": "Read 1 file, ran 1 test",
+    "session_id": "sess-golden-001",
+    "status": "completed",
+    "steps": [
+      {
+        "category": "read",
+        "duration_ms": 90,
+        "status": "completed",
+        "step_id": "step-golden-01",
+        "target": "crates/animus-protocol/src/daemon_api.rs",
+        "title": "Inspect daemon_api.rs"
+      },
+      {
+        "category": "test",
+        "diff_summary": "+48 -0",
+        "duration_ms": 650,
+        "exit_code": 0,
+        "status": "completed",
+        "step_id": "step-golden-02",
+        "target": "animus-protocol",
+        "title": "Verify golden contracts"
+      }
+    ],
+    "total_count": 2,
+    "turn_id": "sess-golden-001:turn-1"
+  },
+  "uiPreferences": {
+    "inspectorVisible": true,
+    "language": "zh-CN",
+    "theme": "dark",
+    "thinkingDisplay": "auto_collapse",
+    "updatedAt": "2026-06-01T12:00:00.000Z"
+  },
   "widgetActionRequest": {
     "actionId": "approve:prop-golden-001",
     "payload": {

@@ -1,11 +1,13 @@
-//! Permanent fail-closed UI/UX visual audit gate for autonomous self-improvement runs.
+//! Permanent fail-closed UI/UX visual & quality audit gate for autonomous self-improvement runs.
 //!
 //! Any autonomous patch touching UI surfaces (`web/`, `desktop/`, `genui` / `generative_ui`)
-//! MUST provide [`UiVisualAuditEvidence`] covering the full 3-viewport (`1440x900`, `1024x768`,
-//! `390x844`) × 2-theme (`dark`, `light`) matrix, non-empty real screenshots, passing
-//! interactive checks, zero P0/P1 defects, an approved non-retired reviewer model (e.g.
-//! `gemini-4-hydrogen` / `claude-opus-5-5`), and `iteration_round` within `1..=3` (circuit
-//! breaker stops the loop after 3 rounds).
+//! MUST provide [`UiVisualAuditEvidence`] covering:
+//! - Full 3-viewport (`1440x900`, `1024x768`, `390x844`) × 2-theme (`dark`, `light`) matrix
+//! - In v2 flagship audits ([`validate_ui_visual_audit_v2`]): bilingual locale coverage
+//!   (`"zh-CN"`, `"en"`), `break_ui_checked == true`, and `bundle_budget_passed == true`
+//! - Non-empty real screenshots, passing interactive checks, zero P0/P1 defects, an approved
+//!   non-retired reviewer model (e.g. `gemini-4-hydrogen` / `claude-opus-5-5`), and
+//!   `iteration_round` within `1..=3` (circuit breaker stops the loop after 3 rounds).
 
 use std::collections::BTreeSet;
 
@@ -17,6 +19,9 @@ pub const REQUIRED_UI_VIEWPORTS: [&str; 3] = ["1440x900", "1024x768", "390x844"]
 /// Mandatory theme coverage for UI visual audits.
 pub const REQUIRED_UI_THEMES: [&str; 2] = ["dark", "light"];
 
+/// Mandatory bilingual locale coverage for v2 UI visual audits.
+pub const REQUIRED_UI_LOCALES: [&str; 2] = ["zh-CN", "en"];
+
 /// Maximum allowed self-iteration rounds before tripping the UI visual circuit breaker.
 pub const MAX_UI_VISUAL_AUDIT_ROUNDS: u8 = 3;
 
@@ -27,7 +32,8 @@ const RETIRED_REVIEWER_MODEL_PATTERNS: [&str; 3] = [
     "deepseek-v4-flash",
 ];
 
-/// Structured evidence of a multi-viewport × dual-theme real screenshot & interactive UI audit.
+/// Structured evidence of a multi-viewport × dual-theme × bilingual real screenshot,
+/// interactive flow, `break-ui` stress check, and bundle-budget UI audit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiVisualAuditEvidence {
@@ -39,11 +45,20 @@ pub struct UiVisualAuditEvidence {
     /// Verified themes (must cover `"dark"`, `"light"`).
     #[serde(default)]
     pub themes: Vec<String>,
+    /// Verified UI locales (must cover `"zh-CN"` and `"en"` whenever populated, and always in v2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locales: Vec<String>,
     /// Captured real PNG screenshot paths or artifact references (must be non-empty).
     #[serde(default)]
     pub screenshot_paths: Vec<String>,
     /// Whether interactive user-flow checks succeeded on the live rendered UI.
     pub interactive_checks_passed: bool,
+    /// Whether extreme dirty-data (`break-ui`) overflow/wrapping stress checks passed.
+    #[serde(default)]
+    pub break_ui_checked: bool,
+    /// Whether frontend bundle-size budget assertions passed.
+    #[serde(default)]
+    pub bundle_budget_passed: bool,
     /// Blocking P0 visual/UX defects remaining (must be `0`).
     pub p0_count: u32,
     /// Blocking P1 visual/UX defects remaining (must be `0`).
@@ -96,6 +111,11 @@ pub fn extract_diff_changed_paths(unified_diff: &str) -> Vec<String> {
 }
 
 /// Fail-closed validation of [`UiVisualAuditEvidence`] prior to opening a UI-touching PR.
+///
+/// Backwards-compatible with legacy v1 evidence where `locales` is empty; whenever `locales`
+/// is non-empty, both `"zh-CN"` and `"en"` must be covered. For flagship v2 audits enforcing
+/// mandatory bilingual coverage, `break-ui` stress checks, and frontend bundle budgets, use
+/// [`validate_ui_visual_audit_v2`].
 pub fn validate_ui_visual_audit(evidence: Option<&UiVisualAuditEvidence>) -> Result<(), String> {
     let Some(ev) = evidence else {
         return Err(
@@ -163,6 +183,10 @@ pub fn validate_ui_visual_audit(evidence: Option<&UiVisualAuditEvidence>) -> Res
         ));
     }
 
+    if !ev.locales.is_empty() {
+        validate_required_locales(&ev.locales)?;
+    }
+
     let valid_screenshots = ev
         .screenshot_paths
         .iter()
@@ -186,6 +210,56 @@ pub fn validate_ui_visual_audit(evidence: Option<&UiVisualAuditEvidence>) -> Res
     Ok(())
 }
 
+/// Fail-closed v2 validation enforcing all v1 checks plus bilingual (`"zh-CN"` + `"en"`) locale
+/// coverage, `break_ui_checked == true`, and `bundle_budget_passed == true`.
+pub fn validate_ui_visual_audit_v2(evidence: Option<&UiVisualAuditEvidence>) -> Result<(), String> {
+    validate_ui_visual_audit(evidence)?;
+    let Some(ev) = evidence else {
+        return Err(
+            "UI visual audit evidence missing for UI-touching patch (fail-closed v2 gate)"
+                .to_string(),
+        );
+    };
+
+    validate_required_locales(&ev.locales)?;
+
+    if !ev.break_ui_checked {
+        return Err(
+            "UI visual audit v2 requires break_ui_checked == true (extreme dirty-data stress verification)"
+                .to_string(),
+        );
+    }
+
+    if !ev.bundle_budget_passed {
+        return Err(
+            "UI visual audit v2 requires bundle_budget_passed == true (frontend size budget assertion)"
+                .to_string(),
+        );
+    }
+
+    Ok(())
+}
+
+fn validate_required_locales(locales: &[String]) -> Result<(), String> {
+    let normalized_locales: BTreeSet<String> = locales
+        .iter()
+        .map(|l| normalize_locale(l))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let missing_locales: Vec<&str> = REQUIRED_UI_LOCALES
+        .iter()
+        .copied()
+        .filter(|req| !normalized_locales.contains(*req))
+        .collect();
+    if !missing_locales.is_empty() {
+        return Err(format!(
+            "UI visual audit missing required locale(s): {}",
+            missing_locales.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 /// Renders the visual audit evidence summary appended to the PR evidence card.
 pub fn format_ui_visual_audit_section(ev: &UiVisualAuditEvidence) -> String {
     let screenshots = ev
@@ -193,7 +267,7 @@ pub fn format_ui_visual_audit_section(ev: &UiVisualAuditEvidence) -> String {
         .iter()
         .filter(|p| !p.trim().is_empty())
         .count();
-    format!(
+    let mut out = format!(
         "\n### UI Visual Audit Gate (PASS)\n\
          - **Reviewer Model**: `{}`\n\
          - **Viewport × Theme Matrix**: `[{}]` × `[{}]`\n\
@@ -213,7 +287,22 @@ pub fn format_ui_visual_audit_section(ev: &UiVisualAuditEvidence) -> String {
         ev.p0_count,
         ev.p1_count,
         ev.p2_count,
-    )
+    );
+    if !ev.locales.is_empty() {
+        out.push_str(&format!("- **Locales**: `[{}]`\n", ev.locales.join(", ")));
+    }
+    if ev.break_ui_checked || ev.bundle_budget_passed {
+        out.push_str(&format!(
+            "- **Break-UI Stress Check**: `{}` | **Bundle Budget**: `{}`\n",
+            if ev.break_ui_checked { "PASS" } else { "FAIL" },
+            if ev.bundle_budget_passed {
+                "PASS"
+            } else {
+                "FAIL"
+            },
+        ));
+    }
+    out
 }
 
 fn normalize_viewport(raw: &str) -> String {
@@ -221,4 +310,105 @@ fn normalize_viewport(raw: &str) -> String {
         .to_ascii_lowercase()
         .replace('×', "x")
         .replace(' ', "")
+}
+
+fn normalize_locale(raw: &str) -> String {
+    let compact = raw.trim().replace('_', "-").to_ascii_lowercase();
+    match compact.as_str() {
+        "zh-cn" => "zh-CN".to_string(),
+        "en" | "en-us" => "en".to_string(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_v2_evidence() -> UiVisualAuditEvidence {
+        UiVisualAuditEvidence {
+            reviewer_model: "gemini-4-hydrogen".to_string(),
+            viewports: vec![
+                "1440x900".to_string(),
+                "1024x768".to_string(),
+                "390x844".to_string(),
+            ],
+            themes: vec!["dark".to_string(), "light".to_string()],
+            locales: vec!["zh-CN".to_string(), "en".to_string()],
+            screenshot_paths: vec![
+                "artifacts/1440x900-dark-zh-CN.png".to_string(),
+                "artifacts/390x844-light-en.png".to_string(),
+            ],
+            interactive_checks_passed: true,
+            break_ui_checked: true,
+            bundle_budget_passed: true,
+            p0_count: 0,
+            p1_count: 0,
+            p2_count: 1,
+            iteration_round: 1,
+        }
+    }
+
+    #[test]
+    fn legacy_v1_json_deserializes_with_defaults_and_passes_v1_but_fails_v2() {
+        let legacy_json = r#"{
+            "reviewerModel": "gemini-4-hydrogen",
+            "viewports": ["1440x900", "1024x768", "390x844"],
+            "themes": ["dark", "light"],
+            "screenshotPaths": ["artifacts/1440x900-dark.png"],
+            "interactiveChecksPassed": true,
+            "p0Count": 0,
+            "p1Count": 0,
+            "p2Count": 0,
+            "iterationRound": 1
+        }"#;
+        let ev: UiVisualAuditEvidence = serde_json::from_str(legacy_json).unwrap();
+        assert!(ev.locales.is_empty());
+        assert!(!ev.break_ui_checked);
+        assert!(!ev.bundle_budget_passed);
+        assert!(validate_ui_visual_audit(Some(&ev)).is_ok());
+
+        let v2_err = validate_ui_visual_audit_v2(Some(&ev)).unwrap_err();
+        assert!(v2_err.contains("zh-CN"));
+        assert!(v2_err.contains("en"));
+    }
+
+    #[test]
+    fn partial_locales_fail_closed_in_both_v1_and_v2() {
+        let mut ev = sample_v2_evidence();
+        ev.locales = vec!["en".to_string()];
+
+        let v1_err = validate_ui_visual_audit(Some(&ev)).unwrap_err();
+        assert!(v1_err.contains("zh-CN"));
+
+        let v2_err = validate_ui_visual_audit_v2(Some(&ev)).unwrap_err();
+        assert!(v2_err.contains("zh-CN"));
+    }
+
+    #[test]
+    fn v2_enforces_bilingual_locales_break_ui_and_bundle_budget() {
+        let ok = sample_v2_evidence();
+        assert!(validate_ui_visual_audit(Some(&ok)).is_ok());
+        assert!(validate_ui_visual_audit_v2(Some(&ok)).is_ok());
+
+        let mut no_break_ui = sample_v2_evidence();
+        no_break_ui.break_ui_checked = false;
+        let err = validate_ui_visual_audit_v2(Some(&no_break_ui)).unwrap_err();
+        assert!(err.contains("break_ui_checked"));
+
+        let mut no_budget = sample_v2_evidence();
+        no_budget.bundle_budget_passed = false;
+        let err = validate_ui_visual_audit_v2(Some(&no_budget)).unwrap_err();
+        assert!(err.contains("bundle_budget_passed"));
+
+        let mut case_variant_locales = sample_v2_evidence();
+        case_variant_locales.locales = vec!["zh_cn".to_string(), "EN".to_string()];
+        assert!(validate_ui_visual_audit_v2(Some(&case_variant_locales)).is_ok());
+
+        let rendered = format_ui_visual_audit_section(&ok);
+        assert!(rendered.contains("Locales"));
+        assert!(rendered.contains("zh-CN, en"));
+        assert!(rendered.contains("Break-UI Stress Check"));
+        assert!(rendered.contains("Bundle Budget"));
+    }
 }
