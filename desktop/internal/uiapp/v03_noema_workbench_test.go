@@ -235,7 +235,10 @@ func TestV03NoemaWorkbenchLiveDaemonIntegration(t *testing.T) {
 		mu.Lock()
 		ok := len(spawnCounts) == 1 && spawnCounts[0] == 5
 		mu.Unlock()
-		return ok && !studio.noemaBusy
+		studio.headlessMu.Lock()
+		busy := studio.noemaBusy
+		studio.headlessMu.Unlock()
+		return ok && !busy
 	})
 	tt.Frame()
 
@@ -246,7 +249,10 @@ func TestV03NoemaWorkbenchLiveDaemonIntegration(t *testing.T) {
 		mu.Lock()
 		ok := len(promotedPaths) == 1
 		mu.Unlock()
-		return ok && !studio.noemaBusy
+		studio.headlessMu.Lock()
+		busy := studio.noemaBusy
+		studio.headlessMu.Unlock()
+		return ok && !busy
 	})
 	tt.Frame()
 
