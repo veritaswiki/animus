@@ -67,6 +67,9 @@ impl From<animus_core::CoreError> for DaemonError {
             animus_core::CoreError::RollbackUnavailable(msg) => Self::Conflict(msg),
             animus_core::CoreError::ProposalNotFound(id) => Self::NotFound(id),
             animus_core::CoreError::ProposalBlocked { .. } => Self::Conflict(err.to_string()),
+            animus_core::CoreError::NoemaLineage(msg)
+            | animus_core::CoreError::NoemaCipherRejected(msg) => Self::Forbidden(msg),
+            animus_core::CoreError::NoemaCrypto(msg) => Self::Crypto(msg),
             other => Self::Core(other.to_string()),
         }
     }

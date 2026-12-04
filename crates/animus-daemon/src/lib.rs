@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod mesh;
 mod mesh_dispatch;
 mod mesh_transport;
+pub mod noema;
 pub mod ops;
 pub mod relay;
 pub mod security_mw;
@@ -51,6 +52,7 @@ pub use mcp::{
     MAX_CONTROL_PLANE_SCHEMA_TOKENS,
 };
 pub use mesh::{dispatch_local_mesh, dispatch_mesh_request, MeshRegistry, MAX_MESH_REMOTE_HOSTS};
+pub use noema::{MitosisHotUpgradeOrchestrator, NoemaFieldSupervisor};
 pub use ops::{
     build_ops_status, execute_ops_action, is_strict_semver_release_tag,
     validate_stable_signed_release, OpsActionRequest, OpsActionResponse, OpsStatusResponse,
@@ -181,6 +183,7 @@ where
     if let Some(task) = relay_task {
         let _ = task.await;
     }
+    state.noema.shutdown_all().await;
     acp_pool.shutdown().await;
     running.shutdown().await;
     Ok(())

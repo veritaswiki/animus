@@ -35,6 +35,10 @@ use crate::mcp::{handle_mcp_delete, handle_mcp_post};
 use crate::mesh::{
     get_mesh_host_agents, get_mesh_hosts, post_mesh_dispatch, post_mesh_session_control,
 };
+use crate::noema::{
+    get_noema_topology, post_noema_envelopes, post_noema_handshake, post_noema_loci_spawn,
+    post_noema_locus_promote, post_noema_locus_retire, post_noema_mitosis,
+};
 use crate::security_mw::{
     security_and_trace_middleware, UdsTransportVerified, MAX_HTTP_BODY_BYTES,
 };
@@ -95,6 +99,20 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
             "/api/v1/evolve/self-improve",
             get(get_self_improve).post(post_self_improve),
         )
+        // v0.3.0 Project NOEMA Polycentric Field, Living Mitosis & NSRP Cipher API
+        .route("/api/v1/noema/topology", get(get_noema_topology))
+        .route("/api/v1/noema/loci/spawn", post(post_noema_loci_spawn))
+        .route(
+            "/api/v1/noema/loci/{locus_id}/promote",
+            post(post_noema_locus_promote),
+        )
+        .route(
+            "/api/v1/noema/loci/{locus_id}/retire",
+            post(post_noema_locus_retire),
+        )
+        .route("/api/v1/noema/mitosis", post(post_noema_mitosis))
+        .route("/api/v1/noema/handshake", post(post_noema_handshake))
+        .route("/api/v1/noema/envelopes", post(post_noema_envelopes))
         // Google A2A v1.0.1 Discovery + JSON-RPC 2.0 + HTTP+JSON+SSE
         .route("/.well-known/agent-card.json", get(get_agent_card))
         .route("/a2a", post(post_a2a_jsonrpc))
@@ -182,15 +200,17 @@ pub struct RunningDaemonServer {
     pub http_addr: SocketAddr,
     pub uds_path: PathBuf,
     pub token_path: PathBuf,
+    state: Arc<DaemonState>,
     shutdown_tx: watch::Sender<bool>,
     tcp_task: JoinHandle<()>,
     uds_task: JoinHandle<()>,
 }
 
 impl RunningDaemonServer {
-    /// Signals both TCP and UDS listeners to stop gracefully (bounded drain for long-lived SSE
-    /// connections) and cleans up the socket and per-boot token files.
+    /// Signals both TCP and UDS listeners (plus spawned NOEMA child loci) to stop gracefully
+    /// and cleans up the socket and per-boot token files.
     pub async fn shutdown(self) {
+        self.state.noema.shutdown_all().await;
         let _ = self.shutdown_tx.send(true);
         let drain = std::time::Duration::from_secs(2);
         let tcp = self.tcp_task;
@@ -240,6 +260,13 @@ pub async fn start_dual_server(
     let uds_listener = UnixListener::bind(&uds_path)?;
     set_file_mode_0600(&uds_path)?;
     let expected_uid = resolve_owner_uid_safe(&uds_path)?;
+
+    // Update Prime locus bind_addr to the actual bound loopback socket (important when `:0`).
+    let prime_id = state.noema.prime_locus_id().await;
+    if let Some(prime_node) = state.noema.get_locus(&prime_id).await {
+        let mut st = prime_node.state.write().await;
+        st.bind_addr = Some(http_addr.to_string());
+    }
 
     // Spawn TCP Axum server
     let tcp_router = router.clone();
@@ -316,6 +343,7 @@ pub async fn start_dual_server(
         http_addr,
         uds_path,
         token_path,
+        state,
         shutdown_tx,
         tcp_task,
         uds_task,

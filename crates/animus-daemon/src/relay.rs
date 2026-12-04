@@ -254,6 +254,7 @@ impl RelayConnector {
             .map_err(|e| DaemonError::Internal(e.message))?;
 
         let local_agents = self.state.mesh.local_agents_snapshot(&self.state).await;
+        let noema_snapshot = self.state.noema.topology_snapshot().await;
         let verify_env = RelayEnvelope::v1(RelayFrame::AuthVerify {
             harness_id: self.config.harness_id.clone(),
             channel: self.state.spec.channel,
@@ -262,7 +263,13 @@ impl RelayConnector {
             sig,
             agent_card: Box::new(card.clone()),
         });
-        send_relay_envelope_with_agents(&mut ws_sink, &verify_env, &local_agents).await?;
+        send_relay_envelope_with_metadata(
+            &mut ws_sink,
+            &verify_env,
+            &local_agents,
+            Some(&noema_snapshot),
+        )
+        .await?;
 
         // Step 3: Receive `auth.ok` and apply Epoch Fencing.
         let ok_msg = tokio::time::timeout(handshake_timeout, ws_source.next())
@@ -325,15 +332,23 @@ impl RelayConnector {
             daemon_version: ANIMUS_VERSION.to_string(),
         };
         let latest_agents = self.state.mesh.local_agents_snapshot(&self.state).await;
-        let _ = send_relay_envelope_with_agents(
+        let latest_noema = self.state.noema.topology_snapshot().await;
+        let _ = send_relay_envelope_with_metadata(
             &mut ws_sink,
             &RelayEnvelope::v1(RelayFrame::CardUpdate {
                 agent_card: Box::new(card),
                 health,
             }),
             &latest_agents,
+            Some(&latest_noema),
         )
         .await;
+        let noema_update = crate::noema::build_noema_update_frame(&self.state).await;
+        if let Ok(text) = serde_json::to_string(&noema_update) {
+            if text.len() <= MAX_RELAY_FRAME_BYTES {
+                let _ = ws_sink.send(WsMessage::Text(text.into())).await;
+            }
+        }
 
         let default_hb = if heartbeat_ms == 0 {
             DEFAULT_RELAY_HEARTBEAT_MS
@@ -349,6 +364,10 @@ impl RelayConnector {
         let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<WsMessage>();
         self.state
             .mesh
+            .attach_relay_sender(outbound_tx.clone())
+            .await;
+        self.state
+            .noema
             .attach_relay_sender(outbound_tx.clone())
             .await;
 
@@ -385,6 +404,15 @@ impl RelayConnector {
                             match serde_json::from_str::<serde_json::Value>(s) {
                                 Ok(val) => {
                                     if crate::mesh::try_handle_relay_mesh_frame(
+                                        &self.state,
+                                        &val,
+                                        &outbound_tx,
+                                    )
+                                    .await
+                                    {
+                                        continue;
+                                    }
+                                    if crate::noema::try_handle_relay_noema_frame(
                                         &self.state,
                                         &val,
                                         &outbound_tx,
@@ -430,6 +458,7 @@ impl RelayConnector {
         };
 
         self.state.mesh.detach_relay_sender().await;
+        self.state.noema.detach_relay_sender().await;
         disconnect_reason
     }
 
@@ -573,10 +602,11 @@ pub enum DisconnectReason {
     RemoteClosed,
 }
 
-async fn send_relay_envelope_with_agents<S>(
+async fn send_relay_envelope_with_metadata<S>(
     sink: &mut S,
     env: &RelayEnvelope,
     agents: &[animus_protocol::MeshAgentDescriptor],
+    noema: Option<&animus_protocol::NoemaTopologyResponse>,
 ) -> Result<(), DaemonError>
 where
     S: futures_util::Sink<WsMessage, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
@@ -584,6 +614,9 @@ where
     let mut val = serde_json::to_value(env)?;
     if let Some(obj) = val.as_object_mut() {
         obj.insert("agents".to_string(), serde_json::to_value(agents)?);
+        if let Some(topo) = noema {
+            obj.insert("noema".to_string(), serde_json::to_value(topo)?);
+        }
     }
     let text = serde_json::to_string(&val)?;
     if text.len() > MAX_RELAY_FRAME_BYTES {
