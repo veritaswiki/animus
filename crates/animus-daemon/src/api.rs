@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use animus_acp::{AcpContentBlock, AcpSessionUpdate, SessionNewRequest, TranscriptReader};
+use animus_acp::TranscriptReader;
 use animus_core::context::{JournalAuthor, JournalEntryKind};
 use animus_protocol::daemon_api::{
     ApprovalDecideRequest, HealthResponse, OpsActionRequest, OpsActionResponse, OpsStatusResponse,
@@ -17,7 +17,6 @@ use animus_protocol::hook::{
 use animus_protocol::security::truncate_utf8_bytes;
 use animus_protocol::{
     AcpProviderKind, ApprovalLane, DaemonStreamEvent, GenUiMode, RolloverReason, UiArtifactKind,
-    DEFAULT_LOW_CACHE_HIT_THRESHOLD,
 };
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -30,14 +29,16 @@ use serde::Deserialize;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
+use crate::acp_session::execute_live_acp_turn;
 use crate::error::DaemonError;
 pub use crate::noema::{
     get_noema_topology, post_noema_envelopes, post_noema_handshake, post_noema_loci_spawn,
-    post_noema_locus_promote, post_noema_locus_retire, post_noema_mitosis,
+    post_noema_locus_execute, post_noema_locus_promote, post_noema_locus_retire,
+    post_noema_mitosis,
 };
 use crate::ops::{build_ops_status, execute_ops_action};
 pub use crate::preferences::{get_preferences, patch_preferences_handler as patch_preferences};
-use crate::state::{DaemonState, SessionMessage, TurnStreamTracker};
+use crate::state::{DaemonState, SessionMessage};
 
 /// Strict Content-Security-Policy applied when serving Tier 2 HTML artifacts over `/api/v1/artifacts/{id}`.
 pub const TIER2_ARTIFACT_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-ancestors 'none';";
@@ -113,6 +114,18 @@ pub async fn get_session(
     Ok(Json(serde_json::json!(sess)))
 }
 
+/// `DELETE /api/v1/sessions/{id}` — deletes a session and gracefully closes its ACP subprocess.
+pub async fn delete_session(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, DaemonError> {
+    state.delete_session(&id).await?;
+    Ok(Json(serde_json::json!({
+        "deleted": true,
+        "sessionId": id
+    })))
+}
+
 /// Request payload for `POST /api/v1/sessions/{id}/prompt`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,122 +179,21 @@ pub async fn prompt_session(
         Vec::new(),
     );
 
-    let mut response_text = String::new();
-    let mut stop_reason = "end_turn".to_string();
-    let mut stream_tracker = TurnStreamTracker::new(&id, turn);
-
-    if let Some(pool) = &state.acp_pool {
-        let client = pool.acquire().await?;
-        let mcp_url = format!("http://{}/mcp", state.bind_addr);
-        let acp_sess = client
-            .session_new(&SessionNewRequest::new(cwd, mcp_url))
-            .await?;
-        let outcome = client
-            .session_prompt(
-                &acp_sess.session_id,
-                vec![AcpContentBlock::text(&req.prompt)],
-            )
-            .await?;
-        stop_reason = outcome.result.stop_reason;
-
-        for ev in outcome.updates {
-            match ev.update {
-                AcpSessionUpdate::AgentThoughtChunk { text } => {
-                    stream_tracker.on_thinking_chunk(&state, None, text);
-                }
-                AcpSessionUpdate::AgentMessageChunk { text } => {
-                    stream_tracker.flush_thinking_summary(&state);
-                    response_text.push_str(&text);
-                    state.emit_event(DaemonStreamEvent::TextDelta {
-                        session_id: id.clone(),
-                        turn,
-                        delta: text,
-                    });
-                }
-                AcpSessionUpdate::ToolCall {
-                    tool_call_id,
-                    name,
-                    title,
-                    status,
-                    raw_input,
-                } => {
-                    stream_tracker.on_tool_call_started(
-                        &state,
-                        tool_call_id,
-                        name,
-                        title,
-                        status,
-                        raw_input.as_ref(),
-                    );
-                }
-                AcpSessionUpdate::ToolCallUpdate {
-                    tool_call_id,
-                    status,
-                    raw_output,
-                    diff,
-                    ..
-                } => {
-                    stream_tracker.on_tool_call_updated(
-                        &state,
-                        &tool_call_id,
-                        status.as_deref(),
-                        raw_output.as_ref(),
-                        diff.as_ref(),
-                    );
-                }
-                AcpSessionUpdate::UsageUpdate {
-                    input_tokens,
-                    output_tokens,
-                    cache_read_tokens,
-                    size,
-                    ..
-                } => {
-                    let mut sessions = state.sessions.write().await;
-                    if let Some(sess) = sessions.get_mut(&id) {
-                        sess.meter.turn = turn;
-                        sess.meter.input_tokens = input_tokens;
-                        sess.meter.output_tokens =
-                            sess.meter.output_tokens.saturating_add(output_tokens);
-                        sess.meter.cache_read_tokens = cache_read_tokens;
-                        if size > 0 {
-                            sess.meter.context_window_tokens = size;
-                        }
-                        if sess.meter.input_tokens > 0
-                            && sess.meter.cache_hit_ratio() < DEFAULT_LOW_CACHE_HIT_THRESHOLD
-                        {
-                            sess.consecutive_low_cache_turns =
-                                sess.consecutive_low_cache_turns.saturating_add(1);
-                        } else {
-                            sess.consecutive_low_cache_turns = 0;
-                        }
-                        sess.meter.rollover_recommended = sess
-                            .meter
-                            .evaluate_rollover(
-                                state.current_config().memory.rollover_fallback_tokens,
-                                sess.consecutive_low_cache_turns,
-                            )
-                            .is_some();
-                        state.emit_event(DaemonStreamEvent::ContextMeterUpdated {
-                            meter: sess.meter.clone(),
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-        stream_tracker.finish(&state);
-        let _ = client.close().await;
+    let (response_text, stop_reason) = if state.acp_pool.is_some() {
+        let outcome = execute_live_acp_turn(&state, &id, turn, &cwd, &req.prompt).await?;
+        (outcome.response_text, outcome.stop_reason)
     } else {
-        response_text = format!(
+        let fallback = format!(
             "Accepted prompt on channel '{}': {}",
             state.spec.channel, req.prompt
         );
         state.emit_event(DaemonStreamEvent::TextDelta {
             session_id: id.clone(),
             turn,
-            delta: response_text.clone(),
+            delta: fallback.clone(),
         });
-    }
+        (fallback, "end_turn".to_string())
+    };
 
     let updated = {
         let mut sessions = state.sessions.write().await;

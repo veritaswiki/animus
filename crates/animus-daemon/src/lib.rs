@@ -9,9 +9,12 @@
 
 pub mod a2a;
 pub mod a2a_client;
+pub mod acp_permissions;
+pub mod acp_session;
 pub mod api;
 pub mod crypto;
 pub mod error;
+pub mod goal_loop;
 pub mod hot_reload;
 pub mod mcp;
 pub mod mesh;
@@ -41,12 +44,17 @@ use tracing_subscriber::EnvFilter;
 
 pub use a2a::{build_agent_card, dispatch_a2a_operation, validate_a2a_version};
 pub use a2a_client::A2aClient;
+pub use acp_permissions::{build_daemon_permission_handler, evaluate_acp_permission};
+pub use acp_session::{
+    execute_external_provider_prompt, execute_live_acp_turn, LiveAcpTurnOutcome, SessionAcpBinding,
+};
 pub use crypto::{
     canonicalize_json_jcs, decode_verifying_key_b64url, verify_agent_card_signature,
     verify_hub_approval_attestation, verify_relay_challenge_signature, DeviceIdentity,
     HubApprovalAttestation, HubApprovalAttestationPayload,
 };
 pub use error::DaemonError;
+pub use goal_loop::{execute_autonomous_goal, post_session_goal, MAX_GOAL_TURNS};
 pub use hot_reload::{execute_hot_reload, rebuild_agent_card_cache};
 pub use mcp::{
     control_plane_tools, estimate_schema_tokens, ControlPlaneToolDescriptor,
@@ -185,6 +193,7 @@ where
     if let Some(task) = relay_task {
         let _ = task.await;
     }
+    state.shutdown_all_acp_bindings().await;
     state.noema.shutdown_all().await;
     acp_pool.shutdown().await;
     running.shutdown().await;

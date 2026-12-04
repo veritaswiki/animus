@@ -68,8 +68,12 @@ pub struct AcpProcessConfig {
     pub extra_env: BTreeMap<String, String>,
     /// Target warm pool size of pre-initialized ACP subprocesses.
     pub warm_pool_size: usize,
-    /// Default request timeout in milliseconds.
+    /// Default control RPC timeout in milliseconds (`initialize`, `session/new`, `session/cancel`).
     pub request_timeout_ms: u64,
+    /// Idle timeout (ms) without any `session/update` activity during `session/prompt` (default 180_000ms).
+    pub prompt_idle_timeout_ms: u64,
+    /// Hard wall-clock ceiling (ms) for a single `session/prompt` turn (default 1_800_000ms).
+    pub prompt_max_timeout_ms: u64,
 }
 
 impl AcpProcessConfig {
@@ -107,6 +111,8 @@ impl AcpProcessConfig {
             extra_env,
             warm_pool_size: cfg.warm_pool_size,
             request_timeout_ms: 30_000,
+            prompt_idle_timeout_ms: cfg.prompt_idle_timeout_ms,
+            prompt_max_timeout_ms: cfg.prompt_max_timeout_ms,
         };
         process_cfg.validate()?;
         Ok(process_cfg)
@@ -133,6 +139,31 @@ impl AcpProcessConfig {
         if self.app_data_dir.trim().is_empty() {
             return Err(AcpError::InvalidConfig(
                 "channel-isolated app_data_dir must be non-empty".to_string(),
+            ));
+        }
+        if self.request_timeout_ms == 0 {
+            return Err(AcpError::InvalidConfig(
+                "request_timeout_ms must be > 0".to_string(),
+            ));
+        }
+        if self.prompt_idle_timeout_ms == 0 {
+            return Err(AcpError::InvalidConfig(
+                "prompt_idle_timeout_ms must be > 0".to_string(),
+            ));
+        }
+        if self.prompt_max_timeout_ms < self.prompt_idle_timeout_ms {
+            return Err(AcpError::InvalidConfig(
+                "prompt_max_timeout_ms must be >= prompt_idle_timeout_ms".to_string(),
+            ));
+        }
+        if self.extra_args.iter().any(|arg| {
+            let trimmed = arg.trim();
+            trimmed == "--dangerously-skip-permissions"
+                || trimmed.starts_with("--dangerously-skip-permissions=")
+        }) {
+            return Err(AcpError::InvalidConfig(
+                "forbidden silent '--dangerously-skip-permissions' flag; all tool permissions must route through JSON-RPC session/request_permission"
+                    .to_string(),
             ));
         }
         assert_no_agent_flag(&self.extra_args)?;

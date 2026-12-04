@@ -53,7 +53,8 @@ pub use relay_bridge::{
     try_handle_relay_noema_frame,
 };
 pub use routes::{
-    get_noema_topology, post_noema_envelopes, post_noema_handshake, post_noema_loci_spawn,
-    post_noema_locus_promote, post_noema_locus_retire, post_noema_mitosis,
+    dispatch_locus_goal, get_noema_topology, post_noema_envelopes, post_noema_handshake,
+    post_noema_loci_spawn, post_noema_locus_execute, post_noema_locus_promote,
+    post_noema_locus_retire, post_noema_mitosis,
 };
 pub use supervisor::{NoemaFieldSupervisor, SpawnLocusOptions};

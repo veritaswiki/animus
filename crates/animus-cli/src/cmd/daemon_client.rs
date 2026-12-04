@@ -73,17 +73,35 @@ impl DaemonControlClient {
         path: &str,
         body: &Req,
     ) -> Result<Resp> {
+        self.post_json_with_timeout(path, body, REQUEST_TIMEOUT)
+            .await
+    }
+
+    /// Issues an authenticated `POST` request with an explicit request timeout (e.g. long-running
+    /// autonomous `animus goal` executions).
+    pub async fn post_json_with_timeout<Req: Serialize, Resp: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &Req,
+        timeout: Duration,
+    ) -> Result<Resp> {
         let payload = serde_json::to_vec(body)?;
 
         #[cfg(unix)]
         if self.uds_path.exists() {
-            match self.request_uds("POST", path, Some(&payload)).await {
+            match self
+                .request_uds_with_timeout("POST", path, Some(&payload), timeout)
+                .await
+            {
                 Ok(bytes) => {
                     return serde_json::from_slice(&bytes)
                         .with_context(|| format!("invalid JSON response from UDS POST {path}"));
                 }
                 Err(uds_err) => {
-                    if let Ok(resp) = self.request_http("POST", path, Some(&payload)).await {
+                    if let Ok(resp) = self
+                        .request_http_with_timeout("POST", path, Some(&payload), timeout)
+                        .await
+                    {
                         return serde_json::from_slice(&resp).with_context(|| {
                             format!("invalid JSON response from HTTP POST {path}")
                         });
@@ -93,14 +111,27 @@ impl DaemonControlClient {
             }
         }
 
-        let bytes = self.request_http("POST", path, Some(&payload)).await?;
+        let bytes = self
+            .request_http_with_timeout("POST", path, Some(&payload), timeout)
+            .await?;
         serde_json::from_slice(&bytes)
             .with_context(|| format!("invalid JSON response from HTTP POST {path}"))
     }
 
     async fn request_http(&self, method: &str, path: &str, body: Option<&[u8]>) -> Result<Vec<u8>> {
+        self.request_http_with_timeout(method, path, body, REQUEST_TIMEOUT)
+            .await
+    }
+
+    async fn request_http_with_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
         let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(timeout)
             .no_proxy()
             .build()
             .context("failed to build loopback HTTP client")?;
@@ -136,6 +167,18 @@ impl DaemonControlClient {
 
     #[cfg(unix)]
     async fn request_uds(&self, method: &str, path: &str, body: Option<&[u8]>) -> Result<Vec<u8>> {
+        self.request_uds_with_timeout(method, path, body, REQUEST_TIMEOUT)
+            .await
+    }
+
+    #[cfg(unix)]
+    async fn request_uds_with_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::UnixStream;
 
@@ -170,7 +213,7 @@ impl DaemonControlClient {
         stream.flush().await?;
 
         let mut raw = Vec::new();
-        tokio::time::timeout(REQUEST_TIMEOUT, stream.read_to_end(&mut raw))
+        tokio::time::timeout(timeout, stream.read_to_end(&mut raw))
             .await
             .context("timed out reading daemon UDS response")??;
 

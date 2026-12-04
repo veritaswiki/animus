@@ -269,6 +269,9 @@ impl DaemonState {
             old.meter.clone(),
         )?;
 
+        self.close_session_acp_binding(&old.session_id).await;
+        let _ = self.cancel_active_goal(&old.session_id).await;
+
         let new_session = self
             .create_session(
                 Some(new_session_id),
@@ -315,6 +318,23 @@ impl DaemonState {
         }
         self.create_session(Some(session_id.to_string()), None, None, None, None)
             .await
+    }
+
+    /// Deletes a session, cancelling any active goal and closing its persistent ACP subprocess binding.
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), DaemonError> {
+        let existed = self.sessions.write().await.remove(session_id).is_some();
+        let _ = self.cancel_active_goal(session_id).await;
+        self.close_session_acp_binding(session_id).await;
+        self.session_permission_policies
+            .write()
+            .await
+            .remove(session_id);
+        if !existed {
+            return Err(DaemonError::NotFound(format!(
+                "session '{session_id}' not found"
+            )));
+        }
+        Ok(())
     }
 
     /// Marks `ui_emitted = true` on the targeted session (or the most recently updated session if None).

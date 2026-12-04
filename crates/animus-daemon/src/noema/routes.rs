@@ -9,16 +9,17 @@ use std::sync::Arc;
 
 use animus_core::noema::merge_checkpoint_into_runtime;
 use animus_protocol::{
-    LocusPromoteRequest, LocusPromoteResponse, LocusRetireRequest, LocusRetireResponse,
-    LocusSpawnRequest, LocusSpawnResponse, MitosisUpgradeRequest, MitosisUpgradeRun,
-    NoemaEnvelopeAck, NoemaHandshakeAck, NoemaHandshakeInit, NoemaSealedEnvelope,
-    NoemaTopologyResponse,
+    GoalRunRequest, GoalRunResult, LocusPromoteRequest, LocusPromoteResponse, LocusRetireRequest,
+    LocusRetireResponse, LocusSpawnRequest, LocusSpawnResponse, MitosisUpgradeRequest,
+    MitosisUpgradeRun, NoemaEnvelopeAck, NoemaHandshakeAck, NoemaHandshakeInit,
+    NoemaSealedEnvelope, NoemaTopologyResponse,
 };
 use axum::extract::{Path, State};
 use axum::Json;
 use chrono::Utc;
 
 use crate::error::DaemonError;
+use crate::goal_loop::execute_autonomous_goal;
 use crate::noema::mitosis::execute_mitosis_upgrade;
 use crate::noema::relay_bridge::publish_noema_topology_over_relay;
 use crate::state::{DaemonState, OpsAuditEntry};
@@ -136,4 +137,65 @@ pub async fn post_noema_envelopes(
         }
     }
     Ok(Json(ack))
+}
+
+/// Dispatches an autonomous multi-turn ACP [`GoalRunRequest`] onto an active Polycentric Field
+/// Locus (e.g. a parallel Fork or Shadow substitute), creating a locus-scoped session and
+/// executing the real [`crate::goal_loop::execute_autonomous_goal`] loop.
+pub async fn dispatch_locus_goal(
+    state: &Arc<DaemonState>,
+    locus_id: &str,
+    req: GoalRunRequest,
+) -> Result<GoalRunResult, DaemonError> {
+    let node = state
+        .noema
+        .get_locus(locus_id)
+        .await
+        .ok_or_else(|| DaemonError::NotFound(format!("locus '{locus_id}' not found")))?;
+
+    let is_active = node.state.read().await.role.is_active();
+    if !is_active {
+        return Err(DaemonError::Conflict(format!(
+            "locus '{locus_id}' is retired and cannot execute goals"
+        )));
+    }
+    state.noema.touch_locus_heartbeat(locus_id).await;
+
+    let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let sess = state
+        .create_session_with_provider(
+            Some(format!("locus-{locus_id}-{short_id}")),
+            None,
+            req.cwd.clone(),
+            None,
+            Some(format!("Dispatched onto locus '{locus_id}'")),
+            req.provider,
+        )
+        .await;
+
+    let result = execute_autonomous_goal(state, &sess.session_id, req).await?;
+    state.noema.touch_locus_heartbeat(locus_id).await;
+    state
+        .record_ops_audit(OpsAuditEntry {
+            timestamp: Utc::now(),
+            channel: state.spec.channel,
+            op: "noema.locus.execute".to_string(),
+            accepted: result.status == "completed",
+            detail: format!(
+                "locus={} session={} goal={} status={} turns={}",
+                locus_id, result.session_id, result.goal_id, result.status, result.turns_executed
+            ),
+        })
+        .await;
+    Ok(result)
+}
+
+/// `POST /api/v1/field/loci/{locus_id}/execute` (and `/api/v1/noema/loci/{locus_id}/execute`)
+pub async fn post_noema_locus_execute(
+    State(state): State<Arc<DaemonState>>,
+    Path(locus_id): Path<String>,
+    Json(req): Json<GoalRunRequest>,
+) -> Result<Json<GoalRunResult>, DaemonError> {
+    let result = dispatch_locus_goal(&state, &locus_id, req).await?;
+    Ok(Json(result))
 }

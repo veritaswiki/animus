@@ -1110,3 +1110,47 @@ async fn cli_v03_noema_subcommands_and_cipher_selftest() {
 
     server.await.unwrap();
 }
+
+#[test]
+fn cli_v04_acp_status_and_goal_help() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    assert!(run_cli(&home, &["init-profile", "--channel", "dev"], &[])
+        .status
+        .success());
+
+    // 1. `animus --channel dev --json acp status` reports isolated gemini_dir and policy.
+    let status_out = run_cli(&home, &["--channel", "dev", "--json", "acp", "status"], &[]);
+    assert!(
+        status_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(status_json["channel"], "dev");
+    assert_eq!(status_json["appDataDir"], "antigravity-acp-dev");
+    assert_eq!(status_json["permissionPolicy"], "approval_required");
+    assert_eq!(status_json["promptIdleTimeoutMs"], 180_000);
+    assert_eq!(status_json["promptMaxTimeoutMs"], 1_800_000);
+    assert_eq!(status_json["loggedIn"], false);
+
+    // 2. `animus goal --help` exposes all autonomous goal flags.
+    let help_out = run_cli(&home, &["goal", "--help"], &[]);
+    assert!(
+        help_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&help_out.stderr)
+    );
+    let help_text = String::from_utf8_lossy(&help_out.stdout);
+    assert!(help_text.contains("--cwd"));
+    assert!(help_text.contains("--verify"));
+    assert!(help_text.contains("--max-turns"));
+    assert!(help_text.contains("--permission-policy"));
+    assert!(help_text.contains("--provider"));
+
+    // 3. `animus acp login --help` exposes official interactive login subcommand.
+    let login_help = run_cli(&home, &["acp", "login", "--help"], &[]);
+    assert!(login_help.status.success());
+}
