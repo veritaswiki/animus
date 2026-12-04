@@ -1,7 +1,7 @@
 /**
  * Synchronous early theme & locale boot script for `animus.wiki` (zero inline script, zero FOUC).
- * Runs in <head> before first paint: applies saved theme/locale and masks English paint while
- * Simplified Chinese translations hydrate.
+ * Runs in <head> before first paint: applies saved theme/locale, masks English paint while
+ * Chinese hydrates, and modulepreloads ONLY the current page's minimal zh-CN chunks.
  */
 (function docsEarlyBoot() {
   var root = document.documentElement;
@@ -33,15 +33,16 @@
         root.removeAttribute("data-docs-i18n-loading");
       }, 500);
 
+      var chunk = root.getAttribute("data-docs-chunk") || "";
+      var preloadFiles = ["/assets/i18n/zh-common.js"];
+      if (chunk === "home" || chunk.indexOf("tb-") === 0) {
+        preloadFiles.push("/assets/i18n/zh-tb-index.js");
+      }
+      if (chunk && chunk !== "tb-index" && chunk !== "common") {
+        preloadFiles.push("/assets/i18n/zh-" + chunk + ".js");
+      }
+
       var head = document.head || root;
-      var preloadFiles = [
-        "/assets/i18n-zh.js",
-        "/assets/i18n/zh-common.js",
-        "/assets/i18n/zh-home.js",
-        "/assets/i18n/zh-noema.js",
-        "/assets/i18n/zh-arch-channels.js",
-        "/assets/i18n/zh-a2a-sec-rel.js",
-      ];
       for (var i = 0; i < preloadFiles.length; i++) {
         var link = document.createElement("link");
         link.rel = "modulepreload";
