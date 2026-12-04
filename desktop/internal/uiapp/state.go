@@ -25,35 +25,45 @@ const (
 
 // TimelineItem represents one entry inside the center conversation & Generative UI list.
 type TimelineItem struct {
-	ID          string
-	Kind        TimelineItemKind
-	TurnID      string
-	Author      string
-	IsUser      bool
-	IsSystem    bool
-	Timestamp   string
-	Markdown    string
-	Done        bool
-	Thinking    *ThinkingBlock
-	ToolGroups  []*ToolActivityGroupState
-	ArtifactRef *protocol.UiArtifactRef
-	Card        *protocol.CardSchema
-	WidgetEntry *widget.Entry
+	ID           string
+	Kind         TimelineItemKind
+	TurnID       string
+	Author       string
+	IsUser       bool
+	IsSystem     bool
+	Timestamp    string
+	Markdown     string
+	Done         bool
+	StartedAt    time.Time
+	EndedAt      time.Time
+	PhaseLabel   string
+	ErrorMessage string
+	RetryPrompt  string
+	Interrupted  bool
+	Thinking     *ThinkingBlock
+	ToolGroups   []*ToolActivityGroupState
+	ArtifactRef  *protocol.UiArtifactRef
+	Card         *protocol.CardSchema
+	WidgetEntry  *widget.Entry
 }
 
 // SessionRecord is the single authoritative owner for one conversation session,
 // including its stable UI key, GenUiMode, timeline items, and per-session ContextMeter.
 type SessionRecord struct {
-	Key       string // Immutable UI key (prevents MyGo key jumps when remote daemon assigns session_id)
-	ID        string
-	Title     string
-	HostLabel string
-	Branch    string
-	UpdatedAt string
-	Status    string // "idle" | "running" | "awaiting_approval" | "completed" | "error"
-	GenUiMode protocol.GenUiMode
-	Meter     protocol.ContextMeter
-	Items     []*TimelineItem
+	Key        string // Immutable UI key (prevents MyGo key jumps when remote daemon assigns session_id)
+	ID         string
+	Synced     bool
+	Title      string
+	AutoTitled bool
+	HostLabel  string
+	Provider   protocol.AcpProviderKind
+	Cwd        string
+	Branch     string
+	UpdatedAt  string
+	Status     string // "idle" | "running" | "awaiting_approval" | "completed" | "error"
+	GenUiMode  protocol.GenUiMode
+	Meter      protocol.ContextMeter
+	Items      []*TimelineItem
 }
 
 // StateSnapshot provides a concurrency-safe read-only summary of Studio state.
@@ -216,6 +226,8 @@ func (s *Studio) finishStreamingItem(sess *SessionRecord) {
 	last := sess.Items[len(sess.Items)-1]
 	if last.Kind == TimelineMarkdown && !last.Done {
 		last.Done = true
+		last.EndedAt = time.Now()
+		last.PhaseLabel = ""
 	}
 	if last.Thinking != nil && last.Thinking.Active {
 		last.Thinking.Active = false
@@ -257,37 +269,7 @@ func (s *Studio) clearNotice() {
 }
 
 func (s *Studio) ingestApprovalRecords(records []daemon.ApprovalResponse) {
-	for _, rec := range records {
-		if rec.Challenge == nil {
-			continue
-		}
-		ch := *rec.Challenge
-		s.approvalChallenges[ch.ApprovalID] = ch
-		if ch.TaskID != "" {
-			s.approvalChallenges[ch.TaskID] = ch
-		}
-		meta := ApprovalMeta{
-			ApprovalID: ch.ApprovalID,
-			DiffSHA256: ch.DiffSHA256,
-			Nonce:      ch.Nonce,
-		}
-		s.cardState.SetApprovalMeta(ch.ApprovalID, meta)
-		if ch.TaskID != "" {
-			s.cardState.SetApprovalMeta(ch.TaskID, meta)
-		}
-		for _, prop := range s.proposals {
-			propSHA := protocol.SHA256Hex([]byte(prop.UnifiedDiff))
-			if strings.EqualFold(propSHA, ch.DiffSHA256) || prop.ProposalID == ch.ApprovalID || prop.ProposalID == ch.TaskID || prop.Title == ch.Summary {
-				s.approvalChallenges[prop.ProposalID] = ch
-				s.cardState.SetApprovalMeta(prop.ProposalID, ApprovalMeta{
-					ApprovalID: ch.ApprovalID,
-					DiffSHA256: ch.DiffSHA256,
-					Nonce:      ch.Nonce,
-					FullDiff:   prop.UnifiedDiff,
-				})
-			}
-		}
-	}
+	s.upsertPendingApprovalsFromDaemon(records)
 }
 
 func (s *Studio) pendingApprovalCount() int {
@@ -453,8 +435,51 @@ func (s *Studio) selectMeshAgent(hostID string, agent protocol.MeshAgentDescript
 	s.selectedMeshHostID = hostID
 	s.selectedMeshAgentID = agent.AgentID
 	s.selectedMeshProvider = agent.Provider
-	s.meshTargetLocked = true
+	isRemote := s.meshLocalHostID != "" && hostID != "" && hostID != s.meshLocalHostID && !strings.EqualFold(hostID, "local")
+	if isRemote || s.client.Mode() == daemon.ModeOffline {
+		s.meshTargetLocked = true
+	} else {
+		s.meshTargetLocked = false
+	}
+	if sess := s.activeSession(); sess != nil {
+		sess.Provider = agent.Provider
+	}
 	s.setNotice(ToneInfo, i18n.T(s.activeLocale(), "notice.target_locked", hostID, agent.Provider.DisplayLabel()))
+}
+
+func pickPreferredHostAgent(
+	agents []protocol.MeshAgentDescriptor,
+	currentAgentID string,
+	currentProvider protocol.AcpProviderKind,
+) (protocol.MeshAgentDescriptor, bool) {
+	if len(agents) == 0 {
+		return protocol.MeshAgentDescriptor{}, false
+	}
+	// 1. Keep currently selected agent if it is available and Ready.
+	for _, a := range agents {
+		if a.AgentID == currentAgentID && a.Available && a.Status == protocol.MeshAgentReady {
+			return a, true
+		}
+	}
+	// 2. Keep currently selected provider if it is available and Ready.
+	for _, a := range agents {
+		if a.Provider == currentProvider && a.Available && a.Status == protocol.MeshAgentReady {
+			return a, true
+		}
+	}
+	// 3. Auto-switch to the first available Ready agent (e.g. Pi or Codex when Antigravity is degraded).
+	for _, a := range agents {
+		if a.Available && a.Status == protocol.MeshAgentReady {
+			return a, true
+		}
+	}
+	// 4. Fallback: preserve matching ID/provider or pick the first agent.
+	for _, a := range agents {
+		if a.AgentID == currentAgentID {
+			return a, true
+		}
+	}
+	return agents[0], true
 }
 
 func (s *Studio) applyMeshHostsResponse(resp *protocol.MeshHostsResponse) {
@@ -466,26 +491,29 @@ func (s *Studio) applyMeshHostsResponse(resp *protocol.MeshHostsResponse) {
 	if len(s.meshHosts) == 0 {
 		return
 	}
-	for _, h := range s.meshHosts {
-		if h.HostID == s.selectedMeshHostID {
-			if s.expandedMeshHostID == "" {
-				s.expandedMeshHostID = h.HostID
-			}
-			return
-		}
-	}
-	pickHost := s.meshHosts[0]
-	for _, h := range s.meshHosts {
-		if h.HostID == resp.LocalHostID {
-			pickHost = h
+	var pickHost *protocol.MeshHostSummary
+	for i := range s.meshHosts {
+		if s.meshHosts[i].HostID == s.selectedMeshHostID {
+			pickHost = &s.meshHosts[i]
 			break
 		}
 	}
-	s.selectedMeshHostID = pickHost.HostID
-	s.expandedMeshHostID = pickHost.HostID
-	if len(pickHost.Agents) > 0 {
-		s.selectedMeshAgentID = pickHost.Agents[0].AgentID
-		s.selectedMeshProvider = pickHost.Agents[0].Provider
+	if pickHost == nil {
+		pickHost = &s.meshHosts[0]
+		for i := range s.meshHosts {
+			if s.meshHosts[i].HostID == resp.LocalHostID {
+				pickHost = &s.meshHosts[i]
+				break
+			}
+		}
+		s.selectedMeshHostID = pickHost.HostID
+	}
+	if s.expandedMeshHostID == "" {
+		s.expandedMeshHostID = pickHost.HostID
+	}
+	if ag, ok := pickPreferredHostAgent(pickHost.Agents, s.selectedMeshAgentID, s.selectedMeshProvider); ok {
+		s.selectedMeshAgentID = ag.AgentID
+		s.selectedMeshProvider = ag.Provider
 	}
 }
 
@@ -496,17 +524,10 @@ func (s *Studio) applyHostAgentsResponse(resp *protocol.MeshAgentsResponse) {
 	for i := range s.meshHosts {
 		if s.meshHosts[i].HostID == resp.HostID {
 			s.meshHosts[i].Agents = append([]protocol.MeshAgentDescriptor(nil), resp.Agents...)
-			if s.selectedMeshHostID == resp.HostID && len(resp.Agents) > 0 {
-				matched := false
-				for _, a := range resp.Agents {
-					if a.AgentID == s.selectedMeshAgentID {
-						matched = true
-						break
-					}
-				}
-				if !matched {
-					s.selectedMeshAgentID = resp.Agents[0].AgentID
-					s.selectedMeshProvider = resp.Agents[0].Provider
+			if s.selectedMeshHostID == resp.HostID {
+				if ag, ok := pickPreferredHostAgent(resp.Agents, s.selectedMeshAgentID, s.selectedMeshProvider); ok {
+					s.selectedMeshAgentID = ag.AgentID
+					s.selectedMeshProvider = ag.Provider
 				}
 			}
 			return
@@ -536,15 +557,35 @@ func (s *Studio) applyMeshDispatchResponse(action protocol.MeshControlAction, re
 	sess.Status = "completed"
 
 	author := fmt.Sprintf("%s · %s", resp.HostID, resp.Provider.DisplayLabel())
+	activeItem := s.activeTurnItem(sess)
 	if resp.Reply != nil && strings.TrimSpace(*resp.Reply) != "" {
-		sess.Items = append(sess.Items, &TimelineItem{
-			ID:        fmt.Sprintf("mesh-reply-%s-%d", resp.DispatchID, len(sess.Items)),
-			Kind:      TimelineMarkdown,
-			Author:    author,
-			Timestamp: nowLabel,
-			Markdown:  *resp.Reply,
-			Done:      true,
-		})
+		if activeItem != nil {
+			activeItem.Author = author
+			activeItem.Markdown = *resp.Reply
+			activeItem.Done = true
+			activeItem.EndedAt = time.Now()
+			activeItem.PhaseLabel = ""
+		} else {
+			sess.Items = append(sess.Items, &TimelineItem{
+				ID:        fmt.Sprintf("mesh-reply-%s-%d", resp.DispatchID, len(sess.Items)),
+				Kind:      TimelineMarkdown,
+				Author:    author,
+				Timestamp: nowLabel,
+				Markdown:  *resp.Reply,
+				Done:      true,
+			})
+		}
+	} else if activeItem != nil {
+		if len(resp.GenUiCards) > 0 && strings.TrimSpace(activeItem.Markdown) == "" && len(activeItem.ToolGroups) == 0 && activeItem.Thinking == nil && (resp.Error == nil || strings.TrimSpace(*resp.Error) == "") {
+			// Drop empty placeholder when reply arrived purely as a GenUI card.
+			if len(sess.Items) > 0 && sess.Items[len(sess.Items)-1] == activeItem {
+				sess.Items = sess.Items[:len(sess.Items)-1]
+			}
+		} else {
+			activeItem.Done = true
+			activeItem.EndedAt = time.Now()
+			activeItem.PhaseLabel = ""
+		}
 	}
 	for i := range resp.GenUiCards {
 		cardCopy := resp.GenUiCards[i]
@@ -559,10 +600,15 @@ func (s *Studio) applyMeshDispatchResponse(action protocol.MeshControlAction, re
 	}
 	if resp.Error != nil && strings.TrimSpace(*resp.Error) != "" {
 		sess.Status = "error"
+		if activeItem != nil {
+			activeItem.ErrorMessage = *resp.Error
+		}
 		s.setNotice(ToneDanger, i18n.T(loc, "notice.mesh_failed", string(action), *resp.Error))
+		s.maybeStopLiveTicker()
 		return
 	}
 	s.setNotice(ToneSuccess, i18n.T(loc, "notice.mesh_done", string(action), resp.HostID, resp.LatencyMs))
+	s.maybeStopLiveTicker()
 }
 
 func (s *Studio) sortedCausalEdges(limit int) []protocol.CausalMemoryEdge {

@@ -28,10 +28,11 @@ func RenderCardSchema(
 	t := c.Theme()
 
 	renderCard(c, keyPrefix+"-card", cardOpts{
-		Surface: true,
-		Padding: SpaceLG,
-		Gap:     SpaceMD,
-		Radius:  RadiusLG,
+		Surface:   true,
+		HasBorder: true,
+		Padding:   SpaceLG,
+		Gap:       SpaceMD,
+		Radius:    RadiusLG,
 	}, func() {
 		if (card.Title != nil && *card.Title != "") || (card.Subtitle != nil && *card.Subtitle != "") {
 			ui.Column(c).FillWidth().Gap(SpaceXXS).Children(func() {
@@ -104,8 +105,7 @@ func renderKpiRowBlock(c *ui.Context, key string, blk protocol.CardBlock) {
 				Padding(SpaceMD, SpaceLG).
 				Gap(SpaceXS).
 				Radius(RadiusMD).
-				Background(t.Background).
-				Border(1, t.Border).
+				Background(t.SurfaceHover).
 				Children(func() {
 					ui.Text(c, item.Label).FontSize(FontCaption).TextColor(t.TextMuted).SingleLine()
 					ui.Row(c).AlignItems(ui.Baseline).Gap(SpaceSM).Children(func() {
@@ -285,8 +285,7 @@ func renderDagStatusBlock(c *ui.Context, key string, loc i18n.Locale, blk protoc
 					Padding(SpaceMD, SpaceLG).
 					Gap(SpaceXS).
 					Radius(RadiusSM).
-					Background(t.Surface).
-					Border(1, t.Border).
+					Background(t.SurfaceHover).
 					Children(func() {
 						ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
 							ui.Text(c, node.Label).Bold().FontSize(FontBody).SingleLine()

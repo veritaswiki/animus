@@ -90,8 +90,34 @@ func (s *Studio) dispatchMeshPrompt(action protocol.MeshControlAction, text stri
 		return
 	}
 
+	loc := s.activeLocale()
+	author := fmt.Sprintf("%s · %s", hostID, provider.DisplayLabel())
+	assistantItem := &TimelineItem{
+		ID:          fmt.Sprintf("mesh-asst-%d", time.Now().UnixNano()),
+		Kind:        TimelineMarkdown,
+		Author:      author,
+		Timestamp:   time.Now().Format("15:04"),
+		Done:        false,
+		StartedAt:   time.Now(),
+		PhaseLabel:  i18n.T(loc, "canvas.phase_connecting", provider.DisplayLabel()),
+		RetryPrompt: text,
+	}
+	sess.Items = append(sess.Items, assistantItem)
 	s.streaming = true
-	s.runAsync(30*time.Second, func(ctx context.Context) {
+	sess.Status = "running"
+	s.ensureLiveTicker()
+
+	turnCtx, turnCancel := context.WithTimeout(s.appCtx, liveTurnTimeout)
+	turnGen := s.setActiveTurnCancel(sessID, turnCancel)
+
+	s.asyncWg.Add(1)
+	go func() {
+		defer s.asyncWg.Done()
+		defer func() {
+			turnCancel()
+			s.clearActiveTurnCancel(turnGen)
+		}()
+
 		var (
 			resp *daemon.MeshDispatchResponse
 			err  error
@@ -104,7 +130,7 @@ func (s *Studio) dispatchMeshPrompt(action protocol.MeshControlAction, text stri
 			if agentID != "" {
 				ctrlReq.TargetAgentID = protocol.Ptr(agentID)
 			}
-			resp, err = s.client.ControlMeshSession(ctx, hostID, sessID, action, ctrlReq)
+			resp, err = s.client.ControlMeshSession(turnCtx, hostID, sessID, action, ctrlReq)
 		} else {
 			req := daemon.MeshDispatchRequest{
 				TargetHostID:   hostID,
@@ -118,18 +144,32 @@ func (s *Studio) dispatchMeshPrompt(action protocol.MeshControlAction, text stri
 			if sessID != "" {
 				req.SessionID = protocol.Ptr(sessID)
 			}
-			resp, err = s.client.DispatchMesh(ctx, req)
+			resp, err = s.client.DispatchMesh(turnCtx, req)
+		}
+		if turnCtx.Err() == context.Canceled {
+			return
 		}
 
 		// Single-machine backwards-compatibility fallback when speaking to pre-v0.2.0 daemon.
 		if err != nil && isHTTPNotFound(err) {
-			fallbackErr := s.client.SendPrompt(ctx, sessID, text, mode)
+			pResp, fallbackErr := s.client.SendPromptWithOptions(turnCtx, sessID, text, mode, provider)
+			if turnCtx.Err() == context.Canceled {
+				return
+			}
 			s.RunOnUI(func() {
 				loc := s.activeLocale()
 				if fallbackErr != nil {
-					s.streaming = false
-					s.setNotice(ToneDanger, i18n.T(loc, "notice.prompt_failed", fallbackErr.Error()))
+					s.finishTurnWithError(sess, assistantItem, fallbackErr.Error())
 				} else {
+					if pResp != nil && strings.TrimSpace(assistantItem.Markdown) == "" {
+						assistantItem.Markdown = pResp.AssistantReply()
+					}
+					assistantItem.Done = true
+					assistantItem.EndedAt = time.Now()
+					assistantItem.PhaseLabel = ""
+					sess.Status = "completed"
+					s.streaming = false
+					s.maybeStopLiveTicker()
 					s.setNotice(ToneInfo, i18n.T(loc, "notice.mesh_fallback"))
 				}
 			})
@@ -138,13 +178,12 @@ func (s *Studio) dispatchMeshPrompt(action protocol.MeshControlAction, text stri
 
 		s.RunOnUI(func() {
 			if err != nil {
-				s.streaming = false
-				s.setNotice(ToneDanger, i18n.T(s.activeLocale(), "notice.mesh_failed", string(action), err.Error()))
+				s.finishTurnWithError(sess, assistantItem, err.Error())
 				return
 			}
 			s.applyMeshDispatchResponse(action, resp)
 		})
-	})
+	}()
 }
 
 func (s *Studio) controlActiveMeshSession(action protocol.MeshControlAction) {
@@ -177,8 +216,10 @@ func (s *Studio) controlActiveMeshSession(action protocol.MeshControlAction) {
 	s.meshTargetLocked = true
 
 	if action == protocol.MeshActionInterrupt {
+		s.cancelActiveTurnRequest()
 		s.streaming = false
 		s.finishStreamingItem(s.activeSession())
+		s.maybeStopLiveTicker()
 	}
 
 	if s.client.Mode() == daemon.ModeOffline {

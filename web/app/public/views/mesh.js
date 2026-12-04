@@ -1,7 +1,7 @@
 /**
  * Unified Bottom Composer Dock Controls (`web/app/public/views/mesh.js`):
- * Host selector, ACP Agent selector, Prompt/Steer/Fork/Stop capability sync,
- * and quick Reasoning Display toggle.
+ * Host selector, honest ACP Agent readiness selector with auto-pick of first ready agent,
+ * Prompt/Steer capability sync, and Reasoning Display toggle.
  */
 
 import { t } from "../i18n/index.js";
@@ -20,6 +20,73 @@ export function formatProviderLabel(provider) {
   return PROVIDER_LABELS[provider] || provider || "Antigravity";
 }
 
+/**
+ * Classifies an agent descriptor's real readiness state honestly from `/api/v1/mesh/hosts`.
+ */
+export function classifyAgentReadiness(agent) {
+  if (!agent || typeof agent !== "object") {
+    return { state: "offline", isReady: false, label: t("agent.statusOffline") };
+  }
+  const rawStatus = String(agent.status || "").toLowerCase();
+  const detail = `${agent.readinessReason || ""} ${agent.statusDetail || ""} ${agent.reason || ""} ${agent.version || ""}`.toLowerCase();
+  const tags = Array.isArray(agent.tags) ? agent.tags.map((x) => String(x).toLowerCase()) : [];
+
+  if (
+    rawStatus === "needs_login" ||
+    rawStatus === "auth_required" ||
+    rawStatus === "unauthenticated" ||
+    rawStatus === "degraded" ||
+    agent.authenticated === false ||
+    agent.loggedIn === false ||
+    tags.includes("needs-login") ||
+    tags.includes("needs_login") ||
+    /login|sign.?in|auth.?required|unauthenticated/.test(detail)
+  ) {
+    return { state: "needs_login", isReady: false, label: t("agent.statusNeedsLogin") };
+  }
+
+  if (
+    rawStatus === "not_installed" ||
+    rawStatus === "missing" ||
+    agent.installed === false ||
+    tags.includes("not-installed") ||
+    tags.includes("not_installed") ||
+    (agent.available === false && /not.?installed|missing|unavailable|not found/.test(detail))
+  ) {
+    return { state: "not_installed", isReady: false, label: t("agent.statusNotInstalled") };
+  }
+
+  if (rawStatus === "busy") {
+    return { state: "busy", isReady: true, label: t("cmd.statusBusy") };
+  }
+
+  if (agent.available === false || rawStatus === "offline") {
+    return { state: "offline", isReady: false, label: t("agent.statusOffline") };
+  }
+
+  return { state: "ready", isReady: true, label: t("agent.statusReady") };
+}
+
+/**
+ * Selects the best available agent: preserves explicit ready selection, otherwise
+ * automatically picks the first genuinely Ready agent on the host.
+ */
+export function pickDefaultReadyAgent(agents, preferredAgentId = null, preferredProvider = null) {
+  if (!Array.isArray(agents) || agents.length === 0) return null;
+  const byId = preferredAgentId ? agents.find((a) => a.agentId === preferredAgentId) : null;
+  if (byId && classifyAgentReadiness(byId).isReady) return byId;
+
+  const byProvider = preferredProvider
+    ? agents.find((a) => a.provider === preferredProvider && classifyAgentReadiness(a).isReady)
+    : null;
+  if (byProvider) return byProvider;
+
+  const firstReady = agents.find((a) => classifyAgentReadiness(a).isReady);
+  if (firstReady) return firstReady;
+
+  return byId || (preferredProvider ? agents.find((a) => a.provider === preferredProvider) : null) || agents[0];
+}
+
 export function getHostAgents(hostId) {
   if (!hostId) return [];
   const cached = state.hostAgents[hostId];
@@ -30,12 +97,7 @@ export function getHostAgents(hostId) {
 
 export function getSelectedAgentDescriptor() {
   const agents = getHostAgents(state.selectedHarnessId);
-  if (agents.length === 0) return null;
-  return (
-    agents.find((a) => a.agentId === state.selectedAgentId) ||
-    agents.find((a) => a.provider === state.selectedProvider) ||
-    agents[0]
-  );
+  return pickDefaultReadyAgent(agents, state.selectedAgentId, state.selectedProvider);
 }
 
 export function renderComposerThinkingToggle() {
@@ -51,7 +113,6 @@ export function renderComposerThinkingToggle() {
 export function renderComposerDock({ onSelectHost, onSelectAgent }) {
   const hostSelect = $("mesh-host-select");
   const agentSelect = $("mesh-agent-select");
-  const forkBtn = $("mesh-action-fork");
   const steerBtn = $("mesh-action-steer");
 
   if (hostSelect) {
@@ -106,18 +167,19 @@ export function renderComposerDock({ onSelectHost, onSelectAgent }) {
       for (const ag of agents) {
         const opt = document.createElement("option");
         opt.value = ag.agentId;
-        const suffix =
-          ag.status === "busy"
-            ? ` · ${t("cmd.statusBusy")}`
-            : ag.status === "offline"
-              ? ` · ${t("cmd.statusOffline")}`
-              : "";
-        opt.textContent = `${formatProviderLabel(ag.provider)}${suffix}`;
+        const readiness = classifyAgentReadiness(ag);
+        opt.textContent = `${formatProviderLabel(ag.provider)} · ${readiness.label}`;
         agentSelect.appendChild(opt);
       }
       if (selected) agentSelect.value = selected.agentId;
     }
+    const syncAgentTitle = () => {
+      const opt = agentSelect.options?.[agentSelect.selectedIndex];
+      agentSelect.title = opt ? opt.textContent : "";
+    };
+    syncAgentTitle();
     agentSelect.onchange = () => {
+      syncAgentTitle();
       const chosen = agents.find((a) => a.agentId === agentSelect.value);
       if (chosen) {
         state.selectedAgentId = chosen.agentId;
@@ -126,14 +188,6 @@ export function renderComposerDock({ onSelectHost, onSelectAgent }) {
         renderComposerDock({ onSelectHost, onSelectAgent });
       }
     };
-  }
-
-  if (forkBtn) {
-    const canFork = selected ? selected.capabilities?.forkSession !== false : true;
-    forkBtn.disabled = !canFork;
-    forkBtn.title = canFork
-      ? t("composer.actionFork")
-      : t("composer.forkUnsupported", { agent: formatProviderLabel(selected?.provider) });
   }
 
   if (steerBtn) {

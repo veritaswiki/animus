@@ -44,13 +44,13 @@ func TestFlagshipBilingualDualThemeAndZeroJargonSurface(t *testing.T) {
 			name:  "en_light",
 			lang:  protocol.UiLanguageEn,
 			theme: protocol.UiThemeLight,
-			wants: []string{"SESSIONS", "Context & Efficiency", "Pulse", "Changes", "Field", "Approvals", "Send"},
+			wants: []string{"Sessions", "Context & Efficiency", "Pulse", "Changes", "Field", "Approvals", "Send"},
 		},
 		{
 			name:  "en_dark",
 			lang:  protocol.UiLanguageEn,
 			theme: protocol.UiThemeDark,
-			wants: []string{"SESSIONS", "Context & Efficiency", "Start Context Handoff", "Thinking: Summary"},
+			wants: []string{"Sessions", "Context & Efficiency", "Start Context Handoff", "Thinking: Summary"},
 		},
 		{
 			name:  "zh_light",

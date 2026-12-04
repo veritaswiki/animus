@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-04
+
+### Changed & Fixed
+- **Architectural UI Redesign (`gemini-frontend-design`)**: Rebuilt both Native GPU Desktop (`desktop/`) and Web Workspace (`web/app/`) with Warm Architectural Paper (`#F7F6F2` / `#1D4ED8`) and Deep Obsidian Ink (`#111110` / `#4F8CFF`) palettes, 3-tier typography (`>= 13px–15px`), sentence-case labels, hairline section dividers, centered empty-session welcome stage with executable starter prompts, and de-cluttered composer dock.
+- **Zero-Latency Answering Feedback & Live Stopwatch**: Added 0ms immediate assistant turn mounting, 200ms live elapsed stopwatch, real-time phase transitions (`Connecting` -> `Thinking` -> `Running tool` -> `Responding` -> `Awaiting approval`), real session hydration/deletion/auto-titling, and genuine `Stop` cancellation (`POST /api/v1/sessions/{id}/cancel`) terminating both ACP turns and external CLI subprocesses.
+- **Permission Self-Deadlock Fix & Inline Approval Gate**: Auto-allowed Animus control-plane tools (`animus_render_ui`) and safe read-only workspace/shell inspections while broadcasting `ApprovalRequested` SSE events and rendering one-click inline `Approve` / `Deny` gates directly inside the conversation stream.
+- **Multi-Provider Live Streaming & Workspace Git Changes API**: Routed `POST /api/v1/sessions/{id}/prompt` across `Antigravity`, `Pi`, `Codex` (`--skip-git-repo-check`), and `Claude Code` with live UTF-8 chunk streaming, honest binary/auth readiness probing, and read-only `GET /api/v1/workspace/changes`.
+
 ## [Unreleased]
 
 ## [0.4.1] - 2026-12-04

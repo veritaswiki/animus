@@ -164,21 +164,18 @@ func (s *Studio) renderToolActivityGroup(c *ui.Context, loc i18n.Locale, itemID 
 		trailing = i18n.T(loc, "canvas.tools_approval_tag")
 	}
 
-	borderCol := t.Border
-	bgCol := t.Surface
-	if grp.NeedsAttention() {
-		borderCol = toneColor(t, tone).Alpha(AlphaBorder)
-		bgCol = toneColor(t, tone).Alpha(AlphaSubtle)
-	}
-
-	ui.Column(c.Key("tgrp-"+itemID+"-"+grp.GroupID)).
+	bgCol := t.SurfaceHover
+	col := ui.Column(c.Key("tgrp-"+itemID+"-"+grp.GroupID)).
 		FillWidth().
 		Padding(SpaceXS, SpaceSM).
 		Gap(SpaceXS).
 		Radius(RadiusMD).
-		Background(bgCol).
-		Border(1, borderCol).
-		Children(func() {
+		Background(bgCol)
+	if grp.NeedsAttention() {
+		col.Background(toneColor(t, tone).Alpha(AlphaSubtle)).
+			Border(1, toneColor(t, tone).Alpha(AlphaBorder))
+	}
+	col.Children(func() {
 			renderDisclosureRow(c, "tgrp-toggle-"+itemID+"-"+grp.GroupID, expanded, nil, &tone, label, trailing, func() {
 				next := !expanded
 				grp.UserOverride = &next
@@ -241,7 +238,6 @@ func (s *Studio) renderToolActivityGroup(c *ui.Context, loc i18n.Locale, itemID 
 										Gap(SpaceXXS).
 										Radius(RadiusSM).
 										Background(t.Background).
-										Border(1, t.Border).
 										Children(func() {
 											if st.Target != nil && *st.Target != "" {
 												renderHairlineKV(c, stepKey+"-tgt", i18n.T(loc, "changes.step_target"), *st.Target, true)

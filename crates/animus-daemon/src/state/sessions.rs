@@ -46,10 +46,14 @@ pub struct SessionState {
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(default)]
     pub provider: AcpProviderKind,
     pub channel: Channel,
     pub cwd: String,
+    #[serde(skip)]
+    pub cwd_explicit: bool,
     pub genui_mode: GenUiMode,
     pub turn: u32,
     pub ui_emitted: bool,
@@ -139,10 +143,38 @@ impl DaemonState {
         handoff_summary: Option<String>,
         provider: Option<AcpProviderKind>,
     ) -> SessionState {
+        self.create_session_full(
+            session_id,
+            genui_mode,
+            cwd,
+            rolled_over_from,
+            handoff_summary,
+            provider,
+            None,
+        )
+        .await
+    }
+
+    /// Creates and registers a new session with optional explicit provider and title.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_session_full(
+        &self,
+        session_id: Option<String>,
+        genui_mode: Option<GenUiMode>,
+        cwd: Option<String>,
+        rolled_over_from: Option<String>,
+        handoff_summary: Option<String>,
+        provider: Option<AcpProviderKind>,
+        title: Option<String>,
+    ) -> SessionState {
         let cfg = self.current_config();
         let id = session_id.unwrap_or_else(|| format!("sess-{}", uuid::Uuid::new_v4().simple()));
         let mode = genui_mode.unwrap_or(cfg.genui.mode);
         let active_provider = provider.unwrap_or(cfg.acp.default_provider);
+        let clean_title = title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        let (resolved_cwd, cwd_explicit) = self.resolve_session_cwd(cwd);
         let now = Utc::now();
         let meter = ContextMeter {
             session_id: id.clone(),
@@ -156,9 +188,11 @@ impl DaemonState {
         let state = SessionState {
             session_id: id.clone(),
             acp_session_id: None,
+            title: clean_title,
             provider: active_provider,
             channel: self.spec.channel,
-            cwd: cwd.unwrap_or_else(|| ".".to_string()),
+            cwd: resolved_cwd,
+            cwd_explicit,
             genui_mode: mode,
             turn: 0,
             ui_emitted: false,
@@ -271,14 +305,17 @@ impl DaemonState {
 
         self.close_session_acp_binding(&old.session_id).await;
         let _ = self.cancel_active_goal(&old.session_id).await;
+        let _ = self.cancel_active_external_process(&old.session_id).await;
 
         let new_session = self
-            .create_session(
+            .create_session_full(
                 Some(new_session_id),
                 Some(old.genui_mode),
-                Some(old.cwd),
+                old.cwd_explicit.then_some(old.cwd),
                 Some(old.session_id.clone()),
                 Some(summary.clone()),
+                Some(old.provider),
+                old.title,
             )
             .await;
 
@@ -296,13 +333,29 @@ impl DaemonState {
         })
     }
 
+    fn resolve_session_cwd(&self, cwd: Option<String>) -> (String, bool) {
+        if let Some(raw) = cwd {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && trimmed != "." {
+                return (trimmed.to_string(), true);
+            }
+        }
+        let fallback = std::env::current_dir()
+            .ok()
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| self.spec.profile_dir.clone());
+        (fallback.display().to_string(), false)
+    }
+
     fn resolve_rollover_workspace(&self, sess: &SessionState) -> PathBuf {
-        let candidate = PathBuf::from(sess.cwd.trim());
-        if candidate.is_absolute() {
-            let norm_traces = canonical_or_lexical(&self.spec.traces_dir);
-            let norm_cand = canonical_or_lexical(&candidate);
-            if norm_traces != norm_cand && !norm_traces.starts_with(&norm_cand) {
-                return candidate;
+        if sess.cwd_explicit {
+            let candidate = PathBuf::from(sess.cwd.trim());
+            if candidate.is_absolute() {
+                let norm_traces = canonical_or_lexical(&self.spec.traces_dir);
+                let norm_cand = canonical_or_lexical(&candidate);
+                if norm_traces != norm_cand && !norm_traces.starts_with(&norm_cand) {
+                    return candidate;
+                }
             }
         }
         self.spec
@@ -320,10 +373,12 @@ impl DaemonState {
             .await
     }
 
-    /// Deletes a session, cancelling any active goal and closing its persistent ACP subprocess binding.
+    /// Deletes a session, cancelling any active goal or external subprocess and closing its
+    /// persistent ACP subprocess binding.
     pub async fn delete_session(&self, session_id: &str) -> Result<(), DaemonError> {
         let existed = self.sessions.write().await.remove(session_id).is_some();
         let _ = self.cancel_active_goal(session_id).await;
+        let _ = self.cancel_active_external_process(session_id).await;
         self.close_session_acp_binding(session_id).await;
         self.session_permission_policies
             .write()

@@ -508,12 +508,15 @@ pub struct AcpWarmPool {
     factory: Arc<dyn AcpTransportFactory>,
     permission_handler: SharedPermissionHandler,
     ready: Arc<Mutex<VecDeque<AcpClient>>>,
+    uses_real_stdio: bool,
 }
 
 impl AcpWarmPool {
     /// Creates a warm pool using real [`StdioAcpTransport`] subprocesses.
     pub fn new(config: AcpProcessConfig) -> Result<Self, AcpError> {
-        Self::with_factory(config, Arc::new(StdioTransportFactory))
+        let mut pool = Self::with_factory(config, Arc::new(StdioTransportFactory))?;
+        pool.uses_real_stdio = true;
+        Ok(pool)
     }
 
     /// Creates a warm pool with an injectable [`AcpTransportFactory`] (for deterministic testing).
@@ -536,7 +539,14 @@ impl AcpWarmPool {
             factory,
             permission_handler: Arc::new(StdRwLock::new(permission_handler)),
             ready: Arc::new(Mutex::new(VecDeque::new())),
+            uses_real_stdio: false,
         })
+    }
+
+    /// Returns `true` when this pool spawns real host `StdioAcpTransport` subprocesses rather than
+    /// an injected test/mock transport factory.
+    pub fn uses_real_stdio(&self) -> bool {
+        self.uses_real_stdio
     }
 
     /// Installs or replaces the shared [`AsyncPermissionHandler`] used by all pre-warmed and

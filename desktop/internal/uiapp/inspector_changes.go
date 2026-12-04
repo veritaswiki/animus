@@ -12,30 +12,33 @@ import (
 
 type sessionChangedFile struct {
 	Path      string
+	Status    string
 	DiffLabel string
 }
 
-// renderChangesPanel renders Panel 2: Session Changes, Worktree/Branch, Layer-3 Step Detail,
-// and Self-PR / Delivery 4-Layer Verification Gates.
+// renderChangesPanel renders Panel 2: Live Workspace Git Changes, Layer-3 Step Detail,
+// and Self-PR / Delivery 4-Layer Verification Gates using calm hairline-divided sections.
 // Pure view function: zero goroutines or network I/O; zero ui.Hex() literals.
 func (s *Studio) renderChangesPanel(c *ui.Context, loc i18n.Locale) {
 	s.renderSessionChangesCard(c, loc)
 	if s.selectedToolStep != nil {
+		ui.Divider(c)
 		s.renderSelectedToolStepCard(c, loc, s.selectedToolStep)
 	}
+	ui.Divider(c)
 	s.renderDeliveryRunsCard(c, loc)
 }
 
 func (s *Studio) collectSessionChangedFiles() []sessionChangedFile {
 	seen := map[string]bool{}
 	var out []sessionChangedFile
-	add := func(path, diff string) {
+	add := func(path, status, diff string) {
 		path = strings.TrimSpace(path)
 		if path == "" || seen[path] {
 			return
 		}
 		seen[path] = true
-		out = append(out, sessionChangedFile{Path: path, DiffLabel: diff})
+		out = append(out, sessionChangedFile{Path: path, Status: status, DiffLabel: diff})
 	}
 
 	sess := s.activeSession()
@@ -47,7 +50,7 @@ func (s *Studio) collectSessionChangedFiles() []sessionChangedFile {
 					if st.DiffSummary != nil {
 						diff = *st.DiffSummary
 					}
-					add(*st.Target, diff)
+					add(*st.Target, "M", diff)
 				}
 			}
 		}
@@ -55,38 +58,107 @@ func (s *Studio) collectSessionChangedFiles() []sessionChangedFile {
 			for _, blk := range it.Card.Blocks {
 				if blk.Type == protocol.BlockTypeDiffApproval {
 					for _, f := range blk.Files {
-						add(f.Path, fmt.Sprintf("+%d -%d", f.Additions, f.Deletions))
+						add(f.Path, "M", fmt.Sprintf("+%d -%d", f.Additions, f.Deletions))
 					}
 				}
 			}
 		}
 	}
 	for _, prop := range s.proposals {
-		add(prop.TargetPath, string(prop.Lane))
+		if prop.TargetPath != "" && !strings.HasPrefix(prop.TargetPath, "acp.permission.") {
+			add(prop.TargetPath, "M", string(prop.Lane))
+		}
 	}
 	return out
+}
+
+func gitStatusTone(status string) Tone {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "A", "??", "?":
+		return ToneSuccess
+	case "D":
+		return ToneDanger
+	case "R", "C":
+		return ToneAccent
+	default:
+		return ToneWarning
+	}
 }
 
 func (s *Studio) renderSessionChangesCard(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
 	sess := s.activeSession()
+	ws := s.workspaceChanges
+
 	branch := sess.Branch
-	if run := s.selectedSelfPrRun(); run != nil && run.WorktreeBranch != nil && *run.WorktreeBranch != "" {
+	if ws != nil && ws.Branch != "" {
+		branch = ws.Branch
+	} else if run := s.selectedSelfPrRun(); run != nil && run.WorktreeBranch != nil && *run.WorktreeBranch != "" {
 		branch = *run.WorktreeBranch
 	}
 	if branch == "" {
 		branch = "main"
 	}
-	files := s.collectSessionChangedFiles()
 
-	renderCard(c, "changes-files-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+	renderInspectorSection(c, "changes-files-section", SpaceMD, func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceSM).Children(func() {
 			ui.Text(c, i18n.T(loc, "changes.heading")).Bold().FontSize(FontSubhead)
-			ui.Text(c, branch).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
+			ui.Button(c.Key("changes-refresh-btn"), i18n.T(loc, "common.refresh")).
+				Disabled(s.workspaceChangesLoading).
+				OnClick(func() {
+					s.refreshWorkspaceChanges()
+				})
 		})
 
-		renderHairlineKV(c, "changes-branch-kv", i18n.T(loc, "changes.worktree_branch"), branch, true)
+		if ws != nil {
+			if ws.Cwd != "" {
+				renderHairlineKV(c, "changes-cwd-kv", i18n.T(loc, "changes.workspace_cwd"), ws.Cwd, true)
+			}
+			if ws.IsGitRepo {
+				renderHairlineKV(c, "changes-branch-kv", i18n.T(loc, "changes.worktree_branch"), branch, true)
+			} else {
+				ui.Text(c, i18n.T(loc, "changes.not_git_repo")).FontSize(FontCaption).TextColor(t.TextMuted)
+				return
+			}
+			if len(ws.Files) == 0 {
+				ui.Text(c, i18n.T(loc, "changes.working_tree_clean")).FontSize(FontCaption).TextColor(t.TextMuted)
+				return
+			}
+			ui.Column(c.Key("changes-git-files")).FillWidth().Gap(SpaceXS).Children(func() {
+				renderSectionHeader(c, i18n.T(loc, "changes.changed_files"))
+				for i, f := range ws.Files {
+					stLabel := strings.TrimSpace(f.Status)
+					if stLabel == "" {
+						stLabel = "M"
+					}
+					diffStat := ""
+					if f.Additions > 0 || f.Deletions > 0 {
+						diffStat = fmt.Sprintf("+%d -%d", f.Additions, f.Deletions)
+					}
+					ui.Row(c.Key(fmt.Sprintf("git-file-%d", i))).
+						FillWidth().
+						Padding(SpaceXS, SpaceSM).
+						Radius(RadiusSM).
+						Background(t.SurfaceHover).
+						AlignItems(ui.Center).
+						Justify(ui.SpaceBetween).
+						Gap(SpaceSM).
+						Children(func() {
+							ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
+								ui.Text(c, stLabel).Font("monospace").Bold().FontSize(FontMicro).TextColor(toneColor(t, gitStatusTone(stLabel))).Shrink(0)
+								ui.Text(c, f.Path).Font("monospace").FontSize(FontMicro).TextColor(t.Text).SingleLine()
+							})
+							if diffStat != "" {
+								ui.Text(c, diffStat).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine().Shrink(0)
+							}
+						})
+				}
+			})
+			return
+		}
 
+		renderHairlineKV(c, "changes-branch-kv", i18n.T(loc, "changes.worktree_branch"), branch, true)
+		files := s.collectSessionChangedFiles()
 		if len(files) == 0 {
 			ui.Text(c, i18n.T(loc, "changes.no_changes")).FontSize(FontCaption).TextColor(t.TextMuted)
 			return
@@ -99,8 +171,7 @@ func (s *Studio) renderSessionChangesCard(c *ui.Context, loc i18n.Locale) {
 					FillWidth().
 					Padding(SpaceXS, SpaceSM).
 					Radius(RadiusSM).
-					Background(t.Surface).
-					Border(1, t.Border).
+					Background(t.SurfaceHover).
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
 					Gap(SpaceSM).
@@ -121,7 +192,7 @@ func (s *Studio) renderSessionChangesCard(c *ui.Context, loc i18n.Locale) {
 func (s *Studio) renderSelectedToolStepCard(c *ui.Context, loc i18n.Locale, sel *SelectedToolStep) {
 	t := c.Theme()
 	st := sel.Step
-	renderCard(c, "changes-selected-step", cardOpts{Padding: SpaceMD, Gap: SpaceXS}, func() {
+	renderInspectorSection(c, "changes-selected-step", SpaceXS, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
 				renderStatusDot(c, toolStepTone(st.Status))
@@ -154,7 +225,7 @@ func (s *Studio) renderSelectedToolStepCard(c *ui.Context, loc i18n.Locale, sel 
 func (s *Studio) renderDeliveryRunsCard(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
 
-	renderCard(c, "selfpr-center-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
+	renderInspectorSection(c, "selfpr-center-section", SpaceMD, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceXS).Children(func() {
 			ui.Text(c, i18n.T(loc, "changes.delivery_heading")).Bold().FontSize(FontSubhead)
 			ui.Text(c, i18n.T(loc, "changes.runs_count", len(s.selfImproveRuns))).
@@ -217,8 +288,7 @@ func (s *Studio) renderDeliveryRunsCard(c *ui.Context, loc i18n.Locale) {
 			Padding(SpaceMD).
 			Gap(SpaceSM).
 			Radius(RadiusSM).
-			Background(t.Surface).
-			Border(1, t.Border).
+			Background(t.SurfaceHover).
 			Children(func() {
 				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
 					ui.Text(c, runCopy.Defect.Title).Bold().FontSize(FontBody).SingleLine()
@@ -243,7 +313,6 @@ func (s *Studio) renderDeliveryRunsCard(c *ui.Context, loc i18n.Locale) {
 						Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
 				}
 
-				// Clean 4-layer verification gate checklist (zero pill clutter)
 				ui.Column(c.Key("selfpr-gates-" + runCopy.RunID)).FillWidth().Gap(SpaceXXS).Children(func() {
 					for _, layer := range protocol.RequiredVerificationLayers {
 						res, ok := runCopy.FindLayerResult(layer)

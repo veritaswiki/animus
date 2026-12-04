@@ -6,12 +6,14 @@
 //!   asynchronous policy evaluator (`ApprovalRequired` default, `AutoAcceptEdits`, or explicit
 //!   `FullAccess`) bridged to `/api/v1/approvals` and `/api/v1/events` SSE.
 
-use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use animus_acp::{AcpPermissionDecision, AsyncPermissionHandler};
 use animus_protocol::security::truncate_utf8_bytes;
-use animus_protocol::{AcpPermissionPolicy, ApprovalLane, DaemonStreamEvent, ToolActivityStep};
+use animus_protocol::{
+    AcpPermissionPolicy, ApprovalLane, AttributionVerdict, DaemonStreamEvent, EvolutionProposal,
+    GeneComponent, ToolActivityStep,
+};
 use chrono::Utc;
 
 use crate::state::{classify_tool_category, ApprovalStatus, DaemonState, OpsAuditEntry};
@@ -20,80 +22,12 @@ use crate::state::{classify_tool_category, ApprovalStatus, DaemonState, OpsAudit
 /// fail-closed cancellation.
 pub const DEFAULT_ACP_PERMISSION_WAIT_SECS: u64 = 300;
 
-/// Extracted ACP permission options from a `session/request_permission` RPC params object.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PermissionOptions {
-    pub allow_once: Option<String>,
-    pub allow_always: Option<String>,
-    pub reject_once: Option<String>,
-    pub reject_always: Option<String>,
-}
-
-impl PermissionOptions {
-    /// Returns the preferred allow `optionId` (`allow_once` preferred over `allow_always`).
-    pub fn preferred_allow(&self) -> Option<String> {
-        self.allow_once
-            .clone()
-            .or_else(|| self.allow_always.clone())
-    }
-}
-
-/// Normalized summary of a `session/request_permission` payload for policy evaluation & auditing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedPermissionRequest {
-    pub acp_session_id: Option<String>,
-    pub tool_name: String,
-    pub tool_kind: String,
-    pub target_paths: Vec<String>,
-    pub command_text: Option<String>,
-    pub options: PermissionOptions,
-}
-
-/// High-risk shell command or tool markers that MUST escalate to HITL approval under
-/// [`AcpPermissionPolicy::AutoAcceptEdits`].
-const HIGH_RISK_COMMAND_PATTERNS: &[&str] = &[
-    "rm -rf",
-    "rm -fr",
-    "sudo ",
-    "su -",
-    "chmod ",
-    "chown ",
-    "mkfs",
-    "dd if=",
-    "shutdown",
-    "reboot",
-    "kill -9",
-    "killall",
-    "pkill",
-    "git push --force",
-    "git push -f",
-    "git reset --hard",
-    "drop table",
-    "drop database",
-    "| sh",
-    "| bash",
-    "curl ",
-    "wget ",
-];
-
-/// Sensitive path prefixes that MUST escalate to HITL approval under `AutoAcceptEdits`.
-const SENSITIVE_PATH_PREFIXES: &[&str] = &[
-    "/etc/", "/usr/", "/bin/", "/sbin/", "/var/", "/root/", "/boot/", "/sys/", "/proc/",
-];
-
-/// Sensitive path fragments (credentials, SSH keys, cloud tokens) that always escalate to HITL.
-const SENSITIVE_PATH_FRAGMENTS: &[&str] = &[
-    "/.ssh/",
-    "/.aws/",
-    "/.gnupg/",
-    "/.kube/",
-    "/.config/",
-    "/.env",
-    "id_rsa",
-    "id_ed25519",
-    "credentials",
-    "secrets",
-];
+use crate::acp_permission_parse::{
+    are_target_paths_safe, is_safe_readonly_shell_command, HIGH_RISK_COMMAND_PATTERNS,
+};
+pub use crate::acp_permission_parse::{
+    parse_permission_request, ParsedPermissionRequest, PermissionOptions,
+};
 
 /// Builds the daemon-wide [`AsyncPermissionHandler`] injected into [`animus_acp::AcpWarmPool`].
 ///
@@ -111,83 +45,49 @@ pub fn build_daemon_permission_handler(weak_state: Weak<DaemonState>) -> AsyncPe
     })
 }
 
-/// Parses an incoming ACP `session/request_permission` params payload into structured options
-/// and tool metadata.
-pub fn parse_permission_request(params: &serde_json::Value) -> ParsedPermissionRequest {
-    let acp_session_id = params
-        .get("sessionId")
-        .or_else(|| params.get("session_id"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+/// Returns `true` when `tool_name` belongs to Animus's own Control Plane MCP surface
+/// (`animus_render_ui` or `animus-control-plane` / `animus_control_plane`).
+///
+/// Auto-allowing these tools under all interactive policies prevents self-deadlocking a session
+/// while waiting 300s for HITL approval on its own UI/control callback.
+pub fn is_animus_control_plane_tool(tool_name: &str) -> bool {
+    let lower = tool_name.to_ascii_lowercase();
+    lower.contains("animus_render_ui")
+        || lower.contains("animus-control-plane")
+        || lower.contains("animus_control_plane")
+}
 
-    let tool_call = params.get("toolCall").or_else(|| params.get("tool_call"));
-    let tool_name = extract_str_from(tool_call, &["name", "toolName", "tool_name", "title"])
-        .or_else(|| extract_str_from(Some(params), &["toolName", "tool_name", "name", "title"]))
-        .unwrap_or_else(|| "unknown_tool".to_string());
-    let tool_kind = extract_str_from(tool_call, &["kind", "type"])
-        .or_else(|| extract_str_from(Some(params), &["kind", "type"]))
-        .unwrap_or_else(|| infer_tool_kind(&tool_name).to_string())
-        .to_ascii_lowercase();
-
-    let raw_input = tool_call
-        .and_then(|tc| {
-            tc.get("rawInput")
-                .or_else(|| tc.get("raw_input"))
-                .or_else(|| tc.get("input"))
-        })
-        .or_else(|| params.get("rawInput"))
-        .or_else(|| params.get("raw_input"))
-        .or_else(|| params.get("input"));
-
-    let mut target_paths = Vec::new();
-    if let Some(locs) = tool_call
-        .and_then(|tc| tc.get("locations"))
-        .and_then(serde_json::Value::as_array)
+pub fn is_safe_readonly_tool(
+    parsed: &ParsedPermissionRequest,
+    workspace_cwd: Option<&str>,
+) -> bool {
+    let kind_lc = parsed.tool_kind.to_ascii_lowercase();
+    if kind_lc == "execute" {
+        return parsed
+            .command_text
+            .as_deref()
+            .is_some_and(is_safe_readonly_shell_command)
+            && are_target_paths_safe(&parsed.target_paths, workspace_cwd);
+    }
+    if !matches!(kind_lc.as_str(), "read" | "search" | "think") {
+        return false;
+    }
+    if parsed.command_text.is_some() {
+        return false;
+    }
+    let name_lc = parsed.tool_name.to_ascii_lowercase();
+    if name_lc.contains("delete")
+        || name_lc.contains("remove")
+        || name_lc.contains("sudo")
+        || name_lc.contains("rm_")
+        || name_lc.contains("edit")
+        || name_lc.contains("write")
+        || name_lc.contains("patch")
+        || name_lc.contains("replace")
     {
-        for loc in locs {
-            if let Some(p) = loc.get("path").and_then(serde_json::Value::as_str) {
-                let trimmed = p.trim();
-                if !trimmed.is_empty() {
-                    target_paths.push(trimmed.to_string());
-                }
-            }
-        }
+        return false;
     }
-    if let Some(inp) = raw_input {
-        for key in [
-            "path",
-            "file",
-            "filePath",
-            "file_path",
-            "TargetFile",
-            "target",
-            "AbsolutePath",
-            "DirectoryPath",
-        ] {
-            if let Some(p) = inp.get(key).and_then(serde_json::Value::as_str) {
-                let trimmed = p.trim();
-                if !trimmed.is_empty() && !target_paths.iter().any(|x| x == trimmed) {
-                    target_paths.push(trimmed.to_string());
-                }
-            }
-        }
-    }
-
-    let command_text = extract_str_from(raw_input, &["command", "CommandLine", "cmd", "script"])
-        .or_else(|| extract_str_from(Some(params), &["command", "CommandLine"]));
-
-    let options = parse_permission_options(params);
-
-    ParsedPermissionRequest {
-        acp_session_id,
-        tool_name,
-        tool_kind,
-        target_paths,
-        command_text,
-        options,
-    }
+    are_target_paths_safe(&parsed.target_paths, workspace_cwd)
 }
 
 /// Evaluates whether a parsed permission request is safe for automatic approval under
@@ -246,30 +146,8 @@ pub fn is_safe_auto_accept_edit(
     }
 
     // Check target paths against sensitive system/secret locations and workspace confinement.
-    let workspace_path = workspace_cwd
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != ".")
-        .map(Path::new);
-    for raw_path in &parsed.target_paths {
-        let lower = raw_path.to_ascii_lowercase();
-        if SENSITIVE_PATH_PREFIXES
-            .iter()
-            .any(|pref| lower.starts_with(pref))
-            || SENSITIVE_PATH_FRAGMENTS
-                .iter()
-                .any(|frag| lower.contains(frag))
-        {
-            return false;
-        }
-        if raw_path.split('/').any(|seg| seg == "..") {
-            return false;
-        }
-        if let Some(ws) = workspace_path {
-            let p = Path::new(raw_path);
-            if p.is_absolute() && ws.is_absolute() && !p.starts_with(ws) {
-                return false;
-            }
-        }
+    if !are_target_paths_safe(&parsed.target_paths, workspace_cwd) {
+        return false;
     }
 
     matches!(
@@ -335,26 +213,19 @@ pub async fn evaluate_acp_permission(
             selected_decision(allow_option_id)
         }
         AcpPermissionPolicy::AutoAcceptEdits => {
+            if let Some(audit_op) =
+                auto_allow_builtin_or_readonly(&parsed, workspace_cwd.as_deref())
+            {
+                return grant_with_audit(state, &parsed, audit_op, allow_option_id).await;
+            }
             if is_safe_auto_accept_edit(&parsed, workspace_cwd.as_deref()) {
-                tracing::info!(
-                    tool = %parsed.tool_name,
-                    kind = %parsed.tool_kind,
-                    option_id = %allow_option_id,
-                    "ACP permission auto-approved under auto_accept_edits policy"
-                );
-                state
-                    .record_ops_audit(OpsAuditEntry {
-                        timestamp: Utc::now(),
-                        channel: state.spec.channel,
-                        op: "acp.permission.auto_accept_edits".to_string(),
-                        accepted: true,
-                        detail: format!(
-                            "tool={} kind={} option={}",
-                            parsed.tool_name, parsed.tool_kind, allow_option_id
-                        ),
-                    })
-                    .await;
-                return selected_decision(allow_option_id);
+                return grant_with_audit(
+                    state,
+                    &parsed,
+                    "acp.permission.auto_accept_edits",
+                    allow_option_id,
+                )
+                .await;
             }
             tracing::info!(
                 tool = %parsed.tool_name,
@@ -371,6 +242,11 @@ pub async fn evaluate_acp_permission(
             .await
         }
         AcpPermissionPolicy::ApprovalRequired => {
+            if let Some(audit_op) =
+                auto_allow_builtin_or_readonly(&parsed, workspace_cwd.as_deref())
+            {
+                return grant_with_audit(state, &parsed, audit_op, allow_option_id).await;
+            }
             await_hitl_approval(
                 state,
                 &parsed,
@@ -381,6 +257,47 @@ pub async fn evaluate_acp_permission(
             .await
         }
     }
+}
+
+fn auto_allow_builtin_or_readonly(
+    parsed: &ParsedPermissionRequest,
+    workspace_cwd: Option<&str>,
+) -> Option<&'static str> {
+    if is_animus_control_plane_tool(&parsed.tool_name) {
+        Some("acp.permission.control_plane_auto_allow")
+    } else if is_safe_readonly_tool(parsed, workspace_cwd) {
+        Some("acp.permission.readonly_auto_allow")
+    } else {
+        None
+    }
+}
+
+async fn grant_with_audit(
+    state: &Arc<DaemonState>,
+    parsed: &ParsedPermissionRequest,
+    op: &'static str,
+    allow_option_id: String,
+) -> AcpPermissionDecision {
+    tracing::info!(
+        tool = %parsed.tool_name,
+        kind = %parsed.tool_kind,
+        op,
+        option_id = %allow_option_id,
+        "ACP permission auto-approved"
+    );
+    state
+        .record_ops_audit(OpsAuditEntry {
+            timestamp: Utc::now(),
+            channel: state.spec.channel,
+            op: op.to_string(),
+            accepted: true,
+            detail: format!(
+                "tool={} kind={} option={}",
+                parsed.tool_name, parsed.tool_kind, allow_option_id
+            ),
+        })
+        .await;
+    selected_decision(allow_option_id)
 }
 
 async fn await_hitl_approval(
@@ -462,6 +379,29 @@ async fn await_hitl_approval(
             duration_ms: 0,
         }],
     });
+    state.emit_event(DaemonStreamEvent::ApprovalRequested {
+        proposal: Box::new(EvolutionProposal {
+            proposal_id: approval_id.clone(),
+            component: GeneComponent::C5,
+            title: record.challenge.summary.clone(),
+            rationale: target_desc.clone(),
+            target_path: parsed
+                .target_paths
+                .first()
+                .cloned()
+                .unwrap_or_else(|| parsed.tool_name.clone()),
+            unified_diff: diff_content,
+            lane: ApprovalLane::Guarded,
+            verdict: AttributionVerdict::NoEntry,
+            experimental: false,
+            quantified_goal: target_desc,
+            kill_date: record.challenge.expires_at,
+            revert_rate: 0.0,
+            parent_cas_hash: record.challenge.diff_sha256.clone(),
+            candidate_cas_hash: None,
+            created_at: Utc::now(),
+        }),
+    });
 
     let final_status = state.wait_for_approval(&approval_id, wait_timeout).await;
     let accepted = final_status == ApprovalStatus::Approved;
@@ -498,70 +438,6 @@ fn cancelled_decision() -> AcpPermissionDecision {
         outcome: "cancelled".to_string(),
         option_id: None,
         meta: Default::default(),
-    }
-}
-
-fn parse_permission_options(params: &serde_json::Value) -> PermissionOptions {
-    let mut out = PermissionOptions::default();
-    let Some(arr) = params.get("options").and_then(serde_json::Value::as_array) else {
-        return out;
-    };
-    for opt in arr {
-        let Some(opt_id) = opt
-            .get("optionId")
-            .or_else(|| opt.get("option_id"))
-            .or_else(|| opt.get("id"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let kind = opt
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let id_lc = opt_id.to_ascii_lowercase();
-
-        if kind == "allow_once" || (kind.is_empty() && id_lc.contains("allow_once")) {
-            out.allow_once.get_or_insert_with(|| opt_id.to_string());
-        } else if kind == "allow_always" || (kind.is_empty() && id_lc.contains("allow")) {
-            out.allow_always.get_or_insert_with(|| opt_id.to_string());
-        } else if kind == "reject_once" || (kind.is_empty() && id_lc.contains("reject_once")) {
-            out.reject_once.get_or_insert_with(|| opt_id.to_string());
-        } else if kind == "reject_always" || (kind.is_empty() && id_lc.contains("reject")) {
-            out.reject_always.get_or_insert_with(|| opt_id.to_string());
-        }
-    }
-    out
-}
-
-fn extract_str_from(val: Option<&serde_json::Value>, keys: &[&str]) -> Option<String> {
-    let obj = val?.as_object()?;
-    keys.iter()
-        .find_map(|k| obj.get(*k).and_then(serde_json::Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-}
-
-fn infer_tool_kind(tool_name: &str) -> &'static str {
-    let lower = tool_name.to_ascii_lowercase();
-    if lower.contains("delete") || lower.contains("remove") {
-        "delete"
-    } else if lower.contains("edit")
-        || lower.contains("write")
-        || lower.contains("patch")
-        || lower.contains("replace")
-    {
-        "edit"
-    } else if lower.contains("read") || lower.contains("view") || lower.contains("list") {
-        "read"
-    } else if lower.contains("search") || lower.contains("grep") || lower.contains("find") {
-        "search"
-    } else {
-        "execute"
     }
 }
 
@@ -641,5 +517,41 @@ mod tests {
         });
         let parsed_etc = parse_permission_request(&etc_req);
         assert!(!is_safe_auto_accept_edit(&parsed_etc, Some("/tmp/ws")));
+    }
+
+    #[test]
+    fn control_plane_and_workspace_readonly_tools_auto_allow_without_sensitive_bypass() {
+        assert!(is_animus_control_plane_tool("animus_render_ui"));
+        assert!(is_animus_control_plane_tool(
+            "mcp_animus-control-plane_animus_render_ui"
+        ));
+        assert!(is_animus_control_plane_tool(
+            "mcp_animus_control_plane_animus_control"
+        ));
+        assert!(!is_animus_control_plane_tool("run_command"));
+
+        let glob_req = serde_json::json!({
+            "sessionId": "acp-sess-2",
+            "toolCall": {
+                "title": "glob",
+                "rawInput": { "path": "/tmp/ws/src" }
+            },
+            "options": [{ "optionId": "allow_once", "kind": "allow_once" }]
+        });
+        let parsed_glob = parse_permission_request(&glob_req);
+        assert_eq!(parsed_glob.tool_kind, "search");
+        assert!(is_safe_readonly_tool(&parsed_glob, Some("/tmp/ws")));
+
+        // Reading sensitive paths MUST still escalate to HITL.
+        let secret_read = serde_json::json!({
+            "sessionId": "acp-sess-2",
+            "toolCall": {
+                "title": "read_file",
+                "rawInput": { "path": "/srv/work/.ssh/id_rsa" }
+            },
+            "options": [{ "optionId": "allow_once", "kind": "allow_once" }]
+        });
+        let parsed_secret = parse_permission_request(&secret_read);
+        assert!(!is_safe_readonly_tool(&parsed_secret, Some("/tmp/ws")));
     }
 }

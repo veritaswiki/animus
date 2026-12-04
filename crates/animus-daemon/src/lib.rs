@@ -9,6 +9,8 @@
 
 pub mod a2a;
 pub mod a2a_client;
+mod acp_external;
+pub(crate) mod acp_permission_parse;
 pub mod acp_permissions;
 pub mod acp_session;
 pub mod api;
@@ -28,11 +30,13 @@ pub mod security_mw;
 pub mod server;
 pub mod state;
 pub mod v02_routes;
+pub mod workspace_changes;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub use animus_acp::{inspect_gemini_auth_state, resolve_provider_binary};
 use animus_acp::{AcpProcessConfig, AcpWarmPool};
 use animus_core::profile::ProfileResolveOptions;
 use animus_core::CoreRuntime;

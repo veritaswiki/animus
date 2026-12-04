@@ -80,12 +80,12 @@ func (s *Studio) renderInspector(c *ui.Context, loc i18n.Locale) {
 					}
 				})
 
-			// Active panel scroll container
+			// Active panel scroll container (generous breathing room, hairline dividers, zero card cages)
 			ui.Scroll(c.Key("inspector-scroll")).
 				Grow(1).
 				FillWidth().
-				Padding(SpaceLG).
-				Gap(SpaceLG).
+				Padding(SpaceXL, SpaceLG).
+				Gap(SpaceXL).
 				Children(func() {
 					switch s.inspectorTab {
 					case InspectorTabPulse:
@@ -174,7 +174,7 @@ func (s *Studio) renderPulsePanel(c *ui.Context, loc i18n.Locale) {
 		statusTone = ToneWarning
 	}
 
-	renderCard(c, "pulse-meter-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
+	renderInspectorSection(c, "pulse-meter-section", SpaceMD, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c, i18n.T(loc, "pulse.heading")).Bold().FontSize(FontSubhead)
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
@@ -183,7 +183,7 @@ func (s *Studio) renderPulsePanel(c *ui.Context, loc i18n.Locale) {
 			})
 		})
 
-		// Context window utilization bar (e.g. 15% · 148k / 1.0M)
+		// Context window utilization bar
 		ui.Column(c).FillWidth().Gap(SpaceXS).Children(func() {
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, i18n.T(loc, "pulse.context_window")).FontSize(FontCaption).TextColor(t.TextMuted)
@@ -211,13 +211,15 @@ func (s *Studio) renderPulsePanel(c *ui.Context, loc i18n.Locale) {
 				Label(i18n.T(loc, "pulse.kv_cache"))
 		})
 
-		// Clean 3-metric hairline grid: Turn · Output · Latency
+		ui.Divider(c)
+
+		// Clean 3-metric flat strip (zero nested bordered boxes)
 		ui.Row(c).FillWidth().Gap(SpaceSM).Children(func() {
-			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
+			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.SurfaceHover).Children(func() {
 				ui.Text(c, i18n.T(loc, "pulse.turn_label")).FontSize(FontMicro).TextColor(t.TextMuted)
 				ui.Textf(c, "#%d", m.Turn).Bold().FontSize(FontTitle)
 			})
-			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
+			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.SurfaceHover).Children(func() {
 				ui.Text(c, i18n.T(loc, "pulse.output_tokens")).FontSize(FontMicro).TextColor(t.TextMuted)
 				ui.Text(c, formatTokenCount(m.OutputTokens)).Bold().FontSize(FontTitle)
 			})
@@ -225,7 +227,7 @@ func (s *Studio) renderPulsePanel(c *ui.Context, loc i18n.Locale) {
 			if s.lastDispatchLatencyMs > 0 {
 				latText = formatDurationMs(s.lastDispatchLatencyMs)
 			}
-			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
+			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.SurfaceHover).Children(func() {
 				ui.Text(c, i18n.T(loc, "pulse.latency_label")).FontSize(FontMicro).TextColor(t.TextMuted)
 				ui.Text(c, latText).Bold().FontSize(FontTitle)
 			})
@@ -247,7 +249,7 @@ func (s *Studio) renderPulsePanel(c *ui.Context, loc i18n.Locale) {
 			s.showRawMeter = !s.showRawMeter
 		})
 		if s.showRawMeter {
-			ui.Box(c).FillWidth().Padding(SpaceSM, SpaceMD).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
+			ui.Box(c).FillWidth().Padding(SpaceSM, SpaceMD).Radius(RadiusSM).Background(t.SurfaceHover).Children(func() {
 				ui.Text(c, m.FormatMeterLine()).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).Selectable()
 			})
 		}

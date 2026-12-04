@@ -29,7 +29,7 @@ use serde::Deserialize;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
-use crate::acp_session::execute_live_acp_turn;
+use crate::acp_session::execute_session_prompt_turn;
 use crate::error::DaemonError;
 pub use crate::noema::{
     get_noema_topology, post_noema_envelopes, post_noema_handshake, post_noema_loci_spawn,
@@ -78,6 +78,10 @@ pub struct CreateSessionRequest {
     pub genui_mode: Option<GenUiMode>,
     #[serde(default)]
     pub cwd: Option<String>,
+    #[serde(default)]
+    pub provider: Option<AcpProviderKind>,
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 /// `GET /api/v1/sessions`
@@ -93,8 +97,22 @@ pub async fn create_session(
     body: Option<Json<CreateSessionRequest>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let req = body.map(|Json(v)| v).unwrap_or_default();
+    let effective_mode = req.genui_mode.unwrap_or(GenUiMode::Plain);
+    let effective_provider = match req.provider {
+        Some(p) => Some(p),
+        None if state.acp_pool.is_none() => None,
+        None => state.mesh.first_ready_local_provider().await,
+    };
     let sess = state
-        .create_session(req.session_id, req.genui_mode, req.cwd, None, None)
+        .create_session_full(
+            req.session_id,
+            Some(effective_mode),
+            req.cwd,
+            None,
+            None,
+            effective_provider,
+            req.title,
+        )
         .await;
     (StatusCode::CREATED, Json(serde_json::json!(sess)))
 }
@@ -133,6 +151,8 @@ pub struct SessionPromptRequest {
     pub prompt: String,
     #[serde(default, alias = "genui_mode")]
     pub genui_mode: Option<GenUiMode>,
+    #[serde(default)]
+    pub provider: Option<AcpProviderKind>,
 }
 
 /// `POST /api/v1/sessions/{id}/prompt`
@@ -147,13 +167,16 @@ pub async fn prompt_session(
         ));
     }
 
-    let (turn, cwd) = {
+    let (turn, cwd, provider) = {
         let mut sessions = state.sessions.write().await;
         let sess = sessions
             .get_mut(&id)
             .ok_or_else(|| DaemonError::NotFound(format!("session '{id}' not found")))?;
         if let Some(mode) = req.genui_mode {
             sess.genui_mode = mode;
+        }
+        if let Some(p) = req.provider {
+            sess.provider = p;
         }
         sess.turn = sess.turn.saturating_add(1);
         sess.ui_emitted = false;
@@ -168,7 +191,7 @@ pub async fn prompt_session(
                 timestamp: Utc::now(),
             },
         );
-        (sess.turn, sess.cwd.clone())
+        (sess.turn, sess.cwd.clone(), sess.provider)
     };
     state.append_journal_entry(
         &id,
@@ -179,21 +202,11 @@ pub async fn prompt_session(
         Vec::new(),
     );
 
-    let (response_text, stop_reason) = if state.acp_pool.is_some() {
-        let outcome = execute_live_acp_turn(&state, &id, turn, &cwd, &req.prompt).await?;
-        (outcome.response_text, outcome.stop_reason)
-    } else {
-        let fallback = format!(
-            "Accepted prompt on channel '{}': {}",
-            state.spec.channel, req.prompt
-        );
-        state.emit_event(DaemonStreamEvent::TextDelta {
-            session_id: id.clone(),
-            turn,
-            delta: fallback.clone(),
-        });
-        (fallback, "end_turn".to_string())
-    };
+    let outcome =
+        execute_session_prompt_turn(&state, &id, turn, &cwd, provider, req.provider, &req.prompt)
+            .await?;
+    let response_text = outcome.response_text;
+    let stop_reason = outcome.stop_reason;
 
     let updated = {
         let mut sessions = state.sessions.write().await;
@@ -229,6 +242,42 @@ pub async fn prompt_session(
         "stopReason": stop_reason,
         "response": response_text,
         "session": updated
+    })))
+}
+
+/// `POST /api/v1/sessions/{id}/cancel` — cancels an active ACP turn, autonomous goal, or
+/// running external CLI provider subprocess for `id`.
+pub async fn cancel_session(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, DaemonError> {
+    if !state.sessions.read().await.contains_key(&id) {
+        return Err(DaemonError::NotFound(format!("session '{id}' not found")));
+    }
+    let goal_cancelled = state.cancel_active_goal(&id).await;
+    let external_cancelled = state.cancel_active_external_process(&id).await;
+    let acp_cancelled = {
+        let maybe_binding = state.acp_bindings.read().await.get(&id).cloned();
+        if let Some(binding) = maybe_binding {
+            if binding.client.is_alive() {
+                binding
+                    .client
+                    .session_cancel(&binding.acp_session_id)
+                    .await
+                    .is_ok()
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    Ok(Json(serde_json::json!({
+        "sessionId": id,
+        "cancelled": true,
+        "acpCancelled": acp_cancelled,
+        "externalCancelled": external_cancelled,
+        "goalCancelled": goal_cancelled
     })))
 }
 

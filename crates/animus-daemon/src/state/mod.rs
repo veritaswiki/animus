@@ -165,6 +165,7 @@ pub struct DaemonState {
     pub acp_to_animus_session: RwLock<HashMap<String, String>>,
     pub session_permission_policies: RwLock<HashMap<String, AcpPermissionPolicy>>,
     pub active_goal_cancels: RwLock<HashMap<String, watch::Sender<bool>>>,
+    pub active_external_cancels: RwLock<HashMap<String, watch::Sender<bool>>>,
     pub acp_permission_wait_timeout_ms: AtomicU64,
     pub ops_audit: RwLock<VecDeque<OpsAuditEntry>>,
     pub mcp_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
@@ -209,7 +210,13 @@ impl DaemonState {
         let spec = core.spec.clone();
         let config = core.config.clone();
         let harness_id = format!("{}-{}", config.a2a.agent_name, spec.channel.as_str());
-        let mesh = MeshRegistry::new(harness_id.clone(), &config.acp, acp_pool.is_some());
+        let has_mock_pool = acp_pool.as_ref().is_some_and(|p| !p.uses_real_stdio());
+        let mesh = MeshRegistry::new(
+            harness_id.clone(),
+            &config.acp,
+            &spec.gemini_dir,
+            has_mock_pool,
+        );
         let noema = NoemaFieldSupervisor::new(&core, harness_id.clone(), bind_addr.clone())?;
         let local_auth_token = generate_per_boot_bearer_token()?;
         let local_auth_token_path = spec.run_dir.join("daemon.token");
@@ -264,6 +271,7 @@ impl DaemonState {
             acp_to_animus_session: RwLock::new(HashMap::new()),
             session_permission_policies: RwLock::new(HashMap::new()),
             active_goal_cancels: RwLock::new(HashMap::new()),
+            active_external_cancels: RwLock::new(HashMap::new()),
             acp_permission_wait_timeout_ms: AtomicU64::new(DEFAULT_ACP_PERMISSION_WAIT_SECS * 1000),
             ops_audit: RwLock::new(VecDeque::new()),
             mcp_sessions: RwLock::new(HashMap::new()),
@@ -473,10 +481,31 @@ impl DaemonState {
             .store(ms, Ordering::SeqCst);
     }
 
+    /// Returns `true` when `acp_pool` is backed by an injected test/mock transport factory.
+    pub fn has_mock_acp_pool(&self) -> bool {
+        self.acp_pool.as_ref().is_some_and(|p| !p.uses_real_stdio())
+    }
+
     /// Triggers the cancellation token for any active autonomous `GoalLoop` running on `session_id`.
     pub async fn cancel_active_goal(&self, session_id: &str) -> bool {
         let maybe_tx = self
             .active_goal_cancels
+            .read()
+            .await
+            .get(session_id)
+            .cloned();
+        if let Some(tx) = maybe_tx {
+            let _ = tx.send(true);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Triggers cancellation for any active external provider CLI subprocess running on `session_id`.
+    pub async fn cancel_active_external_process(&self, session_id: &str) -> bool {
+        let maybe_tx = self
+            .active_external_cancels
             .read()
             .await
             .get(session_id)
@@ -501,7 +530,8 @@ impl DaemonState {
         }
     }
 
-    /// Gracefully closes every active persistent [`SessionAcpBinding`] and cancels active goals.
+    /// Gracefully closes every active persistent [`SessionAcpBinding`] and cancels active goals
+    /// and external CLI provider subprocesses.
     pub async fn shutdown_all_acp_bindings(&self) {
         let cancels: Vec<watch::Sender<bool>> = self
             .active_goal_cancels
@@ -511,6 +541,17 @@ impl DaemonState {
             .map(|(_, tx)| tx)
             .collect();
         for tx in cancels {
+            let _ = tx.send(true);
+        }
+
+        let ext_cancels: Vec<watch::Sender<bool>> = self
+            .active_external_cancels
+            .write()
+            .await
+            .drain()
+            .map(|(_, tx)| tx)
+            .collect();
+        for tx in ext_cancels {
             let _ = tx.send(true);
         }
 

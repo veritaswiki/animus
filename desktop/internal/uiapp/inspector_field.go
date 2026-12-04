@@ -16,8 +16,11 @@ import (
 func (s *Studio) renderFieldPanel(c *ui.Context, loc i18n.Locale) {
 	if s.noemaTopology != nil {
 		s.renderFieldOverviewCard(c, loc, s.noemaTopology)
+		ui.Divider(c)
 		s.renderFieldUnitsCard(c, loc, s.noemaTopology)
+		ui.Divider(c)
 		s.renderFieldHandoverCard(c, loc, s.noemaTopology)
+		ui.Divider(c)
 	}
 	s.renderFieldHostsCard(c, loc)
 }
@@ -25,7 +28,7 @@ func (s *Studio) renderFieldPanel(c *ui.Context, loc i18n.Locale) {
 func (s *Studio) renderFieldOverviewCard(c *ui.Context, loc i18n.Locale, topo *protocol.NoemaTopologyResponse) {
 	t := c.Theme()
 
-	renderCard(c, "field-overview-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
+	renderInspectorSection(c, "field-overview-section", SpaceMD, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceSM).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
 				dot := ToneAccent
@@ -44,15 +47,15 @@ func (s *Studio) renderFieldOverviewCard(c *ui.Context, loc i18n.Locale, topo *p
 		})
 
 		ui.Row(c.Key("field-kpi-row")).FillWidth().Gap(SpaceSM).Children(func() {
-			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
+			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.SurfaceHover).Children(func() {
 				ui.Text(c, i18n.T(loc, "field.epoch_label")).FontSize(FontMicro).TextColor(t.TextMuted)
 				ui.Textf(c, "#%d", topo.CurrentFencingEpoch).Bold().FontSize(FontTitle).TextColor(t.Accent)
 			})
-			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
+			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.SurfaceHover).Children(func() {
 				ui.Text(c, i18n.T(loc, "field.parallel_count")).FontSize(FontMicro).TextColor(t.TextMuted)
 				ui.Textf(c, "%d", s.noemaActiveLocusCount()).Bold().FontSize(FontTitle).TextColor(t.Success)
 			})
-			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
+			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.SurfaceHover).Children(func() {
 				ui.Text(c, i18n.T(loc, "field.lineage_depth")).FontSize(FontMicro).TextColor(t.TextMuted)
 				ui.Textf(c, "L%d", topo.MaxLineageDepth).Bold().FontSize(FontTitle)
 			})
@@ -110,7 +113,7 @@ func (s *Studio) renderFieldUnitsCard(c *ui.Context, loc i18n.Locale, topo *prot
 	t := c.Theme()
 	ordered := s.orderedNoemaLoci()
 
-	renderCard(c, "field-units-card", cardOpts{Padding: SpaceLG, Gap: SpaceSM}, func() {
+	renderInspectorSection(c, "field-units-section", SpaceSM, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceXS).Children(func() {
 			ui.Text(c, i18n.T(loc, "field.units_heading")).Bold().FontSize(FontSubhead)
 			ui.Text(c, i18n.T(loc, "field.units_count", s.noemaActiveLocusCount(), len(ordered))).
@@ -137,19 +140,17 @@ func (s *Studio) renderFieldUnitsCard(c *ui.Context, loc i18n.Locale, topo *prot
 			if !u.Healthy {
 				dotTone = ToneDanger
 			}
-			borderCol := t.Border
-			if u.Role == protocol.LocusRolePrime {
-				borderCol = t.Accent.Alpha(AlphaBorder)
-			}
 
-			ui.Column(c.Key("noema-locus-"+locusID)).
+			col := ui.Column(c.Key("noema-locus-"+locusID)).
 				FillWidth().
-				Padding(SpaceMD).
+				Padding(SpaceSM, SpaceMD).
 				Gap(SpaceXS).
 				Radius(RadiusSM).
-				Background(t.Surface).
-				Border(1, borderCol).
-				Children(func() {
+				Background(t.SurfaceHover)
+			if u.Role == protocol.LocusRolePrime {
+				col.BorderWidth(0, 0, 0, 2).BorderColor(t.Accent)
+			}
+			col.Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceXS).Children(func() {
 						ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
 							renderStatusDot(c, dotTone)
@@ -188,7 +189,7 @@ func (s *Studio) renderFieldHandoverCard(c *ui.Context, loc i18n.Locale, topo *p
 	t := c.Theme()
 	latest := s.noemaLatestMitosisRun()
 
-	renderCard(c, "field-mitosis-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
+	renderInspectorSection(c, "field-mitosis-section", SpaceMD, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceXS).Children(func() {
 			ui.Text(c, i18n.T(loc, "field.upgrade_heading")).Bold().FontSize(FontSubhead)
 			if latest != nil {
@@ -290,7 +291,7 @@ func (s *Studio) renderMitosisPipeline(c *ui.Context, loc i18n.Locale, run *prot
 func (s *Studio) renderFieldHostsCard(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
 
-	renderCard(c, "field-hosts-card", cardOpts{Padding: SpaceLG, Gap: SpaceSM}, func() {
+	renderInspectorSection(c, "field-hosts-section", SpaceSM, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c, i18n.T(loc, "field.hosts_heading")).Bold().FontSize(FontSubhead)
 			ui.Button(c.Key("mesh-refresh-btn"), i18n.T(loc, "common.sync")).OnClick(func() {

@@ -85,7 +85,22 @@ export function createEmptyContextMeter() {
   };
 }
 
+/**
+ * Derives a clean, concise session title from the first user prompt line.
+ */
+export function deriveSessionTitle(promptText, maxChars = 44) {
+  const firstLine = String(promptText || "")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[#>*`\-+\s]+/, "").trim())
+    .find(Boolean);
+  if (!firstLine) return "";
+  const compact = firstLine.replace(/\s+/g, " ");
+  if (compact.length <= maxChars) return compact;
+  return `${compact.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
 export const state = {
+  apiMode: "hub",
   demoMode: false,
   stressMode: false,
   channelFilter: "all",
@@ -112,6 +127,10 @@ export const state = {
   noemaShowAllLoci: false,
   noemaBusy: false,
   sessionWsHandle: null,
+  daemonEventsHandle: null,
+
+  activeRun: null,
+  workspaceChanges: null,
 
   contextMeter: createEmptyContextMeter(),
   touchedFiles: [],

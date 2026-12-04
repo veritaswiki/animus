@@ -140,6 +140,16 @@ func (s *Studio) syncConnectedDaemonMetadata(ctx context.Context) {
 			s.applyPreferencesState(*prefs)
 		})
 	}
+	if hosts, err := s.client.ListMeshHosts(ctx); err == nil && hosts != nil {
+		s.RunOnUI(func() {
+			s.meshConnected = true
+			s.applyMeshHostsResponse(hosts)
+		})
+	}
+	// Purge offline showcase fixtures and hydrate real daemon sessions before syncing approvals.
+	s.hydrateConnectedSessions(ctx)
+	s.syncPendingApprovals(ctx)
+
 	if card, err := s.client.FetchAgentCard(ctx, ""); err == nil && card != nil {
 		s.RunOnUI(func() {
 			s.activeAgentCard = card
@@ -148,12 +158,6 @@ func (s *Studio) syncConnectedDaemonMetadata(ctx context.Context) {
 	if ops, err := s.client.OpsStatus(ctx); err == nil && ops != nil {
 		s.RunOnUI(func() {
 			s.opsStatus = ops
-		})
-	}
-	if hosts, err := s.client.ListMeshHosts(ctx); err == nil && hosts != nil {
-		s.RunOnUI(func() {
-			s.meshConnected = true
-			s.applyMeshHostsResponse(hosts)
 		})
 	}
 	if frame, err := s.client.GetMemoryFrame(ctx, 0, ""); err == nil && frame != nil {
@@ -177,7 +181,7 @@ func (s *Studio) syncConnectedDaemonMetadata(ctx context.Context) {
 			s.applyNoemaTopology(topo)
 		})
 	}
-	s.syncPendingApprovals(ctx)
+	s.refreshWorkspaceChangesAsync(ctx)
 }
 
 func (s *Studio) syncPendingApprovals(ctx context.Context) {
@@ -207,6 +211,12 @@ func (s *Studio) ensureActiveAssistantTurn(sess *SessionRecord, turnID string, t
 	if turnID == "" && turn > 0 {
 		turnID = fmt.Sprintf("%s:turn-%d", sess.ID, turn)
 	}
+	// Approval tool-group events carry synthetic ":approval" turn IDs — attach them onto the active turn.
+	if strings.HasSuffix(turnID, ":approval") {
+		if active := s.activeTurnItem(sess); active != nil {
+			return active
+		}
+	}
 	if turnID != "" {
 		for i := len(sess.Items) - 1; i >= 0; i-- {
 			it := sess.Items[i]
@@ -218,7 +228,7 @@ func (s *Studio) ensureActiveAssistantTurn(sess *SessionRecord, turnID string, t
 	if len(sess.Items) > 0 {
 		last := sess.Items[len(sess.Items)-1]
 		if last.Kind == TimelineMarkdown && !last.IsUser && !last.IsSystem && !last.Done {
-			if last.TurnID == "" && turnID != "" {
+			if last.TurnID == "" && turnID != "" && !strings.HasSuffix(turnID, ":approval") {
 				last.TurnID = turnID
 			}
 			return last
@@ -235,6 +245,7 @@ func (s *Studio) ensureActiveAssistantTurn(sess *SessionRecord, turnID string, t
 		Author:    "Animus",
 		Timestamp: nowLabel,
 		Done:      false,
+		StartedAt: time.Now(),
 	}
 	sess.Items = append(sess.Items, item)
 	return item
@@ -287,10 +298,14 @@ func (s *Studio) ApplyStreamEvent(ev protocol.DaemonStreamEvent) {
 		item.Thinking.FullTextLen = len(item.Thinking.FullText)
 		if ev.PhaseLabel != nil && strings.TrimSpace(*ev.PhaseLabel) != "" {
 			item.Thinking.PhaseLabel = strings.TrimSpace(*ev.PhaseLabel)
+			item.PhaseLabel = item.Thinking.PhaseLabel
+		} else {
+			item.PhaseLabel = i18n.T(loc, "canvas.phase_thinking")
 		}
 		if ev.ElapsedMs != nil {
 			item.Thinking.ElapsedMs = *ev.ElapsedMs
 		}
+		s.ensureLiveTicker()
 
 	case protocol.EventThinkingSummary:
 		sess.UpdatedAt = nowLabel
@@ -345,10 +360,19 @@ func (s *Studio) ApplyStreamEvent(ev protocol.DaemonStreamEvent) {
 		upsertToolGroup(item, grp)
 		if grp.Status == "awaiting_approval" {
 			sess.Status = "awaiting_approval"
+			item.PhaseLabel = i18n.T(loc, "canvas.phase_approval")
+			if s.client.Mode() != daemon.ModeOffline {
+				s.runAsync(4*time.Second, s.syncPendingApprovals)
+			}
+			s.ensureLiveTicker()
 		} else if grp.Status == "failed" {
 			sess.Status = "error"
 		} else if grp.Status == "running" {
 			sess.Status = "running"
+			if len(grp.Steps) > 0 {
+				item.PhaseLabel = i18n.T(loc, "canvas.phase_tool", grp.Steps[len(grp.Steps)-1].Title)
+			}
+			s.ensureLiveTicker()
 		}
 
 	case protocol.EventToolCallStarted:
@@ -383,6 +407,8 @@ func (s *Studio) ApplyStreamEvent(ev protocol.DaemonStreamEvent) {
 		})
 		grp.TotalCount = uint32(len(grp.Steps))
 		grp.Status = "running"
+		item.PhaseLabel = i18n.T(loc, "canvas.phase_tool", title)
+		s.ensureLiveTicker()
 
 	case protocol.EventToolCallCompleted:
 		sess.UpdatedAt = nowLabel
@@ -455,7 +481,9 @@ func (s *Studio) ApplyStreamEvent(ev protocol.DaemonStreamEvent) {
 				item.Thinking.DurationMs = item.Thinking.ElapsedMs
 			}
 		}
+		item.PhaseLabel = i18n.T(loc, "canvas.phase_generating")
 		item.Markdown += ev.Delta
+		s.ensureLiveTicker()
 
 	case protocol.EventGenUiCard:
 		s.finishStreamingItem(sess)
@@ -519,6 +547,9 @@ func (s *Studio) ApplyStreamEvent(ev protocol.DaemonStreamEvent) {
 			s.proposals = append([]protocol.EvolutionProposal{prop}, s.proposals...)
 			s.selectedProposal = 0
 			sess.Status = "awaiting_approval"
+			if active := s.activeTurnItem(sess); active != nil {
+				active.PhaseLabel = i18n.T(loc, "canvas.phase_approval")
+			}
 			s.cardState.SetApprovalMeta(prop.ProposalID, ApprovalMeta{
 				ApprovalID: prop.ProposalID,
 				FullDiff:   prop.UnifiedDiff,

@@ -110,9 +110,10 @@ pub async fn dispatch_local_mesh(
             let turn =
                 record_control_marker(state, &sid, "interrupt", "Session interrupted").await?;
             let goal_cancelled = state.cancel_active_goal(&sid).await;
+            let ext_cancelled = state.cancel_active_external_process(&sid).await;
             let acp_cancelled = send_acp_session_cancel(state, &sid).await;
             let reply_text = format!(
-                "Interrupted active turn {turn} on session '{sid}' ({}, acp_cancel={acp_cancelled}, goal_cancel={goal_cancelled})",
+                "Interrupted active turn {turn} on session '{sid}' ({}, acp_cancel={acp_cancelled}, ext_cancel={ext_cancelled}, goal_cancel={goal_cancelled})",
                 route.spec.kind
             );
             (sid, MeshDispatchStatus::Completed, reply_text, None)
@@ -172,10 +173,11 @@ pub async fn dispatch_local_mesh(
             let sid = require_session_id(&req)?;
             let turn = record_control_marker(state, &sid, "cancel", "Session canceled").await?;
             let goal_cancelled = state.cancel_active_goal(&sid).await;
+            let ext_cancelled = state.cancel_active_external_process(&sid).await;
             let acp_cancelled = send_acp_session_cancel(state, &sid).await;
             state.close_session_acp_binding(&sid).await;
             let reply_text = format!(
-                "Canceled session '{sid}' at turn {turn} on '{host_id}' ({}, acp_cancel={acp_cancelled}, goal_cancel={goal_cancelled})",
+                "Canceled session '{sid}' at turn {turn} on '{host_id}' ({}, acp_cancel={acp_cancelled}, ext_cancel={ext_cancelled}, goal_cancel={goal_cancelled})",
                 route.spec.kind
             );
             (sid, MeshDispatchStatus::Completed, reply_text, None)
@@ -341,6 +343,7 @@ async fn execute_steer_action(
 
     // If a turn or goal is currently in flight on this session, cancel it first before steering.
     let _ = state.cancel_active_goal(&sid).await;
+    let _ = state.cancel_active_external_process(&sid).await;
     if let Some(binding) = state.acp_bindings.read().await.get(&sid).cloned() {
         if binding.turn_lock.try_lock().is_err() && binding.client.is_alive() {
             if let Err(err) = binding.client.session_cancel(&binding.acp_session_id).await {

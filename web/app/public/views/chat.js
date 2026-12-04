@@ -1,18 +1,24 @@
 /**
  * Incremental Editorial Chat & Always-On GenUI Stream view.
  *
- * - Reuses existing DOM nodes and Tier 2 sandboxed iframes by stable message key so
- *   incoming chunks NEVER tear down or recreate existing sibling nodes or iframes.
- * - Integrates Paced Semantic Streaming Markdown, Layer-1 Thinking disclosure,
- *   Layer-2/3 Tool Activity Groups, Tier 1 GenUI cards, and Smart Sticky Scroll.
+ * - Reuses existing DOM nodes and Tier 2 sandboxed iframes by stable message key.
+ * - Delegates Empty Session Stage, Inline Approvals, Run Status Strip, and Error Blocks
+ *   to `./chat-stage.js` while keeping incremental patching and stream decoding crisp.
  */
 
 import { A2A_CLIENT_CONSTANTS } from "../api.js";
 import { disposeTier2WidgetsIn, renderCardSchema, renderTier2Widget } from "../genui.js";
 import { formatTaskState, t } from "../i18n/index.js";
 import { $, el, resolveMessageKey, state, upsertMessage } from "../store.js";
+import {
+  formatElapsedTenths,
+  formatRunPhaseLabel,
+  renderEmptyStage,
+  renderInlineErrorBox,
+  renderRunStatusStrip,
+  syncInlineApprovals,
+} from "./chat-stage.js";
 import { patchStreamingMarkdown } from "./markdown-stream.js";
-import { renderSelfPrCompactCard } from "./self-pr.js";
 import {
   createSmartStickyScroll,
   patchThinkingBlock,
@@ -21,6 +27,8 @@ import {
   renderToolActivityGroup,
   syncAllThinkingBlocks,
 } from "./streaming.js";
+
+export { formatElapsedTenths, formatRunPhaseLabel };
 
 const renderedNodes = new Map();
 let stickyScroll = null;
@@ -42,6 +50,28 @@ export function refreshAllThinkingBlocks() {
   syncAllThinkingBlocks();
 }
 
+export function updateActiveRunTimers(now = Date.now()) {
+  const run = state.activeRun;
+  if (!run) return;
+  const elapsed = formatElapsedTenths(run.startedAt, now);
+  const phaseText = formatRunPhaseLabel(run.phase);
+
+  const turnNode = renderedNodes.get(`turn:${run.turnId}`);
+  if (turnNode) {
+    const phaseEl = turnNode.querySelector?.(".turn-run-phase");
+    const elapsedEl = turnNode.querySelector?.(".turn-run-elapsed");
+    if (phaseEl) phaseEl.textContent = phaseText;
+    if (elapsedEl) elapsedEl.textContent = elapsed;
+  }
+
+  if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+    const rowLive = document.querySelector(`[data-live-session="${run.sessionId}"]`);
+    if (rowLive) {
+      rowLive.textContent = `${t("sidebar.statusRunning")} · ${elapsed}`;
+    }
+  }
+}
+
 function ensureColumn(container) {
   let col = container.querySelector?.(".stream-column");
   if (!col) {
@@ -57,6 +87,11 @@ function formatMessageMeta(msg) {
     hour: "2-digit",
     minute: "2-digit",
   });
+  if (msg.runDurationMs && !msg.streaming) {
+    const dur = `${(Number(msg.runDurationMs) / 1000).toFixed(1)}s`;
+    const st = msg.state ? formatTaskState(msg.state) : "";
+    return [st, dur, timeStr].filter(Boolean).join(" · ");
+  }
   if (msg.state) {
     const clean = formatTaskState(msg.state);
     return clean ? `${clean} · ${timeStr}` : timeStr;
@@ -91,23 +126,22 @@ function buildChatTurn(msg, onGenUiAction) {
     turn.appendChild(header);
   }
 
-  // Layer 1: Thinking block
+  if (!isUser && msg.streaming) {
+    turn.appendChild(renderRunStatusStrip(msg));
+  }
+
   if (msg.thinking) {
     const thinkEl = renderThinkingBlock(msg.thinking);
     thinkEl.__thinkingRef = msg.thinking;
     turn.appendChild(thinkEl);
   }
 
-  // Layer 2 & 3: Grouped tool activity timelines (tracked in Map for idempotent incremental patching)
   if (Array.isArray(msg.toolGroups) && msg.toolGroups.length > 0) {
     const groupsWrap = document.createElement("div");
     groupsWrap.className = "tool-groups-wrap";
     const groupMap = new Map();
     const inspectCb = (step, parentGroup) =>
-      onGenUiAction?.({
-        actionId: "tool.inspect",
-        payload: { step, group: parentGroup },
-      });
+      onGenUiAction?.({ actionId: "tool.inspect", payload: { step, group: parentGroup } });
     for (const grp of msg.toolGroups) {
       const gKey = String(grp.group_id || grp.groupId || "default");
       const grpEl = renderToolActivityGroup(grp, inspectCb);
@@ -118,7 +152,6 @@ function buildChatTurn(msg, onGenUiAction) {
     turn.appendChild(groupsWrap);
   }
 
-  // Markdown prose body (editorial streaming)
   if (msg.text !== undefined && msg.text !== "") {
     const mdRoot = document.createElement("div");
     mdRoot.className = "md-root";
@@ -128,19 +161,29 @@ function buildChatTurn(msg, onGenUiAction) {
     turn.appendChild(mdRoot);
   }
 
+  if (Array.isArray(msg.inlineApprovals) && msg.inlineApprovals.length > 0) {
+    syncInlineApprovals(turn, msg, onGenUiAction);
+  }
+
+  if (msg.errorDetail) {
+    turn.appendChild(renderInlineErrorBox(msg, onGenUiAction));
+  }
+
   if (msg.card) {
     turn.appendChild(renderCardSchema(msg.card, onGenUiAction));
   }
   if (msg.selfPrRun) {
-    turn.appendChild(
-      renderSelfPrCompactCard(msg.selfPrRun, {
-        onInspect: (run) =>
-          onGenUiAction?.({
-            actionId: `selfpr.inspect:${run.runId}`,
-            payload: { run },
-          }),
-      }),
-    );
+    const slot = el("div", "");
+    turn.appendChild(slot);
+    void import("./self-pr.js").then(({ renderSelfPrCompactCard }) => {
+      slot.textContent = "";
+      slot.appendChild(
+        renderSelfPrCompactCard(msg.selfPrRun, {
+          onInspect: (run) =>
+            onGenUiAction?.({ actionId: `selfpr.inspect:${run.runId}`, payload: { run } }),
+        }),
+      );
+    });
   }
   if (msg.tier2) {
     turn.appendChild(renderTier2Widget(msg.tier2, onGenUiAction));
@@ -155,6 +198,20 @@ function updateChatTurnInPlace(turn, msg, onGenUiAction) {
   const authorDot = turn.querySelector?.(".status-dot");
   if (authorDot && msg.role !== "ROLE_USER") {
     authorDot.className = `status-dot ${resolveTurnDotClass(msg)}`;
+  }
+
+  const runStrip = turn.querySelector?.(".turn-run-status");
+  if (msg.role !== "ROLE_USER" && msg.streaming) {
+    if (runStrip) {
+      const phaseEl = runStrip.querySelector?.(".turn-run-phase");
+      const elapsedEl = runStrip.querySelector?.(".turn-run-elapsed");
+      if (phaseEl) phaseEl.textContent = formatRunPhaseLabel(msg.phase);
+      if (elapsedEl) elapsedEl.textContent = formatElapsedTenths(msg.runStartedAt || msg.ts);
+    } else {
+      turn.appendChild(renderRunStatusStrip(msg));
+    }
+  } else if (runStrip) {
+    runStrip.remove?.();
   }
 
   if (msg.thinking) {
@@ -213,6 +270,16 @@ function updateChatTurnInPlace(turn, msg, onGenUiAction) {
       );
     }
   }
+
+  syncInlineApprovals(turn, msg, onGenUiAction);
+
+  const errBox = turn.querySelector?.(".turn-error-box");
+  if (msg.errorDetail) {
+    errBox?.remove?.();
+    turn.appendChild(renderInlineErrorBox(msg, onGenUiAction));
+  } else if (errBox) {
+    errBox.remove?.();
+  }
 }
 
 export function renderChatStream(onGenUiAction, container = $("chat-stream"), options = {}) {
@@ -221,23 +288,8 @@ export function renderChatStream(onGenUiAction, container = $("chat-stream"), op
     disposeTier2WidgetsIn(container);
     renderedNodes.clear();
     container.textContent = "";
-
     const col = ensureColumn(container);
-    const empty = el("div", "chat-empty chat-empty-state");
-    const acts = el("div", "chat-empty-actions");
-    const demoBtn = el("button", "btn btn-primary", t("chat.emptyActionDemo"));
-    demoBtn.type = "button";
-    demoBtn.addEventListener("click", () =>
-      onGenUiAction?.({ actionId: "app.openDemo", payload: null }),
-    );
-    const pairBtn = el("button", "btn", t("chat.emptyActionPair"));
-    pairBtn.type = "button";
-    pairBtn.addEventListener("click", () =>
-      onGenUiAction?.({ actionId: "app.openPair", payload: null }),
-    );
-    acts.append(demoBtn, pairBtn);
-    empty.append(el("h2", "", t("chat.emptyTitle")), el("p", "", t("chat.emptyBody")), acts);
-    col.appendChild(empty);
+    renderEmptyStage(col, onGenUiAction);
     return;
   }
 
@@ -259,7 +311,6 @@ export function renderChatStream(onGenUiAction, container = $("chat-stream"), op
     }
   }
 
-  // Only prune removed messages; sibling turns & Tier 2 iframes stay untouched!
   for (const [id, node] of renderedNodes.entries()) {
     if (!activeIds.has(id)) {
       disposeTier2WidgetsIn(node);
@@ -315,32 +366,35 @@ export function appendSseLog(text) {
   box.scrollTop = box.scrollHeight;
 }
 
-/**
- * Decodes both canonical v0.3.0 DaemonStreamEvent frames (`thinking_delta`, `thinking_summary`,
- * `tool_activity_group`, `text_delta`, `gen_ui_card`, `gen_ui_widget`, `context_meter_updated`,
- * `approval_requested`) and A2A v1.0.1 StreamResponse frames (`statusUpdate`, `artifactUpdate`, `message`).
- */
+function resolveIncomingTurnKey(harnessId, payload) {
+  const run = state.activeRun;
+  if (
+    run &&
+    (!payload.session_id || payload.session_id === run.sessionId || payload.session_id === state.activeSessionId)
+  ) {
+    return run.turnId;
+  }
+  return payload.turn_id || `${payload.session_id || harnessId}:turn-${payload.turn || 1}`;
+}
+
 export function decodeStreamResponsePayload(harnessId, payload, callbacks) {
   const { onAppend, onApprovalNeeded, onMeterUpdated } = callbacks || {};
   if (!payload || typeof payload !== "object") return;
 
-  // Canonical v0.3.0 DaemonStreamEvent frames
   if (typeof payload.event === "string") {
-    const turnKey = payload.turn_id || `${payload.session_id || harnessId}:turn-${payload.turn || 1}`;
+    const turnKey = resolveIncomingTurnKey(harnessId, payload);
     const existing = state.messages.find((m) => m.id === `turn:${turnKey}`);
 
     if (payload.event === "thinking_delta") {
-      const prevThinking = existing?.thinking || {
-        status: "thinking",
-        text: "",
-        elapsedMs: 0,
-        phaseLabel: "",
-      };
+      if (state.activeRun && state.activeRun.turnId === turnKey) state.activeRun.phase = "thinking";
+      const prevThinking = existing?.thinking || { status: "thinking", text: "", elapsedMs: 0, phaseLabel: "" };
       onAppend({
         turnId: turnKey,
         role: "ROLE_AGENT",
         harnessId,
         streaming: true,
+        phase: "thinking",
+        runStartedAt: existing?.runStartedAt || state.activeRun?.startedAt || Date.now(),
         thinking: {
           ...prevThinking,
           status: "thinking",
@@ -372,6 +426,7 @@ export function decodeStreamResponsePayload(harnessId, payload, callbacks) {
     }
 
     if (payload.event === "tool_activity_group") {
+      if (state.activeRun && state.activeRun.turnId === turnKey) state.activeRun.phase = "tool";
       const prevGroups = Array.isArray(existing?.toolGroups) ? [...existing.toolGroups] : [];
       const gIdx = prevGroups.findIndex((g) => (g.group_id || g.groupId) === payload.group_id);
       const nextGroup = { ...payload };
@@ -381,7 +436,9 @@ export function decodeStreamResponsePayload(harnessId, payload, callbacks) {
         turnId: turnKey,
         role: "ROLE_AGENT",
         harnessId,
-        streaming: payload.status === "running",
+        streaming: payload.status === "running" || Boolean(state.activeRun?.turnId === turnKey),
+        phase: "tool",
+        runStartedAt: existing?.runStartedAt || state.activeRun?.startedAt || Date.now(),
         toolGroups: prevGroups,
         ts: existing?.ts || Date.now(),
       });
@@ -389,21 +446,20 @@ export function decodeStreamResponsePayload(harnessId, payload, callbacks) {
     }
 
     if (payload.event === "text_delta") {
+      if (state.activeRun && state.activeRun.turnId === turnKey) state.activeRun.phase = "generating";
       const prevText = existing?.text || "";
       const prevThinking = existing?.thinking;
       const finalizedThinking =
         prevThinking && prevThinking.status === "thinking"
-          ? {
-              ...prevThinking,
-              status: "summarized",
-              durationMs: prevThinking.durationMs || prevThinking.elapsedMs || 0,
-            }
+          ? { ...prevThinking, status: "summarized", durationMs: prevThinking.durationMs || prevThinking.elapsedMs || 0 }
           : prevThinking;
       onAppend({
         turnId: turnKey,
         role: "ROLE_AGENT",
         harnessId,
         streaming: true,
+        phase: "generating",
+        runStartedAt: existing?.runStartedAt || state.activeRun?.startedAt || Date.now(),
         ...(finalizedThinking ? { thinking: finalizedThinking } : {}),
         text: `${prevText}${payload.delta || ""}`,
         ts: existing?.ts || Date.now(),
@@ -412,24 +468,12 @@ export function decodeStreamResponsePayload(harnessId, payload, callbacks) {
     }
 
     if (payload.event === "gen_ui_card" && payload.card) {
-      onAppend({
-        artifactId: payload.artifact_ref?.ui_artifact_id,
-        role: "ROLE_AGENT",
-        harnessId,
-        card: payload.card,
-        ts: Date.now(),
-      });
+      onAppend({ artifactId: payload.artifact_ref?.ui_artifact_id, role: "ROLE_AGENT", harnessId, card: payload.card, ts: Date.now() });
       return;
     }
 
     if (payload.event === "gen_ui_widget" && payload.widget) {
-      onAppend({
-        artifactId: payload.artifact_ref?.ui_artifact_id,
-        role: "ROLE_AGENT",
-        harnessId,
-        tier2: payload.widget,
-        ts: Date.now(),
-      });
+      onAppend({ artifactId: payload.artifact_ref?.ui_artifact_id, role: "ROLE_AGENT", harnessId, tier2: payload.widget, ts: Date.now() });
       return;
     }
 
@@ -439,12 +483,37 @@ export function decodeStreamResponsePayload(harnessId, payload, callbacks) {
     }
 
     if (payload.event === "approval_requested") {
-      onApprovalNeeded?.();
+      if (state.activeRun && state.activeRun.turnId === turnKey) state.activeRun.phase = "approval";
+      const approvalObj = payload.approval || {
+        approvalId: payload.approval_id || payload.approvalId || `appr-${Date.now()}`,
+        action: payload.action || "guarded_action",
+        status: "pending",
+        diffSha256: payload.diff_sha256 || payload.diffSha256 || "",
+        challenge: {
+          summary: payload.summary || payload.action || t("approvals.heading"),
+          diffPreview: payload.diff_preview || payload.diffPreview || payload.diff || payload.command || "",
+        },
+      };
+      const prevApprovals = Array.isArray(existing?.inlineApprovals) ? [...existing.inlineApprovals] : [];
+      const aIdx = prevApprovals.findIndex((a) => a.approvalId === approvalObj.approvalId);
+      if (aIdx >= 0) prevApprovals[aIdx] = { ...prevApprovals[aIdx], ...approvalObj };
+      else prevApprovals.push(approvalObj);
+      onAppend({
+        turnId: turnKey,
+        role: "ROLE_AGENT",
+        harnessId,
+        streaming: Boolean(existing?.streaming ?? true),
+        phase: "approval",
+        state: "TASK_STATE_INPUT_REQUIRED",
+        runStartedAt: existing?.runStartedAt || state.activeRun?.startedAt || Date.now(),
+        inlineApprovals: prevApprovals,
+        ts: existing?.ts || Date.now(),
+      });
+      onApprovalNeeded?.(approvalObj);
       return;
     }
   }
 
-  // Standard A2A v1.0.1 StreamResponse frames
   if (payload.statusUpdate) {
     const st = payload.statusUpdate.status;
     const msgId = st?.message?.messageId;
@@ -475,24 +544,9 @@ export function decodeStreamResponsePayload(harnessId, payload, callbacks) {
       if (part.mediaType === A2A_CLIENT_CONSTANTS.MEDIA_TYPE_CARD && part.data) {
         onAppend({ artifactId: partKey, role: "ROLE_AGENT", harnessId, card: part.data, ts: Date.now() });
       } else if (part.mediaType === A2A_CLIENT_CONSTANTS.MEDIA_TYPE_UI_TEMPLATE && part.data) {
-        onAppend({
-          artifactId: partKey,
-          role: "ROLE_AGENT",
-          harnessId,
-          tier2: { kind: "ui_template", ...part.data },
-          ts: Date.now(),
-        });
-      } else if (
-        part.mediaType === A2A_CLIENT_CONSTANTS.MEDIA_TYPE_HTML_WIDGET_REF &&
-        part.data?.html
-      ) {
-        onAppend({
-          artifactId: partKey,
-          role: "ROLE_AGENT",
-          harnessId,
-          tier2: { kind: "html_widget", ...part.data },
-          ts: Date.now(),
-        });
+        onAppend({ artifactId: partKey, role: "ROLE_AGENT", harnessId, tier2: { kind: "ui_template", ...part.data }, ts: Date.now() });
+      } else if (part.mediaType === A2A_CLIENT_CONSTANTS.MEDIA_TYPE_HTML_WIDGET_REF && part.data?.html) {
+        onAppend({ artifactId: partKey, role: "ROLE_AGENT", harnessId, tier2: { kind: "html_widget", ...part.data }, ts: Date.now() });
       }
     });
     return;
@@ -504,13 +558,7 @@ export function decodeStreamResponsePayload(harnessId, payload, callbacks) {
       .map((p) => p.text)
       .join("\n");
     if (txt) {
-      onAppend({
-        messageId: payload.message.messageId,
-        role: "ROLE_AGENT",
-        harnessId,
-        text: txt,
-        ts: Date.now(),
-      });
+      onAppend({ messageId: payload.message.messageId, role: "ROLE_AGENT", harnessId, text: txt, ts: Date.now() });
     }
   }
 }

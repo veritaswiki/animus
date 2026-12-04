@@ -4,10 +4,11 @@
 //! bidirectional dispatch (`mesh.dispatch` / `mesh.control` / `mesh.dispatch.result`).
 
 use std::collections::HashMap;
+use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::Duration;
 
-use animus_acp::discover_local_agents;
+use animus_acp::{discover_local_agents, inspect_gemini_auth_state};
 use animus_protocol::daemon_api::{
     MeshAgentsResponse, MeshHostsResponse, MeshSessionControlRequest,
 };
@@ -48,8 +49,14 @@ pub struct MeshRegistry {
 
 impl MeshRegistry {
     /// Initializes a new [`MeshRegistry`] with non-invasive local ACP discovery.
-    pub fn new(local_host_id: String, acp_cfg: &AcpConfig, has_warm_pool: bool) -> Self {
-        let agents = discover_agents_for_host(&local_host_id, acp_cfg, has_warm_pool);
+    pub fn new(
+        local_host_id: String,
+        acp_cfg: &AcpConfig,
+        gemini_dir: &FsPath,
+        has_mock_warm_pool: bool,
+    ) -> Self {
+        let agents =
+            discover_agents_for_host(&local_host_id, acp_cfg, gemini_dir, has_mock_warm_pool);
         Self {
             local_host_id,
             hostname: resolve_safe_hostname(),
@@ -69,11 +76,43 @@ impl MeshRegistry {
     pub async fn refresh_local_agents(
         &self,
         acp_cfg: &AcpConfig,
-        has_warm_pool: bool,
+        gemini_dir: &FsPath,
+        has_mock_warm_pool: bool,
     ) -> Vec<MeshAgentDescriptor> {
-        let refreshed = discover_agents_for_host(&self.local_host_id, acp_cfg, has_warm_pool);
+        let refreshed =
+            discover_agents_for_host(&self.local_host_id, acp_cfg, gemini_dir, has_mock_warm_pool);
         *self.local_agents.write().await = refreshed.clone();
         refreshed
+    }
+
+    /// Returns the first locally ready (`Ready` or `Busy`) ACP provider on this host, if any.
+    pub async fn first_ready_local_provider(&self) -> Option<AcpProviderKind> {
+        self.local_agents
+            .read()
+            .await
+            .iter()
+            .find(|a| {
+                a.available && matches!(a.status, MeshAgentStatus::Ready | MeshAgentStatus::Busy)
+            })
+            .map(|a| a.provider)
+    }
+
+    /// Finds the first ready local provider matching `preferred` in priority order.
+    pub async fn find_ready_fallback_provider(
+        &self,
+        preferred: &[AcpProviderKind],
+    ) -> Option<AcpProviderKind> {
+        let agents = self.local_agents.read().await;
+        for kind in preferred {
+            if agents.iter().any(|a| {
+                a.provider == *kind
+                    && a.available
+                    && matches!(a.status, MeshAgentStatus::Ready | MeshAgentStatus::Busy)
+            }) {
+                return Some(*kind);
+            }
+        }
+        None
     }
 
     /// Returns a live snapshot of locally discovered ACP agents enriched with active session counts.
@@ -90,7 +129,9 @@ impl MeshRegistry {
         for agent in &mut agents {
             let active = counts.get(&agent.provider).copied().unwrap_or(0);
             agent.active_sessions = active;
-            if agent.available {
+            if agent.available
+                && matches!(agent.status, MeshAgentStatus::Ready | MeshAgentStatus::Busy)
+            {
                 agent.status = if active > 0 {
                     MeshAgentStatus::Busy
                 } else {
@@ -354,19 +395,32 @@ fn extract_traceparent(headers: &HeaderMap) -> Option<String> {
 fn discover_agents_for_host(
     host_id: &str,
     acp_cfg: &AcpConfig,
-    has_warm_pool: bool,
+    gemini_dir: &FsPath,
+    has_mock_warm_pool: bool,
 ) -> Vec<MeshAgentDescriptor> {
     let mut agents = discover_local_agents(host_id, acp_cfg);
-    if has_warm_pool {
-        if let Some(agy) = agents
-            .iter_mut()
-            .find(|a| a.provider == AcpProviderKind::Antigravity)
-        {
+    if let Some(agy) = agents
+        .iter_mut()
+        .find(|a| a.provider == AcpProviderKind::Antigravity)
+    {
+        if has_mock_warm_pool {
             agy.available = true;
             agy.status = MeshAgentStatus::Ready;
             if agy.version == "unavailable" {
                 agy.version = ANIMUS_VERSION.to_string();
             }
+        } else if agy.available {
+            let (logged_in, _) = inspect_gemini_auth_state(gemini_dir);
+            if logged_in {
+                agy.available = true;
+                agy.status = MeshAgentStatus::Ready;
+            } else {
+                agy.available = false;
+                agy.status = MeshAgentStatus::Degraded;
+            }
+        } else {
+            agy.available = false;
+            agy.status = MeshAgentStatus::Offline;
         }
     }
     agents
