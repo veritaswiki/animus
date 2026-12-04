@@ -20,7 +20,8 @@ execFileSync(process.execPath, [resolve("scripts/build.mjs")], { stdio: "inherit
 
 // 3. Verify all built pages exist, contain expected content, zero external CDNs, and zero inline styles
 const expectedTopics = [
-  { file: "index.html", mustContain: ["<title>Animus", "Multi-ACP", "Cognitive Memory", "Self-PR", "MyGo", "A2A v1.0.1", "zstd", `v${WORKSPACE_VERSION}`] },
+  { file: "index.html", mustContain: ["<title>Animus", "Project NOEMA", "Multi-ACP", "Cognitive Memory", "Self-PR", "MyGo", "A2A v1.0.1", "zstd", `v${WORKSPACE_VERSION}`] },
+  { file: "docs/noema/index.html", mustContain: ["NOEMA", "Living Mitosis", "NOEMA-CIPHER v1", "NSRP", "Relay-Blind", "ChaCha20-Poly1305", "X25519", "LocusLineageCert", "SovereigntyLease", "ml-kem-768-slot-reserved", "/api/noema/envelopes"] },
   { file: "docs/architecture/index.html", mustContain: ["Harness²", "FreeHand", "MyGo", "process-per-session", "UiArtifactRef", "AiMemoryFrame", "CausalMemoryEdge", "SelfPrRun", "hot-reload"] },
   { file: "docs/channels/index.html", mustContain: ["17421", "17420", ".animus-dev", "wiki.veritas.animus", "dev-ctyun.sh"] },
   { file: "docs/a2a/index.html", mustContain: ["A2A-Version: 1.0", "/.well-known/agent-card.json", "SendStreamingMessage", "/api/mesh/dispatch", "/api/hosts/:hostId/agents", "deploy-cf.mjs", "Cloudflare"] },
@@ -65,5 +66,5 @@ for (const asset of [
   assert.equal(existsSync(resolve("dist", asset)), true, `Missing built static asset: dist/${asset}`);
 }
 
-assert.equal(PAGES.length, 7);
+assert.equal(PAGES.length, 8);
 console.log(`[web/docs] check passed (${PAGES.length} pages + shared static assets verified)`);

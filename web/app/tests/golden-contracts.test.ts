@@ -72,6 +72,48 @@ import {
   type SelfPrRun,
   type SkillIndexEntry,
 } from "../src/shared/mesh.ts";
+import {
+  CAPABILITY_PRESETS,
+  LOCUS_ROLES,
+  MITOSIS_STAGES,
+  NOEMA_AEAD_NONCE_BYTES,
+  NOEMA_CIPHER_PROTOCOL,
+  NOEMA_ENTITY_SPECIES,
+  NOEMA_ENVELOPE_AAD_DOMAIN,
+  NOEMA_HANDSHAKE_ACK_DOMAIN,
+  NOEMA_HANDSHAKE_INIT_DOMAIN,
+  NOEMA_LINEAGE_CERT_DOMAIN,
+  NOEMA_SOVEREIGNTY_LEASE_DOMAIN,
+  buildHandshakeAckSigningString,
+  buildHandshakeInitSigningString,
+  buildLineageCertSigningString,
+  buildNoemaEnvelopeAadCanonical,
+  buildSovereigntyLeaseSigningString,
+  doesLeaseSupersede,
+  isCapabilitySubset,
+  isZeroDowntimeMitosis,
+  validateLineageDelegation,
+  validateLocusSpawnRequest,
+  validateNoemaEnvelopeHeader,
+  validateNoemaHandshakeAckHeader,
+  validateNoemaHandshakeInitHeader,
+  type LocusCapabilityMask,
+  type LocusLineageCert,
+  type LocusPromoteRequest,
+  type LocusPromoteResponse,
+  type LocusRetireRequest,
+  type LocusRetireResponse,
+  type LocusSpawnRequest,
+  type LocusSpawnResponse,
+  type MitosisUpgradeRequest,
+  type MitosisUpgradeRun,
+  type NoemaEnvelopeAck,
+  type NoemaHandshakeAck,
+  type NoemaHandshakeInit,
+  type NoemaSealedEnvelope,
+  type NoemaTopologyResponse,
+  type SovereigntyLease,
+} from "../src/shared/noema.ts";
 import { extractApprovalChallenge } from "../src/worker/do/session/approval.ts";
 import {
   APPROVAL_ATTESTATION_DOMAIN,
@@ -81,7 +123,9 @@ import {
   buildApprovalAttestationTranscript,
   canonicalizeJson,
   sha256Hex,
+  utf8ToBytes,
   verifyApprovalAttestationWithPublicKey,
+  verifyEd25519,
 } from "../src/worker/security/crypto.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
@@ -601,4 +645,190 @@ test("Golden Contract [6/6]: v02-mesh-memory-evolve.json locks Multi-ACP Mesh, A
   assert.equal(golden.hotReloadRequest.reloadConfig, true);
   assert.equal(golden.hotReloadReport.agentCardRebuilt, true);
   assert.deepEqual(golden.hotReloadReport.reloadedComponents, ["config", "harness", "memory"]);
+});
+
+test("Golden Contract [7/7]: v03-noema-field-cipher.json locks Polycentric NOEMA Field, Living Mitosis & Relay-Blind NOEMA-CIPHER v1 parity", async () => {
+  interface V03NoemaGolden {
+    schemaVersion: string;
+    sourceOfTruth: string;
+    warning: string;
+    constants: {
+      cipherProtocol: string;
+      entitySpecies: string;
+      lineageCertDomain: string;
+      handshakeInitDomain: string;
+      handshakeAckDomain: string;
+      sovereigntyLeaseDomain: string;
+      envelopeAadDomain: string;
+      aeadNonceBytes: number;
+    };
+    locusRoles: string[];
+    mitosisStages: string[];
+    capabilityPresets: {
+      sovereignFull: LocusCapabilityMask;
+      shadowStandby: LocusCapabilityMask;
+    };
+    lineageCertChain: LocusLineageCert[];
+    invalidLineageEscalationCert: LocusLineageCert;
+    handshakeInit: NoemaHandshakeInit;
+    handshakeAck: NoemaHandshakeAck;
+    sealedEnvelope: NoemaSealedEnvelope;
+    sealedEnvelopeAadCanonical: string;
+    invalidSealedEnvelopes: NoemaSealedEnvelope[];
+    envelopeAck: NoemaEnvelopeAck;
+    sovereigntyLeases: {
+      shadowActing: SovereigntyLease;
+      primaryReclaimed: SovereigntyLease;
+    };
+    mitosisUpgradeRequest: MitosisUpgradeRequest;
+    mitosisUpgradeRun: MitosisUpgradeRun;
+    mitosisRollbackRun: MitosisUpgradeRun;
+    invalidMitosisRuns: MitosisUpgradeRun[];
+    locusSpawnRequest: LocusSpawnRequest;
+    locusSpawnResponse: LocusSpawnResponse;
+    locusPromoteRequest: LocusPromoteRequest;
+    locusPromoteResponse: LocusPromoteResponse;
+    locusRetireRequest: LocusRetireRequest;
+    locusRetireResponse: LocusRetireResponse;
+    noemaTopologyResponse: NoemaTopologyResponse;
+  }
+
+  const golden = loadGolden<V03NoemaGolden>("v03-noema-field-cipher.json");
+  assert.equal(golden.schemaVersion, "1.0");
+  assert.ok(golden.warning.includes("TEST_VECTOR_ONLY"));
+  assert.ok(golden.sourceOfTruth.includes("noema.rs"));
+
+  // 1. Constants, 7 LocusRoles, 10 MitosisStages & Capability Presets
+  assert.equal(NOEMA_CIPHER_PROTOCOL, golden.constants.cipherProtocol);
+  assert.equal(NOEMA_ENTITY_SPECIES, golden.constants.entitySpecies);
+  assert.equal(NOEMA_LINEAGE_CERT_DOMAIN, golden.constants.lineageCertDomain);
+  assert.equal(NOEMA_HANDSHAKE_INIT_DOMAIN, golden.constants.handshakeInitDomain);
+  assert.equal(NOEMA_HANDSHAKE_ACK_DOMAIN, golden.constants.handshakeAckDomain);
+  assert.equal(NOEMA_SOVEREIGNTY_LEASE_DOMAIN, golden.constants.sovereigntyLeaseDomain);
+  assert.equal(NOEMA_ENVELOPE_AAD_DOMAIN, golden.constants.envelopeAadDomain);
+  assert.equal(NOEMA_AEAD_NONCE_BYTES, golden.constants.aeadNonceBytes);
+  assert.deepEqual([...LOCUS_ROLES], golden.locusRoles);
+  assert.deepEqual([...MITOSIS_STAGES], golden.mitosisStages);
+  assert.deepEqual(CAPABILITY_PRESETS.sovereignFull, golden.capabilityPresets.sovereignFull);
+  assert.deepEqual(CAPABILITY_PRESETS.shadowStandby, golden.capabilityPresets.shadowStandby);
+
+  // 2. Monotonic capability attenuation & Ed25519 lineage cert signatures (cross-language parity!)
+  const [rootCert, shadowCert, forkCert] = golden.lineageCertChain;
+  assert.ok(rootCert && shadowCert && forkCert);
+  assert.equal(isCapabilitySubset(shadowCert.capabilities, rootCert.capabilities), true);
+  assert.equal(isCapabilitySubset(forkCert.capabilities, rootCert.capabilities), true);
+  assert.equal(isCapabilitySubset(rootCert.capabilities, shadowCert.capabilities), false);
+  assert.equal(validateLineageDelegation(shadowCert, rootCert).ok, true);
+  assert.equal(validateLineageDelegation(forkCert, rootCert).ok, true);
+
+  // Privilege escalation cert MUST be rejected
+  assert.equal(
+    isCapabilitySubset(golden.invalidLineageEscalationCert.capabilities, shadowCert.capabilities),
+    false,
+  );
+  assert.equal(
+    validateLineageDelegation(golden.invalidLineageEscalationCert, shadowCert).ok,
+    false,
+  );
+
+  // Verify Rust-generated Ed25519 signatures on all 3 lineage certs using WebCrypto
+  const rootPk = base64UrlDecode(rootCert.ed25519PublicKeyB64);
+  const shadowPk = base64UrlDecode(shadowCert.ed25519PublicKeyB64);
+  for (const cert of golden.lineageCertChain) {
+    assert.equal(
+      await verifyEd25519(
+        rootPk,
+        base64UrlDecode(cert.issuerSignatureB64),
+        utf8ToBytes(buildLineageCertSigningString(cert)),
+      ),
+      true,
+      `WebCrypto Ed25519 MUST verify Rust lineage cert '${cert.certId}'`,
+    );
+  }
+
+  // 3. NSRP Mutual Handshake Init & Ack header validation + WebCrypto Ed25519 signatures
+  assert.equal(validateNoemaHandshakeInitHeader(golden.handshakeInit).ok, true);
+  assert.equal(validateNoemaHandshakeAckHeader(golden.handshakeAck).ok, true);
+  assert.equal(
+    await verifyEd25519(
+      rootPk,
+      base64UrlDecode(golden.handshakeInit.signatureB64),
+      utf8ToBytes(buildHandshakeInitSigningString(golden.handshakeInit)),
+    ),
+    true,
+  );
+  assert.equal(
+    await verifyEd25519(
+      shadowPk,
+      base64UrlDecode(golden.handshakeAck.signatureB64),
+      utf8ToBytes(buildHandshakeAckSigningString(golden.handshakeAck)),
+    ),
+    true,
+  );
+
+  // 4. Relay-Blind NoemaSealedEnvelope header, byte-exact AAD canonical & SHA-256 parity + negative cases
+  assert.equal(validateNoemaEnvelopeHeader(golden.sealedEnvelope).ok, true);
+  const aadCanonical = buildNoemaEnvelopeAadCanonical(golden.sealedEnvelope);
+  assert.equal(aadCanonical, golden.sealedEnvelopeAadCanonical);
+  assert.equal(await sha256Hex(aadCanonical), golden.sealedEnvelope.aadDigestHex);
+  assert.equal(golden.envelopeAck.accepted, true);
+  assert.equal(golden.envelopeAck.relayBlind, true);
+
+  assert.equal(golden.invalidSealedEnvelopes.length, 3);
+  for (const badEnv of golden.invalidSealedEnvelopes) {
+    assert.equal(
+      validateNoemaEnvelopeHeader(badEnv).ok,
+      false,
+      `Invalid NoemaSealedEnvelope '${badEnv.envelopeId}' MUST be rejected`,
+    );
+  }
+
+  // 5. Monotonic SovereigntyLease supersession & Ed25519 verification
+  const { shadowActing, primaryReclaimed } = golden.sovereigntyLeases;
+  assert.equal(doesLeaseSupersede(primaryReclaimed, shadowActing), true);
+  assert.equal(doesLeaseSupersede(shadowActing, primaryReclaimed), false);
+  assert.equal(
+    await verifyEd25519(
+      rootPk,
+      base64UrlDecode(shadowActing.signatureB64),
+      utf8ToBytes(buildSovereigntyLeaseSigningString(shadowActing)),
+    ),
+    true,
+  );
+  assert.equal(
+    await verifyEd25519(
+      shadowPk,
+      base64UrlDecode(primaryReclaimed.signatureB64),
+      utf8ToBytes(buildSovereigntyLeaseSigningString(primaryReclaimed)),
+    ),
+    true,
+  );
+
+  // 6. Living Mitosis zero-downtime invariants (positive reclaimed, positive rollback, negative dropped/aborted)
+  assert.equal(isZeroDowntimeMitosis(golden.mitosisUpgradeRun), true);
+  assert.equal(golden.mitosisUpgradeRun.steps.length, 8);
+  assert.equal(isZeroDowntimeMitosis(golden.mitosisRollbackRun), true);
+  assert.equal(golden.mitosisRollbackRun.rolledBack, true);
+  assert.equal(golden.invalidMitosisRuns.length, 2);
+  for (const badRun of golden.invalidMitosisRuns) {
+    assert.equal(
+      isZeroDowntimeMitosis(badRun),
+      false,
+      `Invalid MitosisUpgradeRun '${badRun.runId}' MUST fail isZeroDowntimeMitosis`,
+    );
+  }
+
+  // 7. Spawn / Promote / Retire / Topology API parity
+  assert.equal(validateLocusSpawnRequest(golden.locusSpawnRequest).ok, true);
+  assert.equal(golden.locusSpawnRequest.count, 16);
+  assert.equal(validateLocusSpawnRequest({ count: 0 }).ok, false);
+  assert.equal(golden.locusSpawnResponse.totalActiveLoci, 3);
+  assert.equal(golden.locusPromoteRequest.drainPreviousPrime, true);
+  assert.equal(golden.locusPromoteResponse.lease.fencingEpoch, 9);
+  assert.equal(golden.locusRetireRequest.drainActiveSessions, true);
+  assert.equal(golden.locusRetireResponse.retired.role, "retired");
+  assert.equal(golden.noemaTopologyResponse.entityName, NOEMA_ENTITY_SPECIES);
+  assert.equal(golden.noemaTopologyResponse.protocol, NOEMA_CIPHER_PROTOCOL);
+  assert.equal(golden.noemaTopologyResponse.totalParallelLoci, 3);
+  assert.equal(golden.noemaTopologyResponse.loci.length, 3);
 });

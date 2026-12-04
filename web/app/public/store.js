@@ -18,6 +18,9 @@ export const state = {
   selfPrRuns: [],
   aclRules: [],
   messages: [],
+  noemaTopology: null,
+  noemaShowAllLoci: false,
+  noemaBusy: false,
   sessionWsHandle: null,
 };
 

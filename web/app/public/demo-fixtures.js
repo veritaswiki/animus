@@ -3,6 +3,8 @@
  * Never parsed on live authenticated initial page load.
  */
 
+import { createDemoNoemaTopology } from "./demo-noema.js";
+
 export function createDemoFixtures(origin = location.origin) {
   const harnesses = [
     {
@@ -452,5 +454,7 @@ export function createDemoFixtures(origin = location.origin) {
     },
   ];
 
-  return { harnesses, approvals, selfPrRuns, aclRules, messages, tier2Widget };
+  const noemaTopology = createDemoNoemaTopology();
+
+  return { harnesses, approvals, selfPrRuns, aclRules, messages, tier2Widget, noemaTopology };
 }

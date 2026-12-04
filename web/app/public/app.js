@@ -34,6 +34,8 @@ import {
 } from "./views/inspector.js";
 import { createMeshActions } from "./views/mesh-actions.js";
 import { getSelectedAgentDescriptor, renderMeshTargetBar } from "./views/mesh.js";
+import { createNoemaActions } from "./views/noema-actions.js";
+import { renderNoemaField } from "./views/noema.js";
 
 let cachedDemoTier2 = null;
 
@@ -197,6 +199,17 @@ const { handleSelfPrDecision, handleHotReload, executeMeshAction } = createMeshA
   onOpenDemo: () => void enableDemoMode(true),
 });
 
+let noemaActions = null;
+function refreshNoemaView() {
+  renderNoemaField(noemaActions || {});
+}
+noemaActions = createNoemaActions({
+  appendMessage,
+  refreshNoemaView,
+  onRetryLive: () => void loadLiveFleet(),
+  onOpenDemo: () => void enableDemoMode(true),
+});
+
 async function decideApproval(approvalId, decision, reason) {
   if (state.demoMode) {
     const target = state.approvals.find((a) => a.approvalId === approvalId);
@@ -298,6 +311,12 @@ async function connectHarnessWebSocket() {
         handleStreamPayload(id, frame.payload);
       } else if (frame.type === "approval.requested") {
         void refreshApprovals(id);
+      } else if (
+        frame.type === "noema.topology" ||
+        frame.type === "noema.control_applied" ||
+        frame.type === "noema.envelope_relayed"
+      ) {
+        void noemaActions.refreshNoemaTopology();
       }
     },
   });
@@ -333,6 +352,9 @@ function resetLiveState() {
   state.approvals = [];
   state.selfPrRuns = [];
   state.aclRules = [];
+  state.noemaTopology = null;
+  state.noemaShowAllLoci = false;
+  state.noemaBusy = false;
   setComposerMode("prompt");
   const titleEl = $("active-harness-title");
   if (titleEl) titleEl.textContent = "Select a Harness";
@@ -343,6 +365,7 @@ function resetLiveState() {
   clearChatStream(handleGenUiAction);
   refreshFleetView();
   refreshApprovalsView();
+  refreshNoemaView();
   renderAgentCardInspector();
   renderAclList();
 }
@@ -390,6 +413,7 @@ async function loadLiveFleet() {
       $("active-channel-badge")?.classList.add("hidden");
       refreshFleetView();
       refreshApprovalsView();
+      void noemaActions.refreshNoemaTopology();
       renderAgentCardInspector();
       renderAclList();
       renderChatStream(handleGenUiAction);
@@ -398,6 +422,7 @@ async function loadLiveFleet() {
 
     refreshFleetView();
     renderAclList();
+    void noemaActions.refreshNoemaTopology();
     if (
       !state.selectedHarnessId ||
       !state.harnesses.some((h) => h.harnessId === state.selectedHarnessId)
@@ -440,9 +465,13 @@ async function enableDemoMode(on) {
     state.selfPrRuns = fixtures.selfPrRuns || [];
     state.aclRules = fixtures.aclRules;
     state.messages = fixtures.messages;
+    state.noemaTopology = fixtures.noemaTopology || null;
+    state.noemaShowAllLoci = false;
+    state.noemaBusy = false;
     setConnStatus("Demo Preview", true);
     await selectHarness("cloud-dev");
     refreshApprovalsView();
+    refreshNoemaView();
     renderAclList();
     renderChatStream(handleGenUiAction);
   } else {

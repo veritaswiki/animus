@@ -34,12 +34,16 @@ VERSION_FILE="${PROFILE_DIR}/stable-version.txt"
 PREV_VERSION_FILE="${BACKUP_ROOT}/prev-version.txt"
 BIN_DIR="${HOME}/.local/bin"
 BINARIES=(animus animus-daemon animus-hook)
+LAUNCH_AGENT_LABEL="wiki.veritas.animus.daemon"
+LAUNCH_AGENT_PLIST="${HOME}/Library/LaunchAgents/${LAUNCH_AGENT_LABEL}.plist"
+DAEMON_HEALTH_URL="http://127.0.0.1:17420/api/v1/health"
 
 usage() {
   cat <<EOF
-Usage: $0 [--version vX.Y.Z] [--repo owner/name] [--rollback] [--dry-run]
+Usage: $0 [vX.Y.Z] [--version vX.Y.Z] [--repo owner/name] [--rollback] [--dry-run]
 
 Options:
+  vX.Y.Z             Positional SemVer release tag (equivalent to --version vX.Y.Z)
   --version vX.Y.Z   Install a specific SemVer release tag (default: latest stable Release)
   --repo owner/name  GitHub repository (default: veritaswiki/animus)
   --rollback         Atomically restore /Applications/Animus.prev.app, CLI/Daemon/Hook binaries & latest config backup
@@ -50,12 +54,30 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "[install-stable] ERROR: --version requires a vX.Y.Z value." >&2
+        usage >&2
+        exit 2
+      fi
       VERSION="$2"
       shift 2
       ;;
+    --version=*)
+      VERSION="${1#--version=}"
+      shift
+      ;;
     --repo)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "[install-stable] ERROR: --repo requires an owner/name value." >&2
+        usage >&2
+        exit 2
+      fi
       REPO="$2"
       shift 2
+      ;;
+    --repo=*)
+      REPO="${1#--repo=}"
+      shift
       ;;
     --rollback)
       ROLLBACK=true
@@ -69,10 +91,20 @@ while [[ $# -gt 0 ]]; do
       usage
       exit 0
       ;;
-    *)
+    -*)
       echo "[install-stable] Unknown option: $1" >&2
       usage >&2
       exit 2
+      ;;
+    *)
+      if [[ -z "${VERSION}" ]]; then
+        VERSION="$1"
+        shift
+      else
+        echo "[install-stable] Unexpected extra argument: $1 (version already set to '${VERSION}')" >&2
+        usage >&2
+        exit 2
+      fi
       ;;
   esac
 done
@@ -143,6 +175,83 @@ resolve_rollback_bin_backup() {
   fi
 }
 
+probe_daemon_health_version() {
+  local expected_raw="${1:-}"
+  local expected_ver="${expected_raw#v}"
+  if ! command -v curl >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local health_json=""
+  health_json="$(curl -fsS --max-time 3 "${DAEMON_HEALTH_URL}" 2>/dev/null || true)"
+  if [[ -z "${health_json}" ]]; then
+    echo "[install-stable] NOTE: ${DAEMON_HEALTH_URL} did not respond within 3s (daemon may still be warming up or using UDS-only)."
+    return 0
+  fi
+
+  local running_ver=""
+  if command -v python3 >/dev/null 2>&1; then
+    running_ver="$(printf '%s' "${health_json}" | python3 -c 'import json,sys
+try:
+  d = json.load(sys.stdin)
+  print(d.get("version", ""))
+except Exception:
+  pass
+' 2>/dev/null || true)"
+  else
+    running_ver="$(printf '%s' "${health_json}" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+  fi
+
+  if [[ -z "${running_ver}" ]]; then
+    echo "[install-stable] Health endpoint ${DAEMON_HEALTH_URL} responded OK."
+  elif [[ -n "${expected_ver}" && "${expected_ver}" != "initial" && "${running_ver}" == "${expected_ver}" ]]; then
+    echo "[install-stable] Verified running daemon health (${DAEMON_HEALTH_URL}): version=${running_ver} matches ${expected_raw}."
+  elif [[ -n "${expected_ver}" && "${expected_ver}" != "initial" ]]; then
+    echo "[install-stable] WARNING: daemon health (${DAEMON_HEALTH_URL}) reported version=${running_ver} (expected ${expected_ver})." >&2
+  else
+    echo "[install-stable] Daemon health (${DAEMON_HEALTH_URL}) active: version=${running_ver}."
+  fi
+}
+
+reload_launch_agent() {
+  local expected_ver="${1:-}"
+  if ! command -v launchctl >/dev/null 2>&1; then
+    echo "[install-stable] launchctl not available; skipping LaunchAgent reload."
+    return 0
+  fi
+
+  local uid_num
+  uid_num="$(id -u)"
+  local domain="gui/${uid_num}"
+  local target="${domain}/${LAUNCH_AGENT_LABEL}"
+  local reloaded=false
+
+  if launchctl print "${target}" >/dev/null 2>&1; then
+    echo "[install-stable] Hot-reloading loaded LaunchAgent via launchctl kickstart -k ${target}..."
+    if launchctl kickstart -k "${target}"; then
+      reloaded=true
+    else
+      echo "[install-stable] WARNING: launchctl kickstart -k ${target} exited non-zero." >&2
+    fi
+  elif [[ -f "${LAUNCH_AGENT_PLIST}" ]]; then
+    echo "[install-stable] Bootstrapping LaunchAgent ${LAUNCH_AGENT_LABEL} from ${LAUNCH_AGENT_PLIST}..."
+    if launchctl bootstrap "${domain}" "${LAUNCH_AGENT_PLIST}" 2>/dev/null || launchctl print "${target}" >/dev/null 2>&1; then
+      launchctl kickstart -k "${target}" || true
+      reloaded=true
+    else
+      echo "[install-stable] WARNING: failed to bootstrap ${LAUNCH_AGENT_PLIST}; start daemon manually if needed." >&2
+    fi
+  else
+    echo "[install-stable] LaunchAgent ${LAUNCH_AGENT_LABEL} not installed/loaded; skipping daemon reload."
+    return 0
+  fi
+
+  if [[ "${reloaded}" == "true" ]]; then
+    sleep 2
+    probe_daemon_health_version "${expected_ver}"
+  fi
+}
+
 do_rollback() {
   local tmp_swap="/Applications/Animus.rollback-tmp.app"
   local latest_bin_backup=""
@@ -162,6 +271,7 @@ do_rollback() {
 [dry-run] Bin rollback:  ${BIN_DIR}/{animus,animus-daemon,animus-hook} <- ${latest_bin_backup:-${BACKUP_ROOT}/bin-<prev-ver>}
 [dry-run] Config restore: ${PROFILE_DIR}/config.toml <- ${latest_config_backup:-${BACKUP_ROOT}/config-<prev-ver>-<stamp>}/config.toml
 [dry-run] Version file:  ${VERSION_FILE} <- ${PREV_VERSION_FILE}
+[dry-run] Daemon reload: launchctl kickstart -k gui/$(id -u)/${LAUNCH_AGENT_LABEL} (if loaded/present) + health probe ${DAEMON_HEALTH_URL}
 EOF
     return 0
   fi
@@ -207,8 +317,8 @@ EOF
     cp "${latest_config_backup}/config.toml" "${PROFILE_DIR}/config.toml"
   fi
 
+  local restored_ver=""
   if [[ -f "${PREV_VERSION_FILE}" ]]; then
-    local restored_ver
     restored_ver="$(tr -cd 'A-Za-z0-9._-' < "${PREV_VERSION_FILE}")"
     if [[ -n "${restored_ver}" && "${restored_ver}" != "initial" ]]; then
       printf '%s\n' "${restored_ver}" > "${VERSION_FILE}"
@@ -217,6 +327,7 @@ EOF
     fi
   fi
 
+  reload_launch_agent "${restored_ver}"
   echo "[install-stable] Rollback complete."
 }
 
@@ -277,6 +388,7 @@ if [[ "${DRY_RUN}" == "true" ]]; then
 [dry-run] App target:    ${APP_TARGET} (previous saved to ${APP_PREV})
 [dry-run] Bin target:    ${BIN_DIR}/{animus,animus-daemon,animus-hook} (Route A multicall symlink supported; backup: ${BACKUP_ROOT}/bin-${PREV_VER}/)
 [dry-run] Profile dir:   ${PROFILE_DIR} (config backed up under ${BACKUP_ROOT}/config-${PREV_VER}-<stamp>/)
+[dry-run] Daemon reload: launchctl kickstart -k gui/$(id -u)/${LAUNCH_AGENT_LABEL} (if loaded/present) + health probe ${DAEMON_HEALTH_URL}
 EOF
   exit 0
 fi
@@ -386,5 +498,6 @@ fi
 
 printf '%s\n' "${PREV_VER}" > "${PREV_VERSION_FILE}"
 printf '%s\n' "${VERSION}" > "${VERSION_FILE}"
+reload_launch_agent "${VERSION}"
 echo "[install-stable] Installed Animus ${VERSION} (${APP_ARCHIVE}, ${RUST_ARCHIVE}) to ${APP_TARGET} and ${BIN_DIR}."
 echo "[install-stable] Previous version preserved at ${APP_PREV} and ${BIN_BACKUP_DIR} (run '$0 --rollback' to revert)."

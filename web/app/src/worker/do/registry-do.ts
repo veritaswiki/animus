@@ -90,7 +90,7 @@ export class RegistryDO {
         return jsonResponse({ harnesses: this.store.listAllHarnesses() });
       }
 
-      const harnessMatch = path.match(/^\/internal\/harnesses\/([^/]+)(?:\/(presence|revoke|agents))?$/);
+      const harnessMatch = path.match(/^\/internal\/harnesses\/([^/]+)(?:\/(presence|revoke|agents|noema))?$/);
       if (harnessMatch) {
         const harnessId = decodeURIComponent(harnessMatch[1]!);
         const subAction = harnessMatch[2];
@@ -128,6 +128,7 @@ export class RegistryDO {
             cardEtag?: string;
             health?: HarnessHealth;
             agents?: MeshAgentDescriptor[];
+            noema?: unknown;
           };
           const now = Date.now();
           const res = this.store.updatePresence(harnessId, body, now);
@@ -141,8 +142,26 @@ export class RegistryDO {
             lastSeenAt: now,
             health: body.health ?? null,
             ...(res.agents !== undefined ? { agents: res.agents } : {}),
+            ...(res.noema ? { noema: res.noema } : {}),
           });
           return jsonResponse({ ok: true, agentsCount: res.agents?.length });
+        }
+
+        if (method === "POST" && subAction === "noema") {
+          const body = (await request.json()) as { epoch?: number; noema?: unknown };
+          const now = Date.now();
+          const res = this.store.updateNoemaSnapshot(harnessId, body.noema, body.epoch, now);
+          if (!res.found) return jsonResponse({ error: "Harness not found" }, 404);
+          if (res.ignoredStaleEpoch) return jsonResponse({ ok: true, ignoredStaleEpoch: true });
+          if (res.noema) {
+            this.broadcastFleetEvent({
+              type: "fleet.noema",
+              harnessId,
+              noema: res.noema,
+              lastSeenAt: now,
+            });
+          }
+          return jsonResponse({ ok: true, noema: res.noema });
         }
 
         if (method === "POST" && subAction === "revoke") {
@@ -160,6 +179,18 @@ export class RegistryDO {
           this.broadcastFleetEvent({ type: "fleet.revoked", harnessId, revokedAt: now });
           return jsonResponse({ ok: true, harnessId, revokedAt: now });
         }
+      }
+
+      if (method === "GET" && path === "/internal/noema/topology") {
+        return jsonResponse(this.store.aggregateNoemaTopology());
+      }
+
+      const locusHostMatch = path.match(/^\/internal\/noema\/loci\/([^/]+)\/host$/);
+      if (method === "GET" && locusHostMatch) {
+        const locusId = decodeURIComponent(locusHostMatch[1]!);
+        const hostId = this.store.resolveLocusHost(locusId);
+        if (!hostId) return jsonResponse({ error: "Locus not found" }, 404);
+        return jsonResponse({ locusId, hostId });
       }
 
       if (path === "/internal/acl") {

@@ -1,5 +1,6 @@
 import type { Channel, HarnessHealth } from "../shared/a2a.ts";
 import type { MeshAgentDescriptor } from "../shared/mesh.ts";
+import type { NoemaHostSnapshot } from "../shared/noema.ts";
 
 export interface Env {
   ASSETS?: {
@@ -100,6 +101,8 @@ export interface HarnessRecord {
   health?: HarnessHealth | null;
   agentsJson: string | null;
   agents: MeshAgentDescriptor[];
+  noemaJson?: string | null;
+  noema?: NoemaHostSnapshot | null;
   status: "online" | "offline" | "draining";
   lastSeenAt: number | null;
   activeEpoch: number;

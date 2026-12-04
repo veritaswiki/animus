@@ -29,6 +29,7 @@ import { decideGuardedApproval } from "./session/approval.ts";
 import {
   handleHarnessAuthVerify,
   handleHarnessCardUpdate,
+  handleHarnessNoemaUpdate,
   handleHarnessPresenceUpdate,
 } from "./session/handshake.ts";
 import {
@@ -37,6 +38,12 @@ import {
   type InternalHotReloadInput,
   type InternalMeshDispatchInput,
 } from "./session/mesh-dispatch.ts";
+import {
+  executeNoemaControl,
+  executeNoemaEnvelopeRelay,
+  type InternalNoemaControlInput,
+  type InternalNoemaEnvelopeInput,
+} from "./session/noema-relay.ts";
 import { RelayBridge, type ForwardedA2aRequest } from "./session/relay-bridge.ts";
 import { SessionStore } from "./session/store.ts";
 
@@ -231,6 +238,7 @@ export class HarnessSessionDO {
         this.store.getMeta("discovered_agents"),
         [],
       );
+      const noemaTopology = safeJsonParse<unknown>(this.store.getMeta("noema_topology"), null);
       server.send(
         JSON.stringify({
           type: "session.snapshot",
@@ -238,6 +246,7 @@ export class HarnessSessionDO {
           epoch: active?.meta.epoch ?? Number(this.store.getMeta("active_epoch") ?? 0),
           channel: active?.meta.channel ?? this.store.getMeta("channel"),
           agents: discoveredAgents,
+          ...(noemaTopology ? { noema: noemaTopology } : {}),
           pendingApprovals: this.store.listApprovals(),
           recentEvents: this.store.getRecentStreamEvents(30),
         }),
@@ -309,6 +318,28 @@ export class HarnessSessionDO {
       });
     }
 
+    if (method === "POST" && path === "/internal/noema/envelopes") {
+      const reqBody = (await request.json()) as InternalNoemaEnvelopeInput;
+      return executeNoemaEnvelopeRelay(reqBody, {
+        store: this.store,
+        bridge: this.bridge,
+        registryStub: getRegistry(this.env),
+        activeHarness: this.getActiveHarnessSocket(),
+        broadcastToConsoles: (ev) => this.broadcastToConsoles(ev),
+      });
+    }
+
+    if (method === "POST" && path === "/internal/noema/control") {
+      const reqBody = (await request.json()) as InternalNoemaControlInput;
+      return executeNoemaControl(reqBody, {
+        store: this.store,
+        bridge: this.bridge,
+        registryStub: getRegistry(this.env),
+        activeHarness: this.getActiveHarnessSocket(),
+        broadcastToConsoles: (ev) => this.broadcastToConsoles(ev),
+      });
+    }
+
     return jsonResponse({ error: `Unknown HarnessSessionDO route: ${method} ${path}` }, 404);
   }
 
@@ -366,6 +397,12 @@ export class HarnessSessionDO {
         });
       } else if (parsed.type === "presence.update" || parsed.type === "agents.update") {
         await handleHarnessPresenceUpdate(attachment, parsed, {
+          env: this.env,
+          store: this.store,
+          broadcastToConsoles: (ev) => this.broadcastToConsoles(ev),
+        });
+      } else if (parsed.type === "noema.update") {
+        await handleHarnessNoemaUpdate(attachment, parsed, {
           env: this.env,
           store: this.store,
           broadcastToConsoles: (ev) => this.broadcastToConsoles(ev),
