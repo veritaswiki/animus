@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-04
+
+### Fixed
+- **Antigravity (`agy 1.5.22`) ACP Dual-Case Wire Compatibility (`animus-acp`, `animus-daemon`)**:
+  - Replaced fragile `#[serde(alias = "...")]` deserializers across ACP wire payloads (`initialize`, `session/new`, `session/prompt`, `session/request_permission`, and `HeadlessUsage`) with duplicate-key-tolerant dual-case JSON deserialization (`crates/animus-acp/src/wire.rs`) so coexisting `camelCase` and `snake_case` keys returned by `agy 1.5.22 acp` (such as `loadSession` + `load_session`, `sessionCapabilities` + `session_capabilities`, and `mcpCapabilities` + `mcp_capabilities`) parse cleanly without `duplicate field` errors.
+  - Hardened `session/update` and `session/request_permission` extractors to accept both `camelCase` and `snake_case` variants across all fields (`session_update`, `tool_call_id`, `tool_name`, `raw_input`, `raw_output`, `config_options`, `current_mode_id`, `available_commands`).
+  - Added regression coverage with the verbatim `agy 1.5.22` `initialize` wire frame, full dual-case/snake-case unit tests, and an opt-in live `agy` `AcpClient::initialize()` smoke test.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added

@@ -7,12 +7,13 @@ use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::config::{assert_no_agent_flag, scrub_environment};
 use crate::error::AcpError;
+use crate::wire::{deserialize_object, extract_or_default};
 
 /// Request specification for offline zero-API structured evaluation, causal attribution,
 /// or patch generation via `agy -p --output-format json --json-schema <schema>`.
@@ -125,14 +126,28 @@ impl CommandExecutor for TokioCommandExecutor {
 }
 
 /// Usage metadata parsed from `agy -p --output-format json`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct HeadlessUsage {
-    #[serde(default, alias = "inputTokens")]
+    #[serde(default)]
     pub input_tokens: u64,
-    #[serde(default, alias = "cacheReadTokens")]
+    #[serde(default)]
     pub cache_read_tokens: u64,
-    #[serde(default, alias = "outputTokens")]
+    #[serde(default)]
     pub output_tokens: u64,
+}
+
+impl<'de> Deserialize<'de> for HeadlessUsage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = deserialize_object(deserializer)?;
+        Ok(Self {
+            input_tokens: extract_or_default(&map, &["input_tokens", "inputTokens"])?,
+            cache_read_tokens: extract_or_default(&map, &["cache_read_tokens", "cacheReadTokens"])?,
+            output_tokens: extract_or_default(&map, &["output_tokens", "outputTokens"])?,
+        })
+    }
 }
 
 /// Structured result parsed from [`HeadlessEvalRunner::run_structured`].

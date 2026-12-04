@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "animus-acp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "animus-protocol",
  "async-trait",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "animus-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "animus-core",
  "animus-daemon",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "animus-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "animus-protocol",
  "async-trait",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "animus-daemon"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "animus-acp",
  "animus-core",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "animus-hook"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "animus-protocol",
  "anyhow",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "animus-protocol"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",

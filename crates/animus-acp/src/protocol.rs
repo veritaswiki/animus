@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use animus_protocol::ANIMUS_VERSION;
+use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
+
+use crate::wire::{deserialize_object, extract_optional, extract_or_default, extract_required};
 
 /// Canonical 2-line minimal system prompt contract injected via
 /// `session/new._meta.antigravity.systemPrompt.append` (single-source rule hygiene:
@@ -11,13 +14,30 @@ Before ending any user-facing turn, call `animus_render_ui` once to present your
 Keep your prose summary concise and do not duplicate details already rendered inside the UI card.";
 
 /// ACP `initialize` request parameters.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpInitializeParams {
     pub protocol_version: u32,
     pub client_info: AcpClientInfo,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_capabilities: Option<serde_json::Value>,
+}
+
+impl<'de> Deserialize<'de> for AcpInitializeParams {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = deserialize_object(deserializer)?;
+        Ok(Self {
+            protocol_version: extract_required(&map, &["protocolVersion", "protocol_version"])?,
+            client_info: extract_required(&map, &["clientInfo", "client_info"])?,
+            client_capabilities: extract_optional(
+                &map,
+                &["clientCapabilities", "client_capabilities"],
+            )?,
+        })
+    }
 }
 
 impl Default for AcpInitializeParams {
@@ -72,7 +92,7 @@ pub struct AntigravitySystemPromptCapability {
 }
 
 /// Antigravity `_meta.antigravity` capability block.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityMetaCapabilities {
     #[serde(default)]
@@ -81,13 +101,26 @@ pub struct AntigravityMetaCapabilities {
     pub system_prompt: AntigravitySystemPromptCapability,
 }
 
+impl<'de> Deserialize<'de> for AntigravityMetaCapabilities {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = deserialize_object(deserializer)?;
+        Ok(Self {
+            tier: extract_or_default(&map, &["tier"])?,
+            system_prompt: extract_or_default(&map, &["systemPrompt", "system_prompt"])?,
+        })
+    }
+}
+
 /// Capabilities returned by ACP `initialize`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpAgentCapabilities {
-    #[serde(default, alias = "load_session")]
+    #[serde(default)]
     pub load_session: bool,
-    #[serde(default, alias = "mcp_capabilities")]
+    #[serde(default)]
     pub mcp_capabilities: Option<AcpMcpCapabilities>,
     #[serde(default)]
     pub prompt_capabilities: Option<serde_json::Value>,
@@ -95,6 +128,28 @@ pub struct AcpAgentCapabilities {
     pub session_capabilities: Option<serde_json::Value>,
     #[serde(default, rename = "_meta")]
     pub meta: Option<serde_json::Value>,
+}
+
+impl<'de> Deserialize<'de> for AcpAgentCapabilities {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = deserialize_object(deserializer)?;
+        Ok(Self {
+            load_session: extract_or_default(&map, &["loadSession", "load_session"])?,
+            mcp_capabilities: extract_optional(&map, &["mcpCapabilities", "mcp_capabilities"])?,
+            prompt_capabilities: extract_optional(
+                &map,
+                &["promptCapabilities", "prompt_capabilities"],
+            )?,
+            session_capabilities: extract_optional(
+                &map,
+                &["sessionCapabilities", "session_capabilities"],
+            )?,
+            meta: extract_optional(&map, &["_meta", "meta"])?,
+        })
+    }
 }
 
 impl AcpAgentCapabilities {
@@ -114,7 +169,7 @@ impl AcpAgentCapabilities {
 }
 
 /// Result payload of ACP `initialize`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpInitializeResult {
     pub protocol_version: u32,
@@ -124,6 +179,24 @@ pub struct AcpInitializeResult {
     pub agent_capabilities: AcpAgentCapabilities,
     #[serde(default)]
     pub auth_methods: Vec<serde_json::Value>,
+}
+
+impl<'de> Deserialize<'de> for AcpInitializeResult {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = deserialize_object(deserializer)?;
+        Ok(Self {
+            protocol_version: extract_required(&map, &["protocolVersion", "protocol_version"])?,
+            agent_info: extract_or_default(&map, &["agentInfo", "agent_info"])?,
+            agent_capabilities: extract_or_default(
+                &map,
+                &["agentCapabilities", "agent_capabilities"],
+            )?,
+            auth_methods: extract_or_default(&map, &["authMethods", "auth_methods"])?,
+        })
+    }
 }
 
 /// MCP server registration entry passed to `session/new.mcpServers`.
@@ -237,7 +310,7 @@ impl SessionNewRequest {
 }
 
 /// Result returned by ACP `session/new`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpSessionNewResult {
     pub session_id: String,
@@ -247,8 +320,22 @@ pub struct AcpSessionNewResult {
     pub config_options: Option<Vec<serde_json::Value>>,
 }
 
+impl<'de> Deserialize<'de> for AcpSessionNewResult {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = deserialize_object(deserializer)?;
+        Ok(Self {
+            session_id: extract_required(&map, &["sessionId", "session_id"])?,
+            modes: extract_optional(&map, &["modes"])?,
+            config_options: extract_optional(&map, &["configOptions", "config_options"])?,
+        })
+    }
+}
+
 /// Content block passed inside `session/prompt.prompt`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum AcpContentBlock {
     Text {
@@ -264,6 +351,32 @@ pub enum AcpContentBlock {
     },
 }
 
+impl<'de> Deserialize<'de> for AcpContentBlock {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = deserialize_object(deserializer)?;
+        let kind: String = extract_required(&map, &["type"])?;
+        match kind.as_str() {
+            "text" => Ok(Self::Text {
+                text: extract_required(&map, &["text"])?,
+            }),
+            "image" => Ok(Self::Image {
+                data: extract_required(&map, &["data"])?,
+                mime_type: extract_required(&map, &["mimeType", "mime_type"])?,
+            }),
+            "resource" => Ok(Self::Resource {
+                resource: extract_required(&map, &["resource"])?,
+            }),
+            other => Err(de::Error::unknown_variant(
+                other,
+                &["text", "image", "resource"],
+            )),
+        }
+    }
+}
+
 impl AcpContentBlock {
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text { text: text.into() }
@@ -271,7 +384,7 @@ impl AcpContentBlock {
 }
 
 /// Embedded resource content for [`AcpContentBlock::Resource`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpEmbeddedResource {
     pub uri: String,
@@ -281,14 +394,41 @@ pub struct AcpEmbeddedResource {
     pub text: Option<String>,
 }
 
+impl<'de> Deserialize<'de> for AcpEmbeddedResource {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = deserialize_object(deserializer)?;
+        Ok(Self {
+            uri: extract_required(&map, &["uri"])?,
+            mime_type: extract_optional(&map, &["mimeType", "mime_type"])?,
+            text: extract_optional(&map, &["text"])?,
+        })
+    }
+}
+
 /// Final response payload of ACP `session/prompt`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpSessionPromptResult {
     #[serde(default)]
     pub stop_reason: String,
     #[serde(default)]
     pub usage: Option<serde_json::Value>,
+}
+
+impl<'de> Deserialize<'de> for AcpSessionPromptResult {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = deserialize_object(deserializer)?;
+        Ok(Self {
+            stop_reason: extract_or_default(&map, &["stopReason", "stop_reason"])?,
+            usage: extract_optional(&map, &["usage"])?,
+        })
+    }
 }
 
 /// Parsed streaming event from ACP `session/update` notifications.
@@ -373,6 +513,7 @@ impl AcpSessionUpdateEvent {
         let update_obj = params.get("update")?;
         let update_type = update_obj
             .get("sessionUpdate")
+            .or_else(|| update_obj.get("session_update"))
             .or_else(|| update_obj.get("type"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or("unknown");
@@ -387,20 +528,30 @@ impl AcpSessionUpdateEvent {
                 AcpSessionUpdate::AgentThoughtChunk { text }
             }
             "tool_call" => AcpSessionUpdate::ToolCall {
-                tool_call_id: get_str(update_obj, &["toolCallId", "id"]).unwrap_or_default(),
-                name: get_str(update_obj, &["name", "toolName", "title"]).unwrap_or_default(),
+                tool_call_id: get_str(update_obj, &["toolCallId", "tool_call_id", "id"])
+                    .unwrap_or_default(),
+                name: get_str(update_obj, &["name", "toolName", "tool_name", "title"])
+                    .unwrap_or_default(),
                 title: get_str(update_obj, &["title"]),
                 status: get_str(update_obj, &["status"]),
                 raw_input: update_obj
                     .get("rawInput")
+                    .or_else(|| update_obj.get("raw_input"))
                     .or_else(|| update_obj.get("input"))
                     .cloned(),
             },
             "tool_call_update" => AcpSessionUpdate::ToolCallUpdate {
-                tool_call_id: get_str(update_obj, &["toolCallId", "id"]).unwrap_or_default(),
+                tool_call_id: get_str(update_obj, &["toolCallId", "tool_call_id", "id"])
+                    .unwrap_or_default(),
                 status: get_str(update_obj, &["status"]),
-                raw_input: update_obj.get("rawInput").cloned(),
-                raw_output: update_obj.get("rawOutput").cloned(),
+                raw_input: update_obj
+                    .get("rawInput")
+                    .or_else(|| update_obj.get("raw_input"))
+                    .cloned(),
+                raw_output: update_obj
+                    .get("rawOutput")
+                    .or_else(|| update_obj.get("raw_output"))
+                    .cloned(),
                 diff: update_obj.get("diff").cloned(),
             },
             "usage_update" => {
@@ -433,17 +584,23 @@ impl AcpSessionUpdateEvent {
             "config_option_update" => AcpSessionUpdate::ConfigOptionUpdate {
                 options: update_obj
                     .get("configOptions")
+                    .or_else(|| update_obj.get("config_options"))
                     .or_else(|| update_obj.get("options"))
                     .and_then(serde_json::Value::as_array)
                     .cloned()
                     .unwrap_or_default(),
             },
             "current_mode_update" => AcpSessionUpdate::CurrentModeUpdate {
-                mode_id: get_str(update_obj, &["currentModeId", "modeId"]).unwrap_or_default(),
+                mode_id: get_str(
+                    update_obj,
+                    &["currentModeId", "current_mode_id", "modeId", "mode_id"],
+                )
+                .unwrap_or_default(),
             },
             "available_commands_update" => AcpSessionUpdate::AvailableCommandsUpdate {
                 commands: update_obj
                     .get("availableCommands")
+                    .or_else(|| update_obj.get("available_commands"))
                     .or_else(|| update_obj.get("commands"))
                     .and_then(serde_json::Value::as_array)
                     .cloned()
@@ -486,7 +643,7 @@ fn get_u64(obj: &serde_json::Value, keys: &[&str]) -> u64 {
 }
 
 /// Optional permission response payload returned for agent-to-client `session/request_permission`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpPermissionDecision {
     pub outcome: String,
@@ -494,4 +651,18 @@ pub struct AcpPermissionDecision {
     pub option_id: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub meta: BTreeMap<String, serde_json::Value>,
+}
+
+impl<'de> Deserialize<'de> for AcpPermissionDecision {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = deserialize_object(deserializer)?;
+        Ok(Self {
+            outcome: extract_required(&map, &["outcome"])?,
+            option_id: extract_optional(&map, &["optionId", "option_id"])?,
+            meta: extract_or_default(&map, &["meta", "_meta"])?,
+        })
+    }
 }
