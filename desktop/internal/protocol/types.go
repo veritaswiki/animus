@@ -376,6 +376,18 @@ func (m ContextMeter) FormatMeterLine() string {
 	)
 }
 
+// ToolActivityStep represents one structured step inside a ToolActivityGroup timeline.
+type ToolActivityStep struct {
+	StepID      string  `json:"step_id"`
+	Category    string  `json:"category"` // "read" | "edit" | "exec" | "test" | "search" | "mesh"
+	Title       string  `json:"title"`
+	Target      *string `json:"target,omitempty"`
+	Status      string  `json:"status"` // "running" | "completed" | "failed" | "awaiting_approval"
+	ExitCode    *int    `json:"exit_code,omitempty"`
+	DiffSummary *string `json:"diff_summary,omitempty"`
+	DurationMs  uint64  `json:"duration_ms"`
+}
+
 // DaemonStreamEventType discriminates DaemonStreamEvent (`#[serde(tag = "event")]`).
 type DaemonStreamEventType string
 
@@ -392,6 +404,9 @@ const (
 	EventDagNodeUpdated      DaemonStreamEventType = "dag_node_updated"
 	EventSessionRollover     DaemonStreamEventType = "session_rollover"
 	EventError               DaemonStreamEventType = "error"
+	EventThinkingDelta       DaemonStreamEventType = "thinking_delta"
+	EventThinkingSummary     DaemonStreamEventType = "thinking_summary"
+	EventToolActivityGroup   DaemonStreamEventType = "tool_activity_group"
 )
 
 // DaemonStreamEvent mirrors crates/animus-protocol/src/harness.rs DaemonStreamEvent 1:1.
@@ -402,7 +417,12 @@ type DaemonStreamEvent struct {
 	Channel     channel.Channel    `json:"channel,omitempty"`
 	GenUiMode   GenUiMode          `json:"genui_mode,omitempty"`
 	Turn        uint32             `json:"turn,omitempty"`
+	TurnID      string             `json:"turn_id,omitempty"`
 	Delta       string             `json:"delta,omitempty"`
+	PhaseLabel  *string            `json:"phase_label,omitempty"`
+	ElapsedMs   *uint64            `json:"elapsed_ms,omitempty"`
+	DurationMs  *uint64            `json:"duration_ms,omitempty"`
+	FullTextLen *int               `json:"full_text_len,omitempty"`
 	ToolCallID  string             `json:"tool_call_id,omitempty"`
 	ToolName    string             `json:"tool_name,omitempty"`
 	OK          bool               `json:"ok,omitempty"`
@@ -416,6 +436,14 @@ type DaemonStreamEvent struct {
 	DagID       string             `json:"dag_id,omitempty"`
 	NodeID      string             `json:"node_id,omitempty"`
 	State       DagNodeState       `json:"state,omitempty"`
+
+	// Structured ToolActivityGroup timeline fields.
+	GroupID        string             `json:"group_id,omitempty"`
+	Status         string             `json:"status,omitempty"`
+	SemanticLabel  string             `json:"semantic_label,omitempty"`
+	CompletedCount *uint32            `json:"completed_count,omitempty"`
+	TotalCount     *uint32            `json:"total_count,omitempty"`
+	Steps          []ToolActivityStep `json:"steps,omitempty"`
 
 	OldSessionID   string `json:"old_session_id,omitempty"`
 	NewSessionID   string `json:"new_session_id,omitempty"`

@@ -1,39 +1,23 @@
 package uiapp
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
+	"github.com/veritaswiki/animus/desktop/internal/channel"
 	"github.com/veritaswiki/animus/desktop/internal/daemon"
-	"github.com/veritaswiki/animus/desktop/internal/protocol"
+	"github.com/veritaswiki/animus/desktop/internal/i18n"
 )
 
-// renderTitleBar renders the native window top chrome bar with channel identity,
-// live transport mode badge, theme toggle, updater trigger, and Inspector toggle.
-func (s *Studio) renderTitleBar(c *ui.Context) {
+// renderTitleBar renders the calm, high-restraint native window titlebar.
+// Pure view function: zero goroutines or network I/O; zero ui.Hex() literals.
+func (s *Studio) renderTitleBar(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
 	bar := c.TitleBar()
+	sess := s.activeSession()
 	mode := s.client.Mode()
-
-	connLabel := "OFFLINE DEMO"
-	connTone := ToneWarning
-	switch {
-	case s.reconnecting:
-		connLabel = "RECONNECTING"
-		connTone = ToneWarning
-	case mode == daemon.ModeUDS:
-		connLabel = "UDS 0600"
-		connTone = ToneSuccess
-	case mode == daemon.ModeHTTP:
-		connLabel = fmt.Sprintf("HTTP :%d", s.spec.HTTPPort)
-		connTone = ToneSuccess
-	case mode == daemon.ModeRelay:
-		connLabel = "A2A RELAY"
-		connTone = ToneAccent
-	}
 
 	ui.Row(c.Key("titlebar")).
 		FillWidth().
@@ -46,215 +30,239 @@ func (s *Studio) renderTitleBar(c *ui.Context) {
 		BorderColor(t.Border).
 		DragWindow().
 		Children(func() {
-			ui.Text(c, s.spec.DisplayName).Bold().FontSize(FontTitle)
-			renderChannelBadge(c, "top-ch-badge", s.spec)
-			renderBadge(c, "top-ver-badge", "v"+s.version, ToneMuted)
-			renderBadge(c, "top-conn-badge", connLabel, connTone)
-			ui.ButtonBase(c.Key("top-noema-pill")).
-				Padding(SpaceXXS, SpaceMD).
-				Radius(RadiusSM).
-				Background(t.Success.Alpha(AlphaTint)).
-				Border(1, t.Success.Alpha(AlphaBorder)).
-				OnClick(func() {
-					s.showInspector = true
-					s.inspectorTab = InspectorTabNoema
-				}).
-				Children(func() {
-					ui.Text(c, s.noemaStatusSummary()).
-						Font("monospace").FontSize(FontMicro).TextColor(t.Success).SingleLine()
-				})
+			ui.Row(c).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
+				ui.Text(c, s.spec.DisplayName).Bold().FontSize(FontSubhead).SingleLine()
+				if s.spec.Channel == channel.Dev {
+					renderStatusDot(c, ToneWarning)
+					ui.Text(c, i18n.T(loc, "common.dev")).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
+				}
+				ui.Text(c, "/").FontSize(FontCaption).TextColor(t.Border)
+				ui.Text(c, sess.Title).FontSize(FontBody).TextColor(t.TextMuted).SingleLine().MaxWidth(320)
+			})
 
 			ui.Spacer(c)
 
-			if s.notice != nil && s.notice.Level != ToneDanger && s.notice.Level != ToneWarning && s.notice.Message != "" {
-				ui.Text(c, s.notice.Message).FontSize(FontCaption).TextColor(t.TextMuted).SingleLine().MaxWidth(280)
+			if s.streaming {
+				ui.Row(c.Key("top-streaming-ind")).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+					renderStatusDot(c, ToneAccent)
+					ui.Text(c, i18n.T(loc, "topbar.streaming")).FontSize(FontCaption).TextColor(t.Accent).SingleLine()
+				})
+			} else if mode == daemon.ModeOffline && !s.reconnecting {
+				ui.ButtonBase(c.Key("top-retry-conn")).
+					Padding(SpaceXS, SpaceSM).
+					Radius(RadiusSM).
+					OnClick(func() {
+						s.StartBackgroundConnect()
+					}).
+					Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+							renderStatusDot(c, ToneWarning)
+							ui.Text(c, i18n.T(loc, "topbar.offline_reconnect")).FontSize(FontCaption).TextColor(t.TextMuted).SingleLine()
+						})
+					})
+			} else if s.notice != nil && s.notice.Level != ToneDanger && s.notice.Level != ToneWarning && s.notice.Message != "" {
+				ui.Text(c, s.notice.Message).FontSize(FontCaption).TextColor(t.TextMuted).SingleLine().MaxWidth(260)
 			}
 
-			ui.Button(c.Key("theme-cycle-btn"), "Theme: "+s.themeMode.Label()).OnClick(func() {
-				s.themeMode = s.themeMode.Next()
-				if s.win.Load() != nil {
-					SyncNativeThemeSource(s.themeMode)
-				}
-			})
-			ui.Button(c.Key("check-updates-top"), "Updates").OnClick(func() {
-				s.checkUpdates()
-			})
-			inspLabel := "Show Inspector"
-			if s.showInspector {
-				inspLabel = "Hide Inspector"
+			// On-demand Terminal drawer toggle
+			termBg := ui.Transparent
+			termFg := t.TextMuted
+			if s.showTerminalDrawer {
+				termBg = t.SurfaceHover
+				termFg = t.Text
 			}
-			ui.Button(c.Key("toggle-inspector-btn"), inspLabel).OnClick(func() {
-				s.showInspector = !s.showInspector
-			})
+			ui.ButtonBase(c.Key("top-terminal-btn")).
+				Padding(SpaceXS, SpaceSM).
+				Radius(RadiusSM).
+				Background(termBg).
+				Label(i18n.T(loc, "topbar.terminal")).
+				Tooltip(i18n.T(loc, "cmdk.toggle_terminal")).
+				OnClick(func() {
+					s.showTerminalDrawer = !s.showTerminalDrawer
+				}).
+				Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+						renderIcon(c, iconTerminal, 13, termFg)
+						ui.Text(c, i18n.T(loc, "topbar.terminal")).FontSize(FontCaption).TextColor(termFg).SingleLine()
+					})
+				})
+
+			// Right Context Studio visibility toggle (persists inspectorVisible preference)
+			inspLabel := i18n.T(loc, "topbar.show_studio")
+			inspBg := ui.Transparent
+			inspFg := t.TextMuted
+			if s.showInspector {
+				inspLabel = i18n.T(loc, "topbar.hide_studio")
+				inspBg = t.SurfaceHover
+				inspFg = t.Text
+			}
+			ui.ButtonBase(c.Key("toggle-inspector-btn")).
+				Padding(SpaceXS, SpaceSM).
+				Radius(RadiusSM).
+				Background(inspBg).
+				Label(inspLabel).
+				Tooltip(i18n.T(loc, "cmdk.toggle_studio")).
+				OnClick(func() {
+					s.toggleInspectorVisible()
+				}).
+				Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+						renderIcon(c, iconSidebarRight, 13, inspFg)
+						ui.Text(c, inspLabel).FontSize(FontCaption).TextColor(inspFg).SingleLine()
+					})
+				})
 		})
 }
 
-// renderCenterCanvas renders the main conversation timeline, status/offline banners,
-// Tier 1 native cards, Tier 2 untrusted WebView cards, and bottom composer bar.
-func (s *Studio) renderCenterCanvas(c *ui.Context) {
+// renderCenterCanvas renders the editorial conversation flow, Smart Sticky Scroll,
+// optional Terminal drawer, and unified Composer dock.
+func (s *Studio) renderCenterCanvas(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
 	sess := s.activeSession()
 
 	ui.Column(c.Key("center-canvas")).Fill().Background(t.Background).Children(func() {
-		// Locked Mesh Target Pill & Interactive Session Control Bar (Prompt / Steer / Interrupt / Fork)
-		s.renderMeshTargetControlBar(c, sess)
-
-		// Graded error / warning notice banner (never silently truncated into grey status text).
 		if s.notice != nil && (s.notice.Level == ToneDanger || s.notice.Level == ToneWarning) {
-			renderStatusBanner(c, "status-banner", s.notice, s.clearNotice)
+			renderStatusBanner(c, "status-banner", loc, s.notice, s.clearNotice)
 		}
 
-		// Graceful Offline / Reconnecting Connection Wizard Banner
-		if s.client.Mode() == daemon.ModeOffline || s.reconnecting {
-			s.renderOfflineBanner(c)
+		if s.reconnecting {
+			ui.Row(c.Key("reconnecting-strip")).
+				FillWidth().
+				Padding(SpaceXS, SpaceXL).
+				Gap(SpaceMD).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Background(t.Warning.Alpha(AlphaSubtle)).
+				BorderWidth(0, 0, 1, 0).
+				BorderColor(t.Border).
+				Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
+						renderStatusDot(c, ToneWarning)
+						ui.Text(c, s.connBanner).FontSize(FontCaption).TextColor(t.TextMuted).SingleLine()
+					})
+					ui.Button(c.Key("wiz-retry-uds"), i18n.T(loc, "canvas.offline_retry")).OnClick(func() {
+						s.StartBackgroundConnect()
+					})
+				})
 		}
 
-		// Virtualized Conversation & Always-On GenUI List (FollowEnd: true)
+		// Editorial reading stage with virtualized list + Smart Sticky Scroll jump affordance
 		items := sess.Items
 		ui.List(c.Key("chat-list"), &s.chatList, len(items), func(i int) {
 			if i >= 0 && i < len(items) {
-				s.renderTimelineItem(c, items[i])
+				s.renderTimelineItem(c, loc, items[i])
 			}
-		}).Grow(1).FillWidth().Padding(SpaceLG, SpaceXL).Gap(SpaceLG)
+		}).Grow(1).FillWidth().Padding(SpaceXL, SpaceXL, Space2XL, SpaceXL).Gap(SpaceXL)
 
-		s.renderComposer(c)
+		first, last := s.chatList.Visible()
+		if len(items) > 0 && last >= first && !s.chatList.AtEnd() {
+			ui.Row(c.Key("jump-to-bottom-bar")).
+				FillWidth().
+				Padding(SpaceXS, SpaceXL).
+				Justify(ui.Center).
+				AlignItems(ui.Center).
+				Children(func() {
+					ui.ButtonBase(c.Key("jump-to-bottom-btn")).
+						Padding(SpaceXS, SpaceLG).
+						Radius(RadiusLG).
+						Background(t.Surface).
+						Border(1, t.Border).
+						Label(i18n.T(loc, "canvas.jump_to_bottom")).
+						OnClick(func() {
+							s.chatList.ScrollToEnd()
+						}).
+						Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+								renderIcon(c, iconArrowDown, 13, t.Text)
+								ui.Text(c, i18n.T(loc, "canvas.jump_to_bottom")).FontSize(FontCaption).TextColor(t.Text).SingleLine()
+							})
+						})
+				})
+		}
+
+		if s.showTerminalDrawer {
+			s.renderTerminalDrawer(c, loc)
+		}
+
+		s.renderComposer(c, loc)
 	})
 }
 
-func (s *Studio) renderMeshTargetControlBar(c *ui.Context, sess *SessionRecord) {
-	t := c.Theme()
-	host := s.activeMeshHost()
-	agent := s.activeMeshAgent()
-
-	hostLabel := s.selectedMeshHostID
-	if hostLabel == "" {
-		hostLabel = "local"
-	}
-	transport := protocol.MeshTransportLocal
-	if host != nil {
-		hostLabel = host.HostID
-		transport = host.Transport
-	}
-	provider := s.selectedMeshProvider
-	if provider == "" {
-		provider = protocol.AcpProviderAntigravity
-	}
-	agentStatus := protocol.MeshAgentReady
-	canSteer := true
-	canFork := true
-	if agent != nil {
-		provider = agent.Provider
-		agentStatus = agent.Status
-		canSteer = agent.Capabilities.InteractiveSteer
-		canFork = agent.Capabilities.ForkSession
-	}
-	targetPill := fmt.Sprintf("[%s · %s · %s]", hostLabel, provider, sess.ID)
-
-	ui.Row(c.Key("mesh-control-bar")).
+func (s *Studio) renderTimelineItem(c *ui.Context, loc i18n.Locale, item *TimelineItem) {
+	ui.Column(c.Key("tl-wrap-"+item.ID)).
 		FillWidth().
-		Padding(SpaceSM, SpaceXL).
-		Gap(SpaceMD).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
+		MaxWidth(EditorialMaxWidth).
+		Margin(0, ui.Auto).
+		Gap(SpaceSM).
+		Children(func() {
+			switch item.Kind {
+			case TimelineMarkdown:
+				if item.IsUser {
+					s.renderUserMessage(c, loc, item)
+					return
+				}
+				s.renderAssistantTurn(c, loc, item)
+
+			case TimelineCard:
+				RenderCardSchema(c, "tl-"+item.ID, loc, item.Card, s.cardState, s.submitApproval, s.handleCardAction)
+
+			case TimelineWidget:
+				s.renderTier2WidgetCard(c, loc, item)
+			}
+		})
+}
+
+func (s *Studio) renderUserMessage(c *ui.Context, loc i18n.Locale, item *TimelineItem) {
+	t := c.Theme()
+	ui.Column(c.Key("tl-"+item.ID)).
+		FillWidth().
+		Padding(SpaceMD, SpaceLG).
+		Gap(SpaceXS).
+		Radius(RadiusLG).
 		Background(t.Surface).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(t.Border).
-		Wrap().
+		Border(1, t.Border).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(SpaceSM).Wrap().Children(func() {
-				renderMonoBadge(c, "mesh-target-pill", targetPill, ToneAccent)
-				renderMonoBadge(c, "mesh-target-transport", string(transport), meshTransportTone(transport))
-				renderBadge(c, "mesh-target-status", string(agentStatus), meshAgentStatusTone(agentStatus))
-				if s.lastDispatchLatencyMs > 0 {
-					ui.Textf(c, "%dms", s.lastDispatchLatencyMs).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
-				}
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, i18n.T(loc, "canvas.author_you")).Bold().FontSize(FontCaption).TextColor(t.TextMuted)
+				ui.Text(c, item.Timestamp).FontSize(FontMicro).TextColor(t.TextMuted)
 			})
-
-			ui.Row(c.Key("mesh-ctrl-actions")).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
-				if s.selectedMeshAction == protocol.MeshActionPrompt || s.selectedMeshAction == "" {
-					ui.PrimaryButton(c.Key("mesh-ctrl-prompt"), "Prompt").OnClick(func() {
-						s.controlActiveMeshSession(protocol.MeshActionPrompt)
-					})
-				} else {
-					ui.Button(c.Key("mesh-ctrl-prompt"), "Prompt").OnClick(func() {
-						s.controlActiveMeshSession(protocol.MeshActionPrompt)
-					})
-				}
-
-				if s.selectedMeshAction == protocol.MeshActionSteer {
-					ui.PrimaryButton(c.Key("mesh-ctrl-steer"), "Steer").Disabled(!canSteer).OnClick(func() {
-						s.controlActiveMeshSession(protocol.MeshActionSteer)
-					})
-				} else {
-					ui.Button(c.Key("mesh-ctrl-steer"), "Steer").Disabled(!canSteer).OnClick(func() {
-						s.controlActiveMeshSession(protocol.MeshActionSteer)
-					})
-				}
-
-				renderDangerButton(c, "mesh-ctrl-interrupt", "Interrupt", false, func() {
-					s.controlActiveMeshSession(protocol.MeshActionInterrupt)
-				})
-
-				ui.Button(c.Key("mesh-ctrl-fork"), "Fork").Disabled(!canFork).OnClick(func() {
-					s.controlActiveMeshSession(protocol.MeshActionFork)
-				})
-			})
+			ui.Text(c, item.Markdown).FontSize(FontBody).TextColor(t.Text).Selectable()
 		})
 }
 
-func (s *Studio) renderOfflineBanner(c *ui.Context) {
+func (s *Studio) renderAssistantTurn(c *ui.Context, loc i18n.Locale, item *TimelineItem) {
 	t := c.Theme()
-	heading := "Offline Mode · Built-in GenUI Showcase Active"
-	if s.reconnecting {
-		heading = "Reconnecting to Local Daemon..."
+	author := item.Author
+	if author == "" || author == "Animus" {
+		author = i18n.T(loc, "canvas.author_assistant")
+	} else if item.IsSystem {
+		author = i18n.T(loc, "canvas.author_system")
 	}
-	ui.Row(c.Key("offline-wizard")).
+
+	ui.Column(c.Key("tl-"+item.ID)).
 		FillWidth().
-		Padding(SpaceMD, SpaceXL).
-		Gap(SpaceMD).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Background(t.Warning.Alpha(AlphaTint)).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(t.Warning.Alpha(AlphaBorder)).
+		Padding(SpaceXS, SpaceXS).
+		Gap(SpaceSM).
 		Children(func() {
-			ui.Column(c).Grow(1).Gap(SpaceXXS).Children(func() {
-				ui.Text(c, heading).Bold().FontSize(FontBody)
-				ui.Text(c, s.connBanner).FontSize(FontCaption).TextColor(t.TextMuted).SingleLine()
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+					if !item.Done {
+						renderStatusDot(c, ToneAccent)
+					}
+					ui.Text(c, author).Bold().FontSize(FontCaption).TextColor(t.TextMuted)
+				})
+				ui.Text(c, item.Timestamp).FontSize(FontMicro).TextColor(t.TextMuted)
 			})
-			ui.Row(c).Gap(SpaceSM).Children(func() {
-				ui.Button(c.Key("wiz-retry-uds"), "Retry Local UDS").OnClick(func() {
-					s.StartBackgroundConnect()
-				})
-				ui.PrimaryButton(c.Key("wiz-open-relay"), "A2A Relay").OnClick(func() {
-					s.showInspector = true
-					s.inspectorTab = InspectorTabFleet
-				})
-			})
-		})
-}
 
-func (s *Studio) renderTimelineItem(c *ui.Context, item *TimelineItem) {
-	t := c.Theme()
+			if item.Thinking != nil && item.Thinking.IsVisible(s.prefs.ThinkingDisplay) {
+				s.renderThinkingDisclosure(c, loc, item.ID, item.Thinking)
+			}
 
-	switch item.Kind {
-	case TimelineMarkdown:
-		bg := t.Surface
-		if item.Author == "You" {
-			bg = t.Accent.Alpha(AlphaTint)
-		}
-		ui.Column(c.Key("tl-"+item.ID)).
-			FillWidth().
-			Padding(SpaceLG, SpaceXL).
-			Gap(SpaceSM).
-			Radius(RadiusLG).
-			Background(bg).
-			Border(1, t.Border).
-			Children(func() {
-				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, item.Author).Bold().FontSize(FontBody)
-					ui.Text(c, item.Timestamp).FontSize(FontMicro).TextColor(t.TextMuted)
-				})
+			for _, grp := range item.ToolGroups {
+				s.renderToolActivityGroup(c, loc, item.ID, grp)
+			}
+
+			if strings.TrimSpace(item.Markdown) != "" {
 				s.currentMarkdownItemID = item.ID
 				var mdEl ui.Element
 				if item.Done {
@@ -264,19 +272,13 @@ func (s *Studio) renderTimelineItem(c *ui.Context, item *TimelineItem) {
 				}
 				s.currentMarkdownItemID = ""
 				if item.Done && markdown.Revealed(mdEl) && item.ArtifactRef != nil {
-					ui.Textf(c, "Artifact: %s", item.ArtifactRef.UiArtifactID).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
+					ui.Text(c, item.ArtifactRef.Summary).FontSize(FontMicro).TextColor(t.TextMuted)
 				}
-			})
-
-	case TimelineCard:
-		RenderCardSchema(c, "tl-"+item.ID, item.Card, s.cardState, s.submitApproval, s.handleCardAction)
-
-	case TimelineWidget:
-		s.renderTier2WidgetCard(c, item)
-	}
+			}
+		})
 }
 
-func (s *Studio) renderTier2WidgetCard(c *ui.Context, item *TimelineItem) {
+func (s *Studio) renderTier2WidgetCard(c *ui.Context, loc i18n.Locale, item *TimelineItem) {
 	t := c.Theme()
 	entry := item.WidgetEntry
 	if entry == nil {
@@ -284,31 +286,35 @@ func (s *Studio) renderTier2WidgetCard(c *ui.Context, item *TimelineItem) {
 	}
 
 	renderCard(c, "tl-w-"+item.ID, cardOpts{
-		Surface:     true,
-		Padding:     SpaceLG,
-		Gap:         SpaceMD,
-		Radius:      RadiusLG,
-		BorderColor: t.Accent.Alpha(AlphaBorder),
-		HasBorder:   true,
+		Surface: true,
+		Padding: SpaceLG,
+		Gap:     SpaceMD,
+		Radius:  RadiusLG,
 	}, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceMD).Wrap().Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
 				ui.Text(c, entry.Title).Bold().FontSize(FontSubhead)
-				renderBadge(c, "", "TIER 2 UNTRUSTED WEBVIEW", ToneWarning)
-				renderMonoBadge(c, "", "widget://"+entry.ID+"/", ToneMuted)
+				ui.Row(c).AlignItems(ui.Center).Gap(SpaceXXS).Children(func() {
+					renderIcon(c, iconShield, 12, t.TextMuted)
+					ui.Text(c, i18n.T(loc, "canvas.artifact_sandbox")).FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
+				})
 			})
 			entryRef := entry
-			ui.Row(c).Gap(SpaceSM).Children(func() {
-				ui.Button(c.Key("cap-"+entry.ID), "Capture Self-Check").OnClick(func() {
+			itemID := item.ID
+			ui.Row(c).Gap(SpaceXS).Children(func() {
+				ui.Button(c.Key("preview-side-"+entry.ID), i18n.T(loc, "canvas.artifact_open_side")).OnClick(func() {
+					s.openArtifactPreview(itemID)
+				})
+				ui.Button(c.Key("cap-"+entry.ID), i18n.T(loc, "canvas.artifact_self_check")).OnClick(func() {
 					res, err := s.widgetHost.CaptureSelfCheck(entryRef)
 					if err != nil {
-						s.setNotice(ToneDanger, "CapturePage failed: "+err.Error())
+						s.setNotice(ToneDanger, i18n.T(loc, "notice.capture_failed", err.Error()))
 					} else {
-						s.setNotice(ToneSuccess, fmt.Sprintf("Captured %s (%d bytes, sha256:%s)", res.WidgetID, res.Bytes, shortDigest(res.SHA256)))
+						s.setNotice(ToneSuccess, i18n.T(loc, "notice.capture_done", res.WidgetID, res.Bytes, shortDigest(res.SHA256)))
 					}
 				})
 				if entry.View != nil {
-					ui.Button(c.Key("reload-"+entry.ID), "Reload").OnClick(func() {
+					ui.Button(c.Key("reload-"+entry.ID), i18n.T(loc, "canvas.artifact_reload")).OnClick(func() {
 						entryRef.View.Page().Reload()
 					})
 				}
@@ -322,75 +328,85 @@ func (s *Studio) renderTier2WidgetCard(c *ui.Context, item *TimelineItem) {
 				Radius(RadiusMD).
 				Border(1, t.Border)
 		} else {
-			renderCard(c, "wv-fallback-"+entry.ID, cardOpts{Padding: SpaceLG, Gap: SpaceXS, Radius: RadiusMD}, func() {
-				ui.Text(c, entry.Summary).FontSize(FontBody)
-				ui.Text(c, "Sandbox: PageOptions{Untrusted: true} · ScrollToContainer: true · CSP default-src 'none'").
-					Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
-			})
+			ui.Column(c.Key("wv-fallback-"+entry.ID)).
+				FillWidth().
+				Padding(SpaceMD, SpaceLG).
+				Gap(SpaceXS).
+				Radius(RadiusMD).
+				Background(t.Background).
+				Border(1, t.Border).
+				Children(func() {
+					ui.Text(c, entry.Summary).FontSize(FontBody)
+					ui.Text(c, i18n.T(loc, "canvas.artifact_fallback")).FontSize(FontMicro).TextColor(t.TextMuted)
+				})
 		}
 
 		if entry.LastCapture != nil {
-			ui.Textf(c, "Visual self-check: %d bytes · sha256:%s · %s",
-				entry.LastCapture.Bytes, shortDigest(entry.LastCapture.SHA256), entry.LastCapture.CapturedAt.Format("15:04:05")).
+			ui.Text(c, i18n.T(loc, "canvas.artifact_capture_info",
+				entry.LastCapture.Bytes, shortDigest(entry.LastCapture.SHA256), entry.LastCapture.CapturedAt.Format("15:04:05"))).
 				Font("monospace").FontSize(FontMicro).TextColor(t.Success)
 		}
 	})
 }
 
-func (s *Studio) renderComposer(c *ui.Context) {
+func (s *Studio) renderTerminalDrawer(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
-	sess := s.activeSession()
+	statusKey := "terminal.status_standby"
+	statusTone := ToneMuted
+	switch {
+	case !s.term.supported():
+		statusKey = "terminal.status_slim"
+		statusTone = ToneWarning
+	case s.term.active():
+		statusKey = "terminal.status_live"
+		statusTone = ToneSuccess
+	}
 
-	ui.Column(c.Key("composer-bar")).
+	ui.Column(c.Key("terminal-drawer")).
 		FillWidth().
-		Padding(SpaceLG, SpaceXL, SpaceLG, SpaceXL).
-		Gap(SpaceMD).
+		Padding(SpaceMD, SpaceXL).
+		Gap(SpaceSM).
 		Background(t.Surface).
 		BorderWidth(1, 0, 0, 0).
 		BorderColor(t.Border).
 		Children(func() {
-			ui.Row(c).FillWidth().Gap(SpaceMD).AlignItems(ui.End).Children(func() {
-				ui.TextArea(c.Key("composer-input"), &s.draft).
-					Grow(1).
-					Lines(1, 6).
-					Placeholder("Message Animus... (Enter to send, Shift+Enter for newline)").
-					OnTextKey(func(k ui.TextKey) bool {
-						if k.Key == ui.KeyEnter && k.Mods == 0 && strings.TrimSpace(k.Text()) != "" {
-							text := strings.TrimSpace(k.Text())
-							k.SetText("")
-							s.draft = ""
-							s.sendUserMessage(text)
-							return true
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceSM).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
+					renderIcon(c, iconTerminal, 13, t.TextMuted)
+					ui.Text(c, i18n.T(loc, "terminal.title")).Bold().FontSize(FontCaption)
+					renderStatusDot(c, statusTone)
+					ui.Text(c, i18n.T(loc, statusKey)).FontSize(FontMicro).TextColor(t.TextMuted)
+				})
+				ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+					if s.term.supported() {
+						if !s.term.active() {
+							ui.PrimaryButton(c.Key("term-start-btn"), i18n.T(loc, "terminal.start")).OnClick(func() {
+								s.toggleTerminal()
+							})
+						} else {
+							ui.Button(c.Key("term-stop-btn"), i18n.T(loc, "terminal.stop")).OnClick(func() {
+								s.toggleTerminal()
+							})
+							ui.Button(c.Key("term-clear-btn"), i18n.T(loc, "common.clear")).OnClick(func() {
+								s.term.clear()
+							})
 						}
-						return false
-					})
-
-				if s.streaming {
-					renderDangerButton(c, "stop-btn", "Stop", false, func() {
-						s.streaming = false
-						s.finishStreamingItem(s.activeSession())
-						s.setNotice(ToneWarning, "Stream interrupted")
-					})
-				}
-				ui.PrimaryButton(c.Key("send-btn"), "Send").
-					Disabled(strings.TrimSpace(s.draft) == "").
-					OnClick(func() {
-						text := strings.TrimSpace(s.draft)
-						if text == "" {
-							return
-						}
-						s.draft = ""
-						s.sendUserMessage(text)
-					})
+					}
+					ui.ButtonBase(c.Key("term-drawer-close")).
+						Padding(SpaceXS, SpaceXS).
+						Radius(RadiusSM).
+						Label(i18n.T(loc, "common.close")).
+						OnClick(func() {
+							s.showTerminalDrawer = false
+						}).
+						Children(func() {
+							renderIcon(c, iconClose, 13, t.TextMuted)
+						})
+				})
 			})
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				verb := s.selectedMeshAction
-				if verb == "" {
-					verb = protocol.MeshActionPrompt
-				}
-				ui.Textf(c, "Target: %s/%s (%s) · Mode: %s · %s",
-					s.selectedMeshHostID, s.selectedMeshProvider, verb, sess.GenUiMode.DisplayLabel(), sess.Meter.FormatMeterLine()).
-					Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).SingleLine()
-			})
+			if s.termStatus != "" {
+				ui.Text(c, s.termStatus).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
+			}
+			s.term.render(c, loc)
 		})
 }

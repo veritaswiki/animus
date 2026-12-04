@@ -2,34 +2,33 @@ package uiapp
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/veritaswiki/animus/desktop/internal/i18n"
 )
 
-// renderInspector renders the collapsible 6-tab right inspector:
-// Context & Meter | NOEMA Field | AI Memory | Self-Evolution & Self-PR | A2A Fleet | Terminal.
-// Pure view function: zero goroutines or network I/O.
-func (s *Studio) renderInspector(c *ui.Context) {
+// renderInspector renders the collapsible 4-panel Context Studio (Pulse | Changes | Field | Approvals)
+// or the independent Artifact Side Preview when activated.
+// Pure view function: zero goroutines or network I/O; zero ui.Hex() literals.
+func (s *Studio) renderInspector(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
+
 	ui.Column(c.Key("inspector-root")).
 		Fill().
 		Background(t.Surface).
 		BorderWidth(0, 0, 0, 1).
 		BorderColor(t.Border).
 		Children(func() {
-			ui.Row(c).
-				FillWidth().
-				Padding(SpaceMD, SpaceLG).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(t.Border).
-				Children(func() {
-					ui.Text(c, "Inspector").Bold().FontSize(FontSubhead)
-					renderChannelBadge(c, "insp-ch-badge", s.spec)
-				})
+			// If an independent Artifact Side Preview is open, dedicate the right surface to it cleanly.
+			if s.previewArtifactItemID != "" {
+				s.renderArtifactSidePreview(c, loc)
+				return
+			}
 
+			pendingApprovals := s.pendingApprovalCount()
+
+			// Clean 4-panel single-row tab strip (zero wrapping, zero pills)
 			ui.Row(c.Key("inspector-tabs")).
 				FillWidth().
 				Padding(SpaceSM, SpaceMD).
@@ -37,67 +36,125 @@ func (s *Studio) renderInspector(c *ui.Context) {
 				AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).
 				BorderColor(t.Border).
-				Wrap().
 				Children(func() {
 					tabs := []struct {
 						idx   int
 						label string
+						badge int
 					}{
-						{InspectorTabContext, "Context"},
-						{InspectorTabNoema, "NOEMA"},
-						{InspectorTabMemory, "AI Memory"},
-						{InspectorTabEvolution, "Self-Evolution"},
-						{InspectorTabFleet, "A2A Fleet"},
-						{InspectorTabTerminal, "Terminal"},
+						{InspectorTabPulse, i18n.T(loc, "studio.tab_pulse"), 0},
+						{InspectorTabChanges, i18n.T(loc, "studio.tab_changes"), 0},
+						{InspectorTabField, i18n.T(loc, "studio.tab_field"), 0},
+						{InspectorTabApprovals, i18n.T(loc, "studio.tab_approvals"), pendingApprovals},
 					}
 					for _, tab := range tabs {
 						tabIdx := tab.idx
 						active := s.inspectorTab == tabIdx
 						bg := ui.Transparent
-						border := ui.Transparent
 						fg := t.TextMuted
 						if active {
-							bg = t.Accent.Alpha(AlphaTint)
-							border = t.Accent.Alpha(AlphaBorder)
-							fg = t.Accent
+							bg = t.SurfaceHover
+							fg = t.Text
 						}
 						ui.ButtonBase(c.Key(fmt.Sprintf("insp-tab-%d", tabIdx))).
-							Padding(SpaceXS, SpaceMD).
+							Grow(1).
+							Padding(SpaceXS, SpaceSM).
 							Radius(RadiusSM).
 							Background(bg).
-							Border(1, border).
+							Label(tab.label).
 							OnClick(func() {
 								s.inspectorTab = tabIdx
 							}).
 							Children(func() {
-								el := ui.Text(c, tab.label).FontSize(FontCaption).TextColor(fg).SingleLine()
-								if active {
-									el.Bold()
-								}
+								ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+									el := ui.Text(c, tab.label).FontSize(FontCaption).TextColor(fg).SingleLine()
+									if active {
+										el.Bold()
+									}
+									if tab.badge > 0 {
+										renderStatusDot(c, ToneWarning)
+										ui.Textf(c, "%d", tab.badge).Font("monospace").FontSize(FontMicro).TextColor(t.Warning)
+									}
+								})
 							})
 					}
 				})
 
-			ui.Scroll(c.Key("inspector-scroll")).Grow(1).FillWidth().Padding(SpaceLG).Gap(SpaceLG).Children(func() {
-				switch s.inspectorTab {
-				case InspectorTabContext:
-					s.renderContextMeterTab(c)
-				case InspectorTabNoema:
-					s.renderNoemaTab(c)
-				case InspectorTabMemory:
-					s.renderMemoryTab(c)
-				case InspectorTabEvolution:
-					s.renderEvolutionTab(c)
-				case InspectorTabFleet:
-					s.renderA2AFleetTab(c)
-				case InspectorTabTerminal:
-					s.renderTerminalTab(c)
-				}
-			})
+			// Active panel scroll container
+			ui.Scroll(c.Key("inspector-scroll")).
+				Grow(1).
+				FillWidth().
+				Padding(SpaceLG).
+				Gap(SpaceLG).
+				Children(func() {
+					switch s.inspectorTab {
+					case InspectorTabPulse:
+						s.renderPulsePanel(c, loc)
+					case InspectorTabChanges:
+						s.renderChangesPanel(c, loc)
+					case InspectorTabField:
+						s.renderFieldPanel(c, loc)
+					case InspectorTabApprovals:
+						s.renderApprovalsPanel(c, loc)
+					}
+				})
 		})
 }
 
-func (s *Studio) renderContextMeterTab(c *ui.Context) {
+func (s *Studio) renderArtifactSidePreview(c *ui.Context, loc i18n.Locale) {
+	t := c.Theme()
+	item := s.findTimelineItemByID(s.previewArtifactItemID)
+
+	ui.Row(c.Key("artifact-preview-bar")).
+		FillWidth().
+		Padding(SpaceSM, SpaceLG).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		BorderWidth(0, 0, 1, 0).
+		BorderColor(t.Border).
+		Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+				renderIcon(c, iconSplit, 13, t.TextMuted)
+				ui.Text(c, i18n.T(loc, "studio.artifact_title")).Bold().FontSize(FontCaption)
+			})
+			ui.Button(c.Key("artifact-preview-back"), i18n.T(loc, "studio.artifact_back")).OnClick(func() {
+				s.closeArtifactPreview()
+			})
+		})
+
+	ui.Scroll(c.Key("artifact-preview-scroll")).Grow(1).FillWidth().Padding(SpaceLG).Gap(SpaceMD).Children(func() {
+		if item == nil {
+			ui.Text(c, i18n.T(loc, "common.none")).FontSize(FontCaption).TextColor(t.TextMuted)
+			return
+		}
+		if item.Kind == TimelineWidget && item.WidgetEntry != nil {
+			entry := item.WidgetEntry
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, entry.Title).Bold().FontSize(FontSubhead)
+				ui.Row(c).AlignItems(ui.Center).Gap(SpaceXXS).Children(func() {
+					renderIcon(c, iconShield, 12, t.TextMuted)
+					ui.Text(c, i18n.T(loc, "canvas.artifact_sandbox")).FontSize(FontMicro).TextColor(t.TextMuted)
+				})
+			})
+			if entry.View != nil {
+				ui.WebView(c.Key("side-wv-"+entry.ID), entry.View).
+					FillWidth().
+					Height(max(entry.CurrentHeight(), 360)).
+					Radius(RadiusMD).
+					Border(1, t.Border)
+			} else {
+				renderEmptyState(c, "side-wv-fallback-"+entry.ID, entry.Summary, i18n.T(loc, "canvas.artifact_fallback"))
+			}
+			return
+		}
+		if item.Kind == TimelineCard && item.Card != nil {
+			RenderCardSchema(c, "side-"+item.ID, loc, item.Card, s.cardState, s.submitApproval, s.handleCardAction)
+		}
+	})
+}
+
+// renderPulsePanel renders Panel 1: Context & Efficiency Pulse.
+func (s *Studio) renderPulsePanel(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
 	m := *s.activeMeter()
 	util := m.UtilizationRatio()
@@ -110,240 +167,89 @@ func (s *Studio) renderContextMeterTab(c *ui.Context) {
 		utilCol = t.Warning
 	}
 
-	// FreeHand [animus-meter] per-session live telemetry card
-	renderCard(c, "meter-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
+	statusKey := "pulse.status_healthy"
+	statusTone := ToneSuccess
+	if m.RolloverRecommended {
+		statusKey = "pulse.status_rollover"
+		statusTone = ToneWarning
+	}
+
+	renderCard(c, "pulse-meter-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "FreeHand Context Meter").Bold().FontSize(FontSubhead)
-			if m.RolloverRecommended {
-				renderBadge(c, "", "ROLLOVER ADVISED", ToneWarning)
-			} else {
-				renderBadge(c, "", "HEALTHY", ToneSuccess)
-			}
+			ui.Text(c, i18n.T(loc, "pulse.heading")).Bold().FontSize(FontSubhead)
+			ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+				renderStatusDot(c, statusTone)
+				ui.Text(c, i18n.T(loc, statusKey)).FontSize(FontCaption).TextColor(toneColor(t, statusTone))
+			})
 		})
 
-		ui.Box(c).FillWidth().Padding(SpaceMD).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
-			ui.Text(c, m.FormatMeterLine()).Font("monospace").FontSize(FontCaption).Selectable()
-		})
-
+		// Context window utilization bar (e.g. 15% · 148k / 1.0M)
 		ui.Column(c).FillWidth().Gap(SpaceXS).Children(func() {
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, "Context Window").FontSize(FontCaption).TextColor(t.TextMuted)
-				ui.Textf(c, "%.1f%% (%d / %d)", util*100, m.InputTokens, m.ContextWindowTokens).FontSize(FontCaption).Bold()
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, i18n.T(loc, "pulse.context_window")).FontSize(FontCaption).TextColor(t.TextMuted)
+				ui.Text(c, i18n.T(loc, "pulse.meter_usage", util*100, formatTokenCount(m.InputTokens), formatTokenCount(m.ContextWindowTokens))).
+					Font("monospace").FontSize(FontCaption).Bold()
 			})
 			ui.Progress(c.Key("ctx-progress"), min(max(util, 0), 1)).
 				FillWidth().
-				Height(SpaceMD).
+				Height(SpaceSM).
 				TextColor(utilCol).
-				Label("Context utilization")
+				Label(i18n.T(loc, "pulse.context_window"))
 		})
 
+		// KV prompt cache hit ratio bar
 		ui.Column(c).FillWidth().Gap(SpaceXS).Children(func() {
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, "KV Prompt Cache Hit").FontSize(FontCaption).TextColor(t.TextMuted)
-				ui.Textf(c, "%.1f%% (%d cached)", cache*100, m.CacheReadTokens).FontSize(FontCaption).Bold()
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, i18n.T(loc, "pulse.kv_cache")).FontSize(FontCaption).TextColor(t.TextMuted)
+				ui.Textf(c, "%.1f%% · %s", cache*100, i18n.T(loc, "pulse.cached_tokens", formatTokenCount(m.CacheReadTokens))).
+					Font("monospace").FontSize(FontCaption).Bold()
 			})
 			ui.Progress(c.Key("cache-progress"), min(max(cache, 0), 1)).
 				FillWidth().
-				Height(SpaceMD).
+				Height(SpaceSM).
 				TextColor(t.Accent).
-				Label("KV cache hit ratio")
+				Label(i18n.T(loc, "pulse.kv_cache"))
 		})
 
-		ui.Row(c).FillWidth().Gap(SpaceMD).Children(func() {
-			ui.Column(c).Grow(1).Padding(SpaceMD).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
-				ui.Text(c, "Turn").FontSize(FontMicro).TextColor(t.TextMuted)
+		// Clean 3-metric hairline grid: Turn · Output · Latency
+		ui.Row(c).FillWidth().Gap(SpaceSM).Children(func() {
+			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
+				ui.Text(c, i18n.T(loc, "pulse.turn_label")).FontSize(FontMicro).TextColor(t.TextMuted)
 				ui.Textf(c, "#%d", m.Turn).Bold().FontSize(FontTitle)
 			})
-			ui.Column(c).Grow(1).Padding(SpaceMD).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
-				ui.Text(c, "Output Tokens").FontSize(FontMicro).TextColor(t.TextMuted)
-				ui.Textf(c, "%d", m.OutputTokens).Bold().FontSize(FontTitle)
+			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
+				ui.Text(c, i18n.T(loc, "pulse.output_tokens")).FontSize(FontMicro).TextColor(t.TextMuted)
+				ui.Text(c, formatTokenCount(m.OutputTokens)).Bold().FontSize(FontTitle)
+			})
+			latText := "—"
+			if s.lastDispatchLatencyMs > 0 {
+				latText = formatDurationMs(s.lastDispatchLatencyMs)
+			}
+			ui.Column(c).Grow(1).Padding(SpaceMD).Gap(SpaceXXS).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
+				ui.Text(c, i18n.T(loc, "pulse.latency_label")).FontSize(FontMicro).TextColor(t.TextMuted)
+				ui.Text(c, latText).Bold().FontSize(FontTitle)
 			})
 		})
 
-		ui.PrimaryButton(c.Key("inspector-rollover-btn"), "Trigger Context Rollover").
+		// One-click Context Handoff (Rollover)
+		ui.PrimaryButton(c.Key("inspector-rollover-btn"), i18n.T(loc, "pulse.rollover_btn")).
 			FillWidth().
 			OnClick(func() {
 				s.triggerContextRollover()
 			})
-	})
 
-	// Live Daemon Ops Status Card (when connected)
-	if ops := s.opsStatus; ops != nil {
-		renderCard(c, "ops-status-card", cardOpts{Padding: SpaceLG, Gap: SpaceSM}, func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, "Daemon Ops Status").Bold().FontSize(FontSubhead)
-				if ops.RelayConnected {
-					renderBadge(c, "", "RELAY ONLINE", ToneSuccess)
-				} else {
-					renderBadge(c, "", "LOCAL ONLY", ToneMuted)
-				}
-			})
-			ui.Textf(c, "ACP Pool: %d ready · Sessions: %d · Backups: %d",
-				ops.AcpPoolReady, ops.ActiveSessions, len(ops.RollbackBackups)).
-				Font("monospace").FontSize(FontCaption).TextColor(t.TextMuted)
-			ui.Textf(c, "Version: %s · Uptime: %ds", ops.DaemonVersion, ops.UptimeSecs).
-				Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
-		})
-	}
-
-	// N-1 Rollback & Updater Status card (Route A DEC-01)
-	rb := s.rollback
-	renderCard(c, "rollback-card", cardOpts{Padding: SpaceLG, Gap: SpaceSM}, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "Channel Updater & N-1 Rollback").Bold().FontSize(FontSubhead)
-			if rb.RollbackReady {
-				renderBadge(c, "", "N-1 READY", ToneSuccess)
-			} else {
-				renderBadge(c, "", "INITIAL", ToneMuted)
-			}
-		})
-		ui.Textf(c, "Feed: %s (%s*)", rb.Policy.GitHubRepo, rb.Policy.TagPrefix).Font("monospace").FontSize(FontCaption).TextColor(t.TextMuted)
-		ui.Textf(c, "Bundle: %s", rb.Policy.BundleID).Font("monospace").FontSize(FontCaption).TextColor(t.TextMuted)
-		if rb.LastGood != nil {
-			prev := rb.LastGood.PreviousVersion
-			if prev == "" {
-				prev = "none"
-			}
-			ui.Textf(c, "last_good: v%s (prev: %s)", rb.LastGood.Version, prev).Font("monospace").FontSize(FontCaption)
-		} else {
-			ui.Text(c, "last_good.json: pending first write").Font("monospace").FontSize(FontCaption).TextColor(t.TextMuted)
+		// Collapsible raw telemetry line (tucked out of sight by default)
+		rawToggle := i18n.T(loc, "pulse.technical_show")
+		if s.showRawMeter {
+			rawToggle = i18n.T(loc, "pulse.technical_hide")
 		}
-		ui.Textf(c, "Rollback cmd: %s", rb.RollbackCommand).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).Selectable()
-		ui.Row(c).Gap(SpaceSM).Children(func() {
-			ui.Button(c.Key("inspector-check-updates"), "Check Updates").OnClick(func() {
-				s.checkUpdates()
-			})
-			ui.Button(c.Key("inspector-refresh-rollback"), "Refresh Status").OnClick(func() {
-				s.refreshRollbackStatus()
-			})
+		renderDisclosureRow(c, "pulse-raw-toggle", s.showRawMeter, nil, nil, rawToggle, "", func() {
+			s.showRawMeter = !s.showRawMeter
 		})
-	})
-}
-
-func (s *Studio) renderA2AFleetTab(c *ui.Context) {
-	t := c.Theme()
-
-	renderCard(c, "a2a-relay-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "app.animus.wiki A2A Relay").Bold().FontSize(FontSubhead)
-			renderBadge(c, "", "A2A v1.0.1", ToneAccent)
-		})
-		ui.TextInput(c.Key("relay-url-input"), &s.relayURL).
-			FillWidth().
-			Placeholder("https://app.animus.wiki")
-		ui.TextInput(c.Key("relay-token-input"), &s.relayToken).
-			FillWidth().
-			Password().
-			Placeholder("Optional Bearer / CF Access Token")
-		ui.Row(c).FillWidth().Gap(SpaceSM).Children(func() {
-			ui.PrimaryButton(c.Key("relay-connect-btn"), "Connect Relay").
-				Grow(1).
-				OnClick(func() {
-					s.connectRelay()
-				})
-			ui.Button(c.Key("relay-fetch-card-btn"), "Fetch AgentCard").
-				Grow(1).
-				OnClick(func() {
-					s.fetchActiveAgentCard()
-				})
-		})
-	})
-
-	renderCard(c, "a2a-card-inspector", cardOpts{Padding: SpaceLG, Gap: SpaceSM}, func() {
-		ui.Text(c, "Harness Agent Card").Bold().FontSize(FontSubhead)
-		if s.activeAgentCard == nil {
-			renderEmptyState(c, "a2a-card-empty", "No AgentCard Loaded", "Connect to a local daemon or A2A Relay and click Fetch AgentCard.")
-		} else {
-			card := s.activeAgentCard
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, card.Name).Bold().FontSize(FontBody)
-				renderBadge(c, "", "v"+card.Version, ToneMuted)
-			})
-			ui.Text(c, card.Description).FontSize(FontCaption).TextColor(t.TextMuted)
-			for i, iface := range card.SupportedInterfaces {
-				ui.Textf(c.Key(fmt.Sprintf("iface-%d", i)), "%s · v%s · %s", iface.ProtocolBinding, iface.ProtocolVersion, iface.URL).
-					Font("monospace").FontSize(FontMicro).TextColor(t.Accent)
-			}
-			if len(card.Capabilities.Extensions) > 0 {
-				ui.Row(c).FillWidth().Gap(SpaceXS).Wrap().Children(func() {
-					for i, ext := range card.Capabilities.Extensions {
-						short := ext.URI
-						if idx := strings.LastIndex(short, "/extensions/"); idx >= 0 {
-							short = short[idx+len("/extensions/"):]
-						}
-						renderBadge(c, fmt.Sprintf("ext-%d", i), short, ToneSuccess)
-					}
-				})
-			}
-		}
-	})
-
-	renderCard(c, "a2a-dispatch-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
-		ui.Text(c, "Cross-Harness A2A Dispatch").Bold().FontSize(FontSubhead)
-		ui.Select(c.Key("a2a-target-select"), &s.a2aTarget, s.fleetPeerIDs).FillWidth()
-		ui.TextInput(c.Key("a2a-prompt-input"), &s.a2aPrompt).
-			FillWidth().
-			Placeholder("Dispatch A2A task (e.g. run smoke gate on dev-ctyun)...")
-		ui.PrimaryButton(c.Key("a2a-send-btn"), "Send A2A Task").
-			FillWidth().
-			OnClick(func() {
-				s.dispatchA2ATask()
-			})
-		if len(s.a2aTasks) > 0 {
-			ui.Divider(c)
-			for i := len(s.a2aTasks) - 1; i >= 0 && i >= len(s.a2aTasks)-4; i-- {
-				tk := s.a2aTasks[i]
-				ui.Row(c.Key("a2a-tk-"+tk.ID)).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
-					ui.Text(c, tk.ID).Font("monospace").FontSize(FontCaption)
-					renderBadge(c, "", string(tk.Status.State), ToneAccent)
-				})
-			}
-		}
-	})
-}
-
-func (s *Studio) renderTerminalTab(c *ui.Context) {
-	t := c.Theme()
-
-	renderCard(c, "terminal-card", cardOpts{Padding: SpaceLG, Gap: SpaceMD}, func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "Ghostty VT Terminal").Bold().FontSize(FontSubhead)
-			switch {
-			case !s.term.supported():
-				renderBadge(c, "", "SLIM BUILD", ToneWarning)
-			case s.term.active():
-				renderBadge(c, "", "LIVE PTY", ToneSuccess)
-			default:
-				renderBadge(c, "", "STANDBY", ToneMuted)
-			}
-		})
-
-		if s.term.supported() {
-			ui.Row(c).FillWidth().Gap(SpaceSM).Children(func() {
-				if !s.term.active() {
-					ui.PrimaryButton(c.Key("term-start-btn"), "Start Terminal").
-						Grow(1).
-						OnClick(func() {
-							s.toggleTerminal()
-						})
-				} else {
-					ui.Button(c.Key("term-stop-btn"), "Close Terminal").
-						Grow(1).
-						OnClick(func() {
-							s.toggleTerminal()
-						})
-					ui.Button(c.Key("term-clear-btn"), "Clear").
-						OnClick(func() {
-							s.term.clear()
-						})
-				}
+		if s.showRawMeter {
+			ui.Box(c).FillWidth().Padding(SpaceSM, SpaceMD).Radius(RadiusSM).Background(t.Surface).Border(1, t.Border).Children(func() {
+				ui.Text(c, m.FormatMeterLine()).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted).Selectable()
 			})
 		}
-
-		if s.termStatus != "" {
-			ui.Text(c, s.termStatus).Font("monospace").FontSize(FontCaption).TextColor(t.TextMuted)
-		}
-
-		s.term.render(c)
 	})
 }

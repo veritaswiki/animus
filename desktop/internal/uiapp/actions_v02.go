@@ -7,24 +7,27 @@ import (
 	"time"
 
 	"github.com/veritaswiki/animus/desktop/internal/daemon"
+	"github.com/veritaswiki/animus/desktop/internal/i18n"
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 )
 
 func (s *Studio) refreshMeshTopology() {
+	loc := s.activeLocale()
 	if s.client.Mode() == daemon.ModeOffline {
-		s.setNotice(ToneInfo, fmt.Sprintf("Offline Mesh showcase: %d hosts active", len(s.meshHosts)))
+		s.setNotice(ToneInfo, i18n.T(loc, "notice.mesh_offline", len(s.meshHosts)))
 		return
 	}
 	s.runAsync(8*time.Second, func(ctx context.Context) {
 		resp, err := s.client.ListMeshHosts(ctx)
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			if err != nil {
-				s.setNotice(ToneWarning, "Mesh host discovery failed: "+err.Error())
+				s.setNotice(ToneWarning, i18n.T(loc, "notice.mesh_sync_failed", err.Error()))
 				return
 			}
 			s.meshConnected = true
 			s.applyMeshHostsResponse(resp)
-			s.setNotice(ToneSuccess, fmt.Sprintf("Mesh synced: %d online hosts · %d agents", resp.OnlineHosts, resp.TotalAgents))
+			s.setNotice(ToneSuccess, i18n.T(loc, "notice.mesh_synced", resp.OnlineHosts, resp.TotalAgents))
 		})
 	})
 }
@@ -33,7 +36,6 @@ func (s *Studio) selectAndExpandMeshHost(hostID string) {
 	wasExpanded := s.expandedMeshHostID == hostID
 	s.selectMeshHost(hostID)
 	if wasExpanded && s.selectedMeshHostID == hostID {
-		// Keep expanded when switching targets; allow refreshing agents on re-click.
 		s.expandedMeshHostID = hostID
 	}
 	if s.client.Mode() != daemon.ModeOffline {
@@ -62,7 +64,7 @@ func (s *Studio) setMeshComposerVerb(action protocol.MeshControlAction) {
 	}
 	s.selectedMeshAction = action
 	s.meshTargetLocked = true
-	s.setNotice(ToneInfo, fmt.Sprintf("Composer mode set to %s on %s/%s", action, s.selectedMeshHostID, s.selectedMeshProvider))
+	s.setNotice(ToneInfo, i18n.T(s.activeLocale(), "notice.composer_mode_set", string(action), s.selectedMeshHostID, string(s.selectedMeshProvider)))
 }
 
 func (s *Studio) dispatchMeshPrompt(action protocol.MeshControlAction, text string) {
@@ -123,11 +125,12 @@ func (s *Studio) dispatchMeshPrompt(action protocol.MeshControlAction, text stri
 		if err != nil && isHTTPNotFound(err) {
 			fallbackErr := s.client.SendPrompt(ctx, sessID, text, mode)
 			s.RunOnUI(func() {
+				loc := s.activeLocale()
 				if fallbackErr != nil {
 					s.streaming = false
-					s.setNotice(ToneDanger, "Prompt send failed: "+fallbackErr.Error())
+					s.setNotice(ToneDanger, i18n.T(loc, "notice.prompt_failed", fallbackErr.Error()))
 				} else {
-					s.setNotice(ToneInfo, "Fell back to local single-machine session prompt")
+					s.setNotice(ToneInfo, i18n.T(loc, "notice.mesh_fallback"))
 				}
 			})
 			return
@@ -136,7 +139,7 @@ func (s *Studio) dispatchMeshPrompt(action protocol.MeshControlAction, text stri
 		s.RunOnUI(func() {
 			if err != nil {
 				s.streaming = false
-				s.setNotice(ToneDanger, fmt.Sprintf("Mesh %s failed: %s", action, err.Error()))
+				s.setNotice(ToneDanger, i18n.T(s.activeLocale(), "notice.mesh_failed", string(action), err.Error()))
 				return
 			}
 			s.applyMeshDispatchResponse(action, resp)
@@ -148,7 +151,6 @@ func (s *Studio) controlActiveMeshSession(action protocol.MeshControlAction) {
 	if !action.Valid() {
 		return
 	}
-	// If user clicks Steer or Prompt with text in draft, dispatch immediately; otherwise switch composer verb.
 	if action == protocol.MeshActionPrompt || action == protocol.MeshActionSteer {
 		draft := strings.TrimSpace(s.draft)
 		if draft != "" {
@@ -195,7 +197,7 @@ func (s *Studio) controlActiveMeshSession(action protocol.MeshControlAction) {
 		resp, err := s.client.ControlMeshSession(ctx, hostID, sessID, action, ctrlReq)
 		s.RunOnUI(func() {
 			if err != nil {
-				s.setNotice(ToneDanger, fmt.Sprintf("Mesh %s failed: %s", action, err.Error()))
+				s.setNotice(ToneDanger, i18n.T(s.activeLocale(), "notice.mesh_failed", string(action), err.Error()))
 				return
 			}
 			s.applyMeshDispatchResponse(action, resp)
@@ -204,14 +206,16 @@ func (s *Studio) controlActiveMeshSession(action protocol.MeshControlAction) {
 }
 
 func (s *Studio) refreshMemoryState() {
+	loc := s.activeLocale()
 	if s.client.Mode() == daemon.ModeOffline {
-		s.setNotice(ToneInfo, "AI Memory Dashboard showing local offline snapshot")
+		s.setNotice(ToneInfo, i18n.T(loc, "notice.memory_offline"))
 		return
 	}
 	s.runAsync(8*time.Second, func(ctx context.Context) {
 		frame, fErr := s.client.GetMemoryFrame(ctx, 0, "")
 		graph, gErr := s.client.GetMemoryGraph(ctx)
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			if fErr == nil && frame != nil {
 				s.memoryFrame = frame
 			}
@@ -219,10 +223,10 @@ func (s *Studio) refreshMemoryState() {
 				s.memoryGraph = graph
 			}
 			if fErr != nil && gErr != nil {
-				s.setNotice(ToneWarning, "Memory refresh failed: "+fErr.Error())
+				s.setNotice(ToneWarning, i18n.T(loc, "notice.memory_refresh_failed", fErr.Error()))
 				return
 			}
-			s.setNotice(ToneSuccess, "Refreshed AI Memory Frame & Causal Graph")
+			s.setNotice(ToneSuccess, i18n.T(loc, "notice.memory_refreshed"))
 		})
 	})
 }
@@ -246,7 +250,7 @@ func (s *Studio) triggerMemoryDecay(dryRun bool) {
 			DryRun:              dryRun,
 		}
 		s.lastDecayReport = report
-		s.setNotice(ToneSuccess, fmt.Sprintf("Decay dry-run complete: %d evaluated, %d pruned, %d invariants preserved",
+		s.setNotice(ToneSuccess, i18n.T(s.activeLocale(), "notice.decay_complete",
 			report.EvaluatedEdges, report.PrunedEdges, report.PreservedInvariants))
 		return
 	}
@@ -254,17 +258,14 @@ func (s *Studio) triggerMemoryDecay(dryRun bool) {
 	s.runAsync(10*time.Second, func(ctx context.Context) {
 		report, err := s.client.TriggerMemoryDecay(ctx, req)
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			if err != nil {
-				s.setNotice(ToneDanger, "Memory decay failed: "+err.Error())
+				s.setNotice(ToneDanger, i18n.T(loc, "notice.decay_failed", err.Error()))
 				return
 			}
 			s.lastDecayReport = report
-			modeLbl := "applied"
-			if report.DryRun {
-				modeLbl = "dry-run"
-			}
-			s.setNotice(ToneSuccess, fmt.Sprintf("Memory decay (%s): %d evaluated, %d pruned, avg %.2f -> %.2f",
-				modeLbl, report.EvaluatedEdges, report.PrunedEdges, report.AvgUtilityBefore, report.AvgUtilityAfter))
+			s.setNotice(ToneSuccess, i18n.T(loc, "notice.decay_complete",
+				report.EvaluatedEdges, report.PrunedEdges, report.PreservedInvariants))
 		})
 		if err == nil && !dryRun {
 			s.refreshMemoryState()
@@ -273,20 +274,22 @@ func (s *Studio) triggerMemoryDecay(dryRun bool) {
 }
 
 func (s *Studio) refreshSelfImproveRuns() {
+	loc := s.activeLocale()
 	if s.client.Mode() == daemon.ModeOffline {
-		s.setNotice(ToneInfo, fmt.Sprintf("Self-PR Center showing %d local run(s)", len(s.selfImproveRuns)))
+		s.setNotice(ToneInfo, i18n.T(loc, "notice.selfpr_offline", len(s.selfImproveRuns)))
 		return
 	}
 	s.runAsync(8*time.Second, func(ctx context.Context) {
 		resp, err := s.client.ListSelfImproveRuns(ctx)
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			if err != nil {
-				s.setNotice(ToneWarning, "Self-improve list failed: "+err.Error())
+				s.setNotice(ToneWarning, i18n.T(loc, "notice.selfpr_list_failed", err.Error()))
 				return
 			}
 			if resp != nil {
 				s.selfImproveRuns = resp.Runs
-				s.setNotice(ToneSuccess, fmt.Sprintf("Synced %d Self-PR run(s)", len(resp.Runs)))
+				s.setNotice(ToneSuccess, i18n.T(loc, "notice.selfpr_synced", len(resp.Runs)))
 			}
 		})
 	})
@@ -304,15 +307,16 @@ func (s *Studio) triggerSelfImprove(dryRun bool) {
 		run := buildOfflineSelfPrDryRun(len(s.selfImproveRuns)+1, req.Provider)
 		s.selfImproveRuns = append([]protocol.SelfPrRun{run}, s.selfImproveRuns...)
 		s.selectedSelfPrIdx = 0
-		s.setNotice(ToneSuccess, fmt.Sprintf("Self-Critique dry-run %s completed (4/4 gates passed)", run.RunID))
+		s.setNotice(ToneSuccess, i18n.T(s.activeLocale(), "notice.selfpr_dryrun_done", run.RunID))
 		return
 	}
 
 	s.runAsync(30*time.Second, func(ctx context.Context) {
 		resp, err := s.client.TriggerSelfImprove(ctx, req)
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			if err != nil {
-				s.setNotice(ToneDanger, "Self-Critique trigger failed: "+err.Error())
+				s.setNotice(ToneDanger, i18n.T(loc, "notice.selfpr_failed", err.Error()))
 				return
 			}
 			if resp != nil {
@@ -320,8 +324,7 @@ func (s *Studio) triggerSelfImprove(dryRun bool) {
 					s.selfImproveRuns = append(resp.Runs, s.selfImproveRuns...)
 					s.selectedSelfPrIdx = 0
 				}
-				s.setNotice(ToneSuccess, fmt.Sprintf("Self-Critique finished: %d defect(s) diagnosed (%d run(s))",
-					resp.DiagnosedDefects, len(resp.Runs)))
+				s.setNotice(ToneSuccess, i18n.T(loc, "notice.selfpr_finished", resp.DiagnosedDefects))
 			}
 		})
 	})
@@ -344,19 +347,21 @@ func (s *Studio) triggerHotReload() {
 			AgentCardRebuilt:   true,
 			Warnings:           []string{},
 		}
-		s.setNotice(ToneSuccess, fmt.Sprintf("Hot Reload gen #%d complete (offline simulation)", gen))
+		s.setNotice(ToneSuccess, i18n.T(s.activeLocale(), "notice.hotreload_done",
+			gen, s.lastHotReload.ActiveGeneCount, s.lastHotReload.ActiveRuleCount))
 		return
 	}
 
 	s.runAsync(10*time.Second, func(ctx context.Context) {
 		report, err := s.client.TriggerHotReload(ctx, req)
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			if err != nil {
-				s.setNotice(ToneDanger, "Hot Reload failed: "+err.Error())
+				s.setNotice(ToneDanger, i18n.T(loc, "notice.hotreload_failed", err.Error()))
 				return
 			}
 			s.lastHotReload = report
-			s.setNotice(ToneSuccess, fmt.Sprintf("Hot Reload gen #%d complete (%d genes · %d rules)",
+			s.setNotice(ToneSuccess, i18n.T(loc, "notice.hotreload_done",
 				report.Generation, report.ActiveGeneCount, report.ActiveRuleCount))
 		})
 	})
@@ -364,7 +369,7 @@ func (s *Studio) triggerHotReload() {
 
 func (s *Studio) decideSelfPrRun(run protocol.SelfPrRun, decision string) {
 	if decision == "approve" && !run.AllGatesPassed() {
-		s.setNotice(ToneDanger, fmt.Sprintf("Guarded Approve blocked for %s: all 4 gates + attributed verdict required", run.RunID))
+		s.setNotice(ToneDanger, i18n.T(s.activeLocale(), "notice.selfpr_blocked", run.RunID))
 		return
 	}
 	verdict := "approved"

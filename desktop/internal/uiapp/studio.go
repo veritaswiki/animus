@@ -1,6 +1,7 @@
-// Package uiapp implements the MyGo v0.9.1 native GPU Studio interface for Animus:
-// three-pane layout, Always-On Tier 1 native CardSchema renderer, Tier 2 embedded
-// ui.WebView(Untrusted) sandbox cards, 4-tab inspector, and Ghostty VT terminal.
+// Package uiapp implements the MyGo v0.9.1 native GPU workbench for Animus:
+// de-cluttered left rail, editorial reading canvas with paced streaming and
+// 3-layer thinking/tool progressive disclosure, unified composer dock,
+// restrained Settings modal, global Cmd+K palette, and 4-panel Context Studio.
 package uiapp
 
 import (
@@ -17,19 +18,18 @@ import (
 
 	"github.com/veritaswiki/animus/desktop/internal/channel"
 	"github.com/veritaswiki/animus/desktop/internal/daemon"
+	"github.com/veritaswiki/animus/desktop/internal/i18n"
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 	"github.com/veritaswiki/animus/desktop/internal/updater"
 	"github.com/veritaswiki/animus/desktop/internal/widget"
 )
 
-// Inspector tab indices (single source of truth across rail, canvas, actions, and inspector).
+// Right Context Studio 4-panel indices (single source of truth).
 const (
-	InspectorTabContext   = 0
-	InspectorTabNoema     = 1
-	InspectorTabMemory    = 2
-	InspectorTabEvolution = 3
-	InspectorTabFleet     = 4
-	InspectorTabTerminal  = 5
+	InspectorTabPulse     = 0
+	InspectorTabChanges   = 1
+	InspectorTabField     = 2
+	InspectorTabApprovals = 3
 )
 
 // Studio owns application lifecycle and coordinates UI state for Animus Desktop.
@@ -45,12 +45,32 @@ type Studio struct {
 	client     *daemon.Client
 	widgetHost *widget.Host
 
-	// Layout & theme state
+	// Preferences, i18n & layout state
+	prefs         protocol.UiPreferences
 	themeMode     ThemeMode
+	lastUILocale  string
 	leftWidth     float32
 	centerWidth   float32
 	showInspector bool
 	inspectorTab  int
+
+	// Overlays, drawers & disclosure toggles
+	settingsOpen          bool
+	settingsSection       string
+	settingsSearch        string
+	settingsAdvancedOpen  bool
+	cmdPaletteOpen        bool
+	cmdPaletteQuery       string
+	cmdPaletteSelected    int
+	composerTargetOpen    bool
+	showTerminalDrawer    bool
+	previewArtifactItemID string
+	railFilter            string
+	showRawMeter          bool
+	showEncryptionDetails bool
+	showMemorySlots       bool
+	expandedStepIDs       map[string]bool
+	selectedToolStep      *SelectedToolStep
 
 	// Connection & fleet state
 	reconnecting    bool
@@ -72,12 +92,13 @@ type Studio struct {
 	chatList              ui.ListState
 	mdOpts                markdown.Options
 	currentMarkdownItemID string
+	currentRenderLocale   i18n.Locale
 	cardState             *CardRenderState
 	draft                 string
 	streaming             bool
 	notice                *statusNotice
 
-	// Multi-host multi-ACP Agent Mesh state (v0.2.0)
+	// Multi-host multi-ACP Agent Mesh state
 	meshLocalHostID       string
 	meshHosts             []protocol.MeshHostSummary
 	meshConnected         bool
@@ -89,24 +110,24 @@ type Studio struct {
 	selectedMeshAction    protocol.MeshControlAction
 	lastDispatchLatencyMs uint64
 
-	// AI Cognitive Memory Fabric state (v0.2.0)
+	// AI Cognitive Memory Fabric state
 	memoryFrame     *protocol.AiMemoryFrame
 	memoryGraph     *protocol.MemoryGraphResponse
 	lastDecayReport *protocol.MemoryDecayReport
 
-	// Autonomous Self-PR & Hot-Reload state (v0.2.0)
+	// Delivery & Self-PR state
 	selfImproveRuns   []protocol.SelfPrRun
 	selectedSelfPrIdx int
 	lastHotReload     *protocol.HotReloadReport
 	selfPrVerdicts    map[string]string
 
-	// Project NOEMA polycentric field & Living Mitosis state (v0.3.0)
+	// Multi-active NOEMA field & zero-downtime upgrade state
 	noemaTopology *protocol.NoemaTopologyResponse
 	noemaLive     bool
 	noemaBusy     bool
 	noemaSeq      int
 
-	// Inspector evolution & updater state
+	// Approval queue & updater state
 	proposals          []protocol.EvolutionProposal
 	approvalChallenges map[string]protocol.ApprovalChallenge
 	selectedProposal   int
@@ -128,8 +149,8 @@ type Studio struct {
 	asyncWg        sync.WaitGroup
 }
 
-// NewStudio constructs a Studio pre-populated with channel isolation coordinates,
-// isolated offline showcase fixtures, and A2A fleet defaults.
+// NewStudio constructs a Studio hydrated with channel-isolated preferences,
+// offline showcase fixtures, and multi-host collaboration defaults.
 func NewStudio(spec channel.Spec, version, commit string, client *daemon.Client, host *widget.Host) *Studio {
 	if client == nil {
 		client = daemon.NewClient(spec)
@@ -139,18 +160,27 @@ func NewStudio(spec channel.Spec, version, commit string, client *daemon.Client,
 	}
 	appCtx, appCancel := context.WithCancel(context.Background())
 
+	prefs, err := daemon.LoadLocalPreferences(spec)
+	if err != nil {
+		prefs = protocol.DefaultUiPreferences()
+	}
+	initLocale := i18n.ResolveLocale(i18n.Locale(prefs.Language), "")
+
 	s := &Studio{
-		spec:               spec,
-		version:            version,
-		commit:             commit,
-		client:             client,
-		widgetHost:         host,
-		themeMode:            ThemeModeSystem,
-		leftWidth:            268,
-		centerWidth:          584,
-		showInspector:        true,
-		inspectorTab:         InspectorTabContext,
-		connBanner:           fmt.Sprintf("Local %s daemon offline — running interactive studio showcase.", spec.Channel),
+		spec:                 spec,
+		version:              version,
+		commit:               commit,
+		client:               client,
+		widgetHost:           host,
+		prefs:                prefs,
+		themeMode:            themeModeFromPref(prefs.Theme),
+		leftWidth:            252,
+		centerWidth:          640,
+		showInspector:        prefs.InspectorVisible,
+		inspectorTab:         InspectorTabPulse,
+		settingsSection:      settingsSecAppearance,
+		expandedStepIDs:      map[string]bool{},
+		connBanner:           i18n.T(initLocale, "notice.conn_offline_init", string(spec.Channel)),
 		relayURL:             spec.DefaultRelayOrigin,
 		fleetTargets:         defaultFleetTargets(spec),
 		selectedTarget:       "local-uds",
@@ -158,14 +188,15 @@ func NewStudio(spec channel.Spec, version, commit string, client *daemon.Client,
 		a2aTarget:            "dev-ctyun",
 		selectedMeshProvider: protocol.AcpProviderAntigravity,
 		selectedMeshAction:   protocol.MeshActionPrompt,
+		currentRenderLocale:  initLocale,
 		cardState:            NewCardRenderState(),
 		approvalChallenges:   map[string]protocol.ApprovalChallenge{},
 		selfPrVerdicts:       map[string]string{},
 		rollback:             updater.InspectRollbackStatus(spec),
-		appCtx:             appCtx,
-		appCancel:          appCancel,
-		sseBackoffBase:     1 * time.Second,
-		sseBackoffMax:      30 * time.Second,
+		appCtx:               appCtx,
+		appCancel:            appCancel,
+		sseBackoffBase:       1 * time.Second,
+		sseBackoffMax:        30 * time.Second,
 	}
 
 	s.chatList.FollowEnd = true
@@ -196,7 +227,7 @@ func NewStudio(spec channel.Spec, version, commit string, client *daemon.Client,
 					return
 				}
 				fenceKey := fmt.Sprintf("fence-%s-%d-L%d", s.currentMarkdownItemID, b.Index, b.SourceLine())
-				RenderCardSchema(c, fenceKey, &inlineCard, s.cardState, s.submitApproval, s.handleCardAction)
+				RenderCardSchema(c, fenceKey, s.currentRenderLocale, &inlineCard, s.cardState, s.submitApproval, s.handleCardAction)
 			},
 		},
 	}
@@ -205,11 +236,12 @@ func NewStudio(spec channel.Spec, version, commit string, client *daemon.Client,
 	return s
 }
 
-// AttachWindow binds the live *mygo.Window and promotes any pre-seeded Tier 2 widgets
-// into live Untrusted WebViews while preserving UiTemplate vs HtmlWidget kind.
+// AttachWindow binds the live *mygo.Window, syncs theme source, and promotes pre-seeded
+// Tier 2 widgets into live Untrusted WebViews.
 func (s *Studio) AttachWindow(win *mygo.Window) {
 	s.win.Store(win)
 	s.widgetHost.AttachWindow(win)
+	SyncNativeThemeSource(s.themeMode)
 	for _, sess := range s.sessions {
 		for _, item := range sess.Items {
 			if item.Kind == TimelineWidget && item.WidgetEntry != nil && item.WidgetEntry.View == nil {
@@ -296,24 +328,69 @@ func (s *Studio) View(c *ui.Context) {
 		s.headlessMu.Lock()
 		defer s.headlessMu.Unlock()
 	}
+
+	loc := s.localeFor(c)
+	s.currentRenderLocale = loc
 	t := ApplyChannelTheme(c, s.themeMode, s.spec)
 
-	ui.Column(c.Key("studio-root")).Fill().Background(t.Background).Children(func() {
-		s.renderTitleBar(c)
+	// Global keyboard shortcuts (Cmd on macOS + Ctrl on Linux/Windows).
+	s.registerWindowShortcuts(c)
 
-		// Main 3-pane workspace: Left Nav Rail | Center Chat & GenUI Canvas | Right Collapsible Inspector
+	ui.Column(c.Key("studio-root")).Fill().Background(t.Background).Children(func() {
+		s.renderTitleBar(c, loc)
+
+		// Main workspace: De-Cluttered Left Rail | Editorial Main Canvas | Collapsible 4-Panel Context Studio
 		ui.Split(c.Key("split-left"), &s.leftWidth, func() {
-			s.renderLeftRail(c)
+			s.renderLeftRail(c, loc)
 		}, func() {
-			if s.showInspector {
+			if s.showInspector || s.previewArtifactItemID != "" {
 				ui.Split(c.Key("split-right"), &s.centerWidth, func() {
-					s.renderCenterCanvas(c)
+					s.renderCenterCanvas(c, loc)
 				}, func() {
-					s.renderInspector(c)
+					s.renderInspector(c, loc)
 				}).Fill()
 			} else {
-				s.renderCenterCanvas(c)
+				s.renderCenterCanvas(c, loc)
 			}
 		}).Grow(1).FillWidth()
+
+		if s.settingsOpen {
+			s.renderSettingsModal(c, loc)
+		}
+		if s.cmdPaletteOpen {
+			s.renderCommandPaletteModal(c, loc)
+		}
+	})
+}
+
+func (s *Studio) registerWindowShortcuts(c *ui.Context) {
+	for _, mod := range []ui.Modifiers{ui.Super, ui.Ctrl} {
+		m := mod
+		c.OnWindowShortcut(m, ui.KeyComma, func() {
+			s.toggleSettingsModal()
+		})
+		c.OnWindowShortcut(m, ui.KeyK, func() {
+			s.toggleCommandPalette()
+		})
+		c.OnWindowShortcut(m|ui.Shift, ui.KeyBackslash, func() {
+			s.toggleInspectorVisible()
+		})
+	}
+	c.OnWindowShortcut(0, ui.KeyEscape, func() {
+		if s.cmdPaletteOpen {
+			s.cmdPaletteOpen = false
+			return
+		}
+		if s.settingsOpen {
+			s.settingsOpen = false
+			return
+		}
+		if s.composerTargetOpen {
+			s.composerTargetOpen = false
+			return
+		}
+		if s.previewArtifactItemID != "" {
+			s.previewArtifactItemID = ""
+		}
 	})
 }

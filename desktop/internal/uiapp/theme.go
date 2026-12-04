@@ -17,21 +17,25 @@ const (
 	SpaceMD  float32 = 8
 	SpaceLG  float32 = 12
 	SpaceXL  float32 = 16
+	Space2XL float32 = 24
 
 	RadiusSM float32 = 6
 	RadiusMD float32 = 8
 	RadiusLG float32 = 10
 
 	FontMicro   float32 = 10.5
-	FontCaption float32 = 11
-	FontBody    float32 = 12
-	FontSubhead float32 = 13
-	FontTitle   float32 = 14
+	FontCaption float32 = 11.5
+	FontBody    float32 = 12.5
+	FontSubhead float32 = 13.5
+	FontTitle   float32 = 14.5
 	FontMetric  float32 = 17
 
+	AlphaSubtle float32 = 0.06
 	AlphaTint   float32 = 0.10
-	AlphaBadge  float32 = 0.16
-	AlphaBorder float32 = 0.45
+	AlphaBadge  float32 = 0.14
+	AlphaBorder float32 = 0.42
+
+	EditorialMaxWidth float32 = 760
 )
 
 // Tone represents semantic color intent mapped consistently onto light and dark themes.
@@ -57,19 +61,26 @@ const (
 	ThemeModeDark
 )
 
-func (m ThemeMode) Label() string {
+func themeModeFromPref(m protocol.UiThemeMode) ThemeMode {
 	switch m {
-	case ThemeModeLight:
-		return "Light"
-	case ThemeModeDark:
-		return "Dark"
+	case protocol.UiThemeLight:
+		return ThemeModeLight
+	case protocol.UiThemeDark:
+		return ThemeModeDark
 	default:
-		return "System"
+		return ThemeModeSystem
 	}
 }
 
-func (m ThemeMode) Next() ThemeMode {
-	return (m + 1) % 3
+func prefFromThemeMode(m ThemeMode) protocol.UiThemeMode {
+	switch m {
+	case ThemeModeLight:
+		return protocol.UiThemeLight
+	case ThemeModeDark:
+		return protocol.UiThemeDark
+	default:
+		return protocol.UiThemeSystem
+	}
 }
 
 // SyncNativeThemeSource updates mygo.Theme (window chrome + embedded WebView prefers-color-scheme).
@@ -84,7 +95,7 @@ func SyncNativeThemeSource(mode ThemeMode) {
 	}
 }
 
-// ApplyChannelTheme builds and installs the channel-aware adaptive light/dark theme for the current frame.
+// ApplyChannelTheme builds and installs the 90/10 neutral high-contrast theme for the current frame.
 func ApplyChannelTheme(c *ui.Context, mode ThemeMode, spec channel.Spec) *ui.Theme {
 	useDark := c.Theme().Dark
 	switch mode {
@@ -110,41 +121,34 @@ func ApplyChannelTheme(c *ui.Context, mode ThemeMode, spec channel.Spec) *ui.The
 
 	derived := *base.WithPreferences(c.Preferences()).WithAccent(accent)
 	if useDark {
-		// Swiss-precision Obsidian Graphite canvas matching web/shared/tokens.css
+		// 90/10 Obsidian Graphite neutral canvas (WCAG AA >= 4.5:1 for primary & muted text).
 		derived.Background = ui.Hex("#090b10")
 		derived.Surface = ui.Hex("#10131a")
 		derived.SurfaceHover = ui.Hex("#161b26")
 		derived.SurfacePressed = ui.Hex("#1e2534")
 		derived.Border = ui.Hex("#202736")
 		derived.Text = ui.Hex("#f1f5f9")
-		derived.TextMuted = ui.Hex("#8e9bb0")
+		derived.TextMuted = ui.Hex("#94a3b8")
+		derived.Success = ui.Hex("#34d399")
+		derived.Warning = ui.Hex("#fbbf24")
+		derived.Danger = ui.Hex("#f87171")
 	} else {
-		// Warm Porcelain studio canvas matching web/shared/tokens.css
+		// 90/10 Warm Porcelain neutral canvas (WCAG AA >= 4.5:1 for primary & muted text).
 		derived.Background = ui.Hex("#fafaf9")
 		derived.Surface = ui.Hex("#ffffff")
 		derived.SurfaceHover = ui.Hex("#f4f4f6")
 		derived.SurfacePressed = ui.Hex("#e7e9ef")
 		derived.Border = ui.Hex("#e2e6ee")
 		derived.Text = ui.Hex("#0c0f16")
-		derived.TextMuted = ui.Hex("#525b6c")
+		derived.TextMuted = ui.Hex("#4b5563")
+		derived.Success = ui.Hex("#059669")
+		derived.Warning = ui.Hex("#b45309")
+		derived.Danger = ui.Hex("#dc2626")
 	}
 	derived.Radius = RadiusMD
 	derived.Spacing = SpaceXS
 	c.SetTheme(&derived)
 	return c.Theme()
-}
-
-func channelBadgeColors(t *ui.Theme, ch channel.Channel) (bg, fg ui.Color) {
-	if ch == channel.Dev {
-		if t.Dark {
-			return ui.Hex("#78350f"), ui.Hex("#fde68a")
-		}
-		return ui.Hex("#fef3c7"), ui.Hex("#92400e")
-	}
-	if t.Dark {
-		return ui.Hex("#164e63"), ui.Hex("#a5f3fc")
-	}
-	return ui.Hex("#e0f2fe"), ui.Hex("#075985")
 }
 
 func toneColor(t *ui.Theme, tone Tone) ui.Color {
@@ -175,9 +179,9 @@ func toneBadgeColors(t *ui.Theme, tone Tone) (bg, fg ui.Color) {
 	case ToneDanger:
 		return t.Danger.Alpha(AlphaBadge), t.Danger
 	case ToneNeutral:
-		return t.Surface, t.Text
+		return t.SurfaceHover, t.Text
 	default:
-		return t.Surface, t.TextMuted
+		return t.SurfaceHover, t.TextMuted
 	}
 }
 
@@ -260,19 +264,6 @@ func meshAgentStatusTone(st protocol.MeshAgentStatus) Tone {
 	}
 }
 
-func meshTransportTone(tr protocol.MeshTransportKind) Tone {
-	switch tr {
-	case protocol.MeshTransportLocal:
-		return ToneSuccess
-	case protocol.MeshTransportRelayWS:
-		return ToneAccent
-	case protocol.MeshTransportDirectA2A:
-		return ToneNeutral
-	default:
-		return ToneMuted
-	}
-}
-
 func selfPrStageTone(stage protocol.SelfPrStage) Tone {
 	switch stage {
 	case protocol.SelfPrStageHotReloaded, protocol.SelfPrStageDryRunComplete:
@@ -286,55 +277,33 @@ func selfPrStageTone(stage protocol.SelfPrStage) Tone {
 	}
 }
 
-func defectSeverityTone(sev protocol.DefectSeverity) Tone {
-	switch sev {
-	case protocol.DefectSeverityP0:
-		return ToneDanger
-	case protocol.DefectSeverityP1:
-		return ToneWarning
-	case protocol.DefectSeverityP2:
-		return ToneAccent
-	default:
-		return ToneMuted
-	}
-}
-
-func memorySlotTone(kind protocol.MemorySlotKind, stable bool) Tone {
-	if stable {
+func toolStepTone(status string) Tone {
+	switch status {
+	case "completed":
 		return ToneSuccess
-	}
-	switch kind {
-	case protocol.MemorySlotActiveGoal:
+	case "running":
 		return ToneAccent
-	case protocol.MemorySlotFederatedRecall:
+	case "awaiting_approval":
 		return ToneWarning
+	case "failed":
+		return ToneDanger
 	default:
 		return ToneMuted
 	}
 }
 
-func noemaRoleBadgeColors(t *ui.Theme, role protocol.LocusRole) (bg, fg ui.Color) {
+func locusRoleTone(role protocol.LocusRole) Tone {
 	switch role {
 	case protocol.LocusRolePrime:
-		return t.Accent.Alpha(AlphaBadge), t.Accent
+		return ToneAccent
 	case protocol.LocusRoleActingPrime:
-		return t.Success.Alpha(AlphaBadge), t.Success
-	case protocol.LocusRoleShadow:
-		if t.Dark {
-			return ui.Hex("#312e81"), ui.Hex("#c7d2fe")
-		}
-		return ui.Hex("#e0e7ff"), ui.Hex("#3730a3")
-	case protocol.LocusRoleFork:
-		if t.Dark {
-			return ui.Hex("#134e4a"), ui.Hex("#99f6e4")
-		}
-		return ui.Hex("#ccfbf1"), ui.Hex("#115e59")
+		return ToneSuccess
 	case protocol.LocusRoleDraining:
-		return t.Warning.Alpha(AlphaBadge), t.Warning
-	case protocol.LocusRoleStandby:
-		return t.SurfaceHover, t.Text
+		return ToneWarning
+	case protocol.LocusRoleRetired:
+		return ToneMuted
 	default:
-		return t.Surface, t.TextMuted
+		return ToneNeutral
 	}
 }
 

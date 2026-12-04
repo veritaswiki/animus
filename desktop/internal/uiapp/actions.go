@@ -12,21 +12,23 @@ import (
 	mygoupdater "github.com/egoist/mygo/plugins/updater"
 
 	"github.com/veritaswiki/animus/desktop/internal/daemon"
+	"github.com/veritaswiki/animus/desktop/internal/i18n"
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 	"github.com/veritaswiki/animus/desktop/internal/updater"
 )
 
 func (s *Studio) setActiveGenUiMode(mode protocol.GenUiMode) {
+	loc := s.activeLocale()
 	sess := s.activeSession()
 	sess.GenUiMode = mode
-	s.setNotice(ToneInfo, "GenUiMode switched to "+string(mode))
+	s.setNotice(ToneInfo, i18n.T(loc, "notice.mode_switched", localizedGenUiMode(loc, mode)))
 	if s.client.Mode() != daemon.ModeOffline {
 		sessID := sess.ID
 		s.runAsync(4*time.Second, func(ctx context.Context) {
 			if err := s.client.SetGenUiMode(ctx, sessID, mode); err != nil {
 				slog.Warn("set genui mode failed", "session", sessID, "err", err)
 				s.RunOnUI(func() {
-					s.setNotice(ToneWarning, "GenUiMode sync failed: "+err.Error())
+					s.setNotice(ToneWarning, i18n.T(s.activeLocale(), "notice.mode_sync_failed", err.Error()))
 				})
 			}
 		})
@@ -34,22 +36,24 @@ func (s *Studio) setActiveGenUiMode(mode protocol.GenUiMode) {
 }
 
 func (s *Studio) createNewSession() {
+	loc := s.activeLocale()
 	id := nextSessionSeqID("sess", len(s.sessions))
 	mode := s.activeSession().GenUiMode
-	sess := newSessionRecord(id, fmt.Sprintf("Session #%d", len(s.sessions)+1), mode)
+	sess := newSessionRecord(id, i18n.T(loc, "rail.session_numbered", len(s.sessions)+1), mode)
+	sess.HostLabel = s.selectedMeshHostID
 	sess.Items = []*TimelineItem{
 		{
 			ID:        "init-" + id,
 			Kind:      TimelineMarkdown,
 			Author:    "Animus",
 			Timestamp: time.Now().Format("15:04"),
-			Markdown:  fmt.Sprintf("Started fresh session `%s` in **%s** mode.", id, mode.DisplayLabel()),
+			Markdown:  fmt.Sprintf("%s (`%s`)", i18n.T(loc, "notice.session_created", id), localizedGenUiMode(loc, mode)),
 			Done:      true,
 		},
 	}
 	s.sessions = append([]*SessionRecord{sess}, s.sessions...)
 	s.activeSessIdx = 0
-	s.setNotice(ToneInfo, "Created "+id)
+	s.setNotice(ToneInfo, i18n.T(loc, "notice.session_created", id))
 
 	if s.client.Mode() != daemon.ModeOffline {
 		s.runAsync(5*time.Second, func(ctx context.Context) {
@@ -58,7 +62,7 @@ func (s *Studio) createNewSession() {
 					// Preserve immutable sess.Key while updating daemon-assigned sess.ID.
 					sess.ID = created.SessionID
 					sess.Meter.SessionID = created.SessionID
-					s.setNotice(ToneSuccess, "Synced session "+created.SessionID)
+					s.setNotice(ToneSuccess, i18n.T(s.activeLocale(), "notice.session_synced", created.SessionID))
 				})
 			}
 		})
@@ -72,10 +76,13 @@ func (s *Studio) sendUserMessage(text string) {
 		ID:        fmt.Sprintf("user-%d", time.Now().UnixNano()),
 		Kind:      TimelineMarkdown,
 		Author:    "You",
+		IsUser:    true,
 		Timestamp: nowLabel,
 		Markdown:  text,
 		Done:      true,
 	})
+	sess.UpdatedAt = nowLabel
+	sess.Status = "running"
 	sess.Meter.Turn++
 	sess.Meter.InputTokens += uint64(len(text)*4 + 320)
 
@@ -85,6 +92,7 @@ func (s *Studio) sendUserMessage(text string) {
 			return
 		}
 		sess.Items = append(sess.Items, buildOfflineEchoItem(s.spec, sess.GenUiMode, text, nowLabel))
+		sess.Status = "completed"
 		return
 	}
 
@@ -100,13 +108,15 @@ func (s *Studio) sendUserMessage(text string) {
 		if err := s.client.SendPrompt(ctx, sessID, text, mode); err != nil {
 			s.RunOnUI(func() {
 				s.streaming = false
-				s.setNotice(ToneDanger, "Prompt send failed: "+err.Error())
+				sess.Status = "error"
+				s.setNotice(ToneDanger, i18n.T(s.activeLocale(), "notice.prompt_failed", err.Error()))
 			})
 		}
 	})
 }
 
 func (s *Studio) submitApproval(proposalID, actionID, decision, diffSHA string) {
+	loc := s.activeLocale()
 	verdict := ""
 	switch decision {
 	case "approve":
@@ -114,13 +124,13 @@ func (s *Studio) submitApproval(proposalID, actionID, decision, diffSHA string) 
 	case "reject":
 		verdict = "rejected"
 	default:
-		s.setNotice(ToneDanger, "Invalid approval decision: "+decision)
+		s.setNotice(ToneDanger, i18n.T(loc, "notice.approval_invalid", decision))
 		return
 	}
 
 	prevVerdict := s.cardState.ApprovalVerdict(proposalID)
 	s.cardState.SetApprovalVerdict(proposalID, verdict)
-	s.setNotice(ToneInfo, fmt.Sprintf("Proposal %s %s", proposalID, verdict))
+	s.setNotice(ToneInfo, i18n.T(loc, "notice.approval_recorded", proposalID, verdict))
 
 	if s.client.Mode() == daemon.ModeOffline {
 		return
@@ -177,7 +187,7 @@ func (s *Studio) submitApproval(proposalID, actionID, decision, diffSHA string) 
 		if resolvedSHA == "" {
 			s.RunOnUI(func() {
 				s.cardState.SetApprovalVerdict(proposalID, prevVerdict)
-				s.setNotice(ToneDanger, "Approval aborted: missing authoritative full-diff sha256 from daemon")
+				s.setNotice(ToneDanger, i18n.T(s.activeLocale(), "notice.approval_missing_digest"))
 			})
 			return
 		}
@@ -192,13 +202,13 @@ func (s *Studio) submitApproval(proposalID, actionID, decision, diffSHA string) 
 		s.RunOnUI(func() {
 			if err != nil {
 				s.cardState.SetApprovalVerdict(proposalID, prevVerdict)
-				s.setNotice(ToneDanger, "Approval error: "+err.Error())
+				s.setNotice(ToneDanger, i18n.T(s.activeLocale(), "notice.approval_error", err.Error()))
 			} else if resp != nil {
 				id := approvalID
 				if resp.Challenge != nil && resp.Challenge.ApprovalID != "" {
 					id = resp.Challenge.ApprovalID
 				}
-				s.setNotice(ToneSuccess, fmt.Sprintf("Daemon recorded %s -> %s", id, resp.Status))
+				s.setNotice(ToneSuccess, i18n.T(s.activeLocale(), "notice.approval_synced", id, resp.Status))
 			}
 		})
 	})
@@ -229,18 +239,19 @@ func (s *Studio) handleCardAction(btn protocol.ActionButton) {
 		s.StartBackgroundConnect()
 	case "trigger-rollover":
 		s.triggerContextRollover()
-	case "inspect-fleet":
+	case "inspect-field", "inspect-fleet":
 		s.showInspector = true
-		s.inspectorTab = InspectorTabFleet
+		s.previewArtifactItemID = ""
+		s.inspectorTab = InspectorTabField
 	default:
-		s.setNotice(ToneInfo, "Triggered action: "+btn.Label)
+		s.setNotice(ToneInfo, i18n.T(s.activeLocale(), "notice.action_triggered", btn.Label))
 	}
 }
 
 func (s *Studio) handleWidgetAction(artifactID string, payload []byte) {
 	payloadCopy := append([]byte(nil), payload...)
 	s.RunOnUI(func() {
-		s.setNotice(ToneInfo, fmt.Sprintf("Widget %s action (%d bytes)", artifactID, len(payloadCopy)))
+		s.setNotice(ToneInfo, i18n.T(s.activeLocale(), "notice.widget_action", artifactID))
 	})
 	if s.client.Mode() != daemon.ModeOffline {
 		s.runAsync(6*time.Second, func(ctx context.Context) {
@@ -261,7 +272,7 @@ func (s *Studio) triggerContextRollover() {
 		res, err := s.client.TriggerRollover(ctx, oldID)
 		s.RunOnUI(func() {
 			if err != nil {
-				s.setNotice(ToneDanger, "Rollover failed: "+err.Error())
+				s.setNotice(ToneDanger, i18n.T(s.activeLocale(), "notice.rollover_failed", err.Error()))
 				return
 			}
 			if res != nil {
@@ -277,6 +288,7 @@ func (s *Studio) triggerContextRollover() {
 }
 
 func (s *Studio) selectFleetTarget(tgt daemon.Target) {
+	loc := s.activeLocale()
 	s.selectedTarget = tgt.ID
 	s.cancelSSE()
 	switch tgt.Mode {
@@ -285,18 +297,17 @@ func (s *Studio) selectFleetTarget(tgt daemon.Target) {
 	case daemon.ModeHTTP:
 		s.client.UseHTTP(tgt.Address, daemon.ModeHTTP, "")
 		s.reconnecting = false
-		s.connBanner = "Targeting local HTTP+SSE " + tgt.Address
-		s.setNotice(ToneInfo, "Switched to "+tgt.Address)
+		s.connBanner = i18n.T(loc, "notice.transport_switched", tgt.Address)
+		s.setNotice(ToneInfo, i18n.T(loc, "notice.transport_switched", tgt.Address))
 		s.startSSELoop(false)
 	case daemon.ModeRelay:
 		s.relayURL = tgt.Address
-		s.showInspector = true
-		s.inspectorTab = InspectorTabFleet
 		s.connectRelay()
 	}
 }
 
 func (s *Studio) connectRelay() {
+	loc := s.activeLocale()
 	s.cancelSSE()
 	relayURL := strings.TrimSpace(s.relayURL)
 	if relayURL == "" {
@@ -305,8 +316,8 @@ func (s *Studio) connectRelay() {
 	s.client.UseHTTP(relayURL, daemon.ModeRelay, s.relayToken)
 	s.reconnecting = false
 	s.selectedTarget = "relay-app"
-	s.connBanner = "Connected to A2A Relay " + relayURL
-	s.setNotice(ToneInfo, "Relay target set: "+relayURL)
+	s.connBanner = i18n.T(loc, "notice.relay_set", relayURL)
+	s.setNotice(ToneInfo, i18n.T(loc, "notice.relay_set", relayURL))
 	s.fetchActiveAgentCard()
 }
 
@@ -318,20 +329,22 @@ func (s *Studio) fetchActiveAgentCard() {
 	s.runAsync(6*time.Second, func(ctx context.Context) {
 		card, err := s.client.FetchAgentCard(ctx, endpoint)
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			if err != nil {
-				s.setRetryNotice(ToneDanger, "AgentCard fetch failed: "+err.Error(), "Retry", s.fetchActiveAgentCard)
+				s.setRetryNotice(ToneDanger, i18n.T(loc, "notice.agent_card_failed", err.Error()), i18n.T(loc, "common.retry"), s.fetchActiveAgentCard)
 				return
 			}
 			s.activeAgentCard = card
-			s.setNotice(ToneSuccess, "Loaded AgentCard: "+card.Name)
+			s.setNotice(ToneSuccess, i18n.T(loc, "notice.agent_card_loaded", card.Name))
 		})
 	})
 }
 
 func (s *Studio) dispatchA2ATask() {
+	loc := s.activeLocale()
 	prompt := strings.TrimSpace(s.a2aPrompt)
 	if prompt == "" {
-		s.setNotice(ToneWarning, "Enter a task prompt before dispatching A2A")
+		s.setNotice(ToneWarning, i18n.T(loc, "notice.task_prompt_empty"))
 		return
 	}
 	target := s.a2aTarget
@@ -341,7 +354,7 @@ func (s *Studio) dispatchA2ATask() {
 	if mode == daemon.ModeOffline {
 		tk := buildOfflineA2ATask(target, len(s.a2aTasks))
 		s.a2aTasks = append(s.a2aTasks, tk)
-		s.setNotice(ToneInfo, fmt.Sprintf("Queued offline A2A task %s -> %s", tk.ID, target))
+		s.setNotice(ToneInfo, i18n.T(loc, "notice.task_queued_offline", tk.ID, target))
 		return
 	}
 
@@ -354,35 +367,36 @@ func (s *Studio) dispatchA2ATask() {
 	case daemon.ModeHTTP:
 		endpoint = "http://" + s.spec.HTTPBindAddr
 	case daemon.ModeUDS:
-		// Keep endpoint empty so SendA2AMessage dials the UDS base URL + "/a2a".
 	}
 	s.runAsync(15*time.Second, func(ctx context.Context) {
 		tk, err := s.client.SendA2AMessage(ctx, endpoint, targetParam, prompt, []string{protocol.ExtGenUIV1, protocol.ExtGuardedApproval})
 		s.RunOnUI(func() {
+			loc := s.activeLocale()
 			if err != nil {
-				s.setNotice(ToneDanger, "A2A dispatch failed: "+err.Error())
+				s.setNotice(ToneDanger, i18n.T(loc, "notice.task_dispatch_failed", err.Error()))
 				return
 			}
 			s.a2aTasks = append(s.a2aTasks, tk)
-			s.setNotice(ToneSuccess, fmt.Sprintf("A2A task %s -> %s", tk.ID, tk.Status.State))
+			s.setNotice(ToneSuccess, i18n.T(loc, "notice.task_dispatched", tk.ID, localizedTaskState(loc, tk.Status.State)))
 		})
 	})
 }
 
 func (s *Studio) checkUpdates() {
+	loc := s.activeLocale()
 	if !mygo.Updater.Enabled() {
-		s.setNotice(ToneInfo, fmt.Sprintf("Updater channel=%s prefix=%s (enabled in signed builds)", s.spec.Channel, s.spec.UpdateTagPrefix))
+		s.setNotice(ToneInfo, i18n.T(loc, "notice.updates_dev_hint", string(s.spec.Channel), s.spec.UpdateTagPrefix))
 		return
 	}
 	mygoupdater.CheckForUpdates()
-	s.setNotice(ToneInfo, "Checking updates for "+s.spec.UpdateTagPrefix+"*")
+	s.setNotice(ToneInfo, i18n.T(loc, "notice.updates_checking"))
 }
 
 func (s *Studio) refreshRollbackStatus() {
 	s.rollback = updater.InspectRollbackStatus(s.spec)
-	s.setNotice(ToneInfo, "Refreshed rollback status")
+	s.setNotice(ToneInfo, i18n.T(s.activeLocale(), "notice.rollback_refreshed"))
 }
 
 func (s *Studio) toggleTerminal() {
-	s.termStatus = s.term.toggle(s.spec)
+	s.termStatus = s.term.toggle(s.spec, s.activeLocale())
 }

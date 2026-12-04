@@ -37,85 +37,77 @@ func TestV03NoemaWorkbenchOfflineShowcaseAndActions(t *testing.T) {
 	studio := newTestStudio(t, channel.Dev)
 	defer studio.Close()
 
-	// Use tall viewport so all 4 NOEMA cards + timeline are visible for click/assertion checks.
+	// Use tall viewport so all Field panel cards are visible for click/assertion checks.
 	tt := ui.NewTester(studio.View, 1360, 1800)
 
-	// 1. Top bar & left rail display NOEMA Field sovereignty status summary.
-	if !tt.HasText("NOEMA · Epoch #9 · 3 Loci · NSRP E2EE") {
-		t.Fatalf("missing NOEMA status summary in titlebar/rail: %v", tt.Texts())
-	}
-	if !tt.HasText("NOEMA Field") {
-		t.Fatalf("missing NOEMA Field card in left rail")
+	// 1. De-cluttered left rail shows parallel units calmly without jargon cards.
+	if !tt.HasText("PARALLEL UNITS") {
+		t.Fatalf("missing PARALLEL UNITS section in left rail: %v", tt.Texts())
 	}
 
-	// 2. Click NOEMA inspector tab and verify all 4 core sections render cleanly.
-	if err := tt.Click("NOEMA"); err != nil {
-		t.Fatalf("click NOEMA tab: %v", err)
+	// 2. Click Field tab and verify core multi-active sections render cleanly.
+	if err := tt.Click("Field"); err != nil {
+		t.Fatalf("click Field tab: %v", err)
 	}
 	for _, want := range []string{
-		"NOEMA Polycentric Field",
-		"NOEMA-CIPHER v1 (ChaCha20-Poly1305 + X25519 Ratchet)",
-		"Fencing Epoch",
-		"Parallel Loci",
-		"Max Lineage Depth",
-		"Parallel Field Fission",
-		"Spawn +1 Fork",
-		"Spawn +5 Parallel",
-		"Spawn +10 Parallel",
-		"Spawn Shadow",
-		"Active Loci",
+		"Multi-Active Field",
+		"Epoch",
+		"Active Units",
+		"Max Depth",
+		"Parallel Fission",
+		"+1 Fork",
+		"+5 Parallel",
+		"+10 Parallel",
+		"+1 Standby",
+		"Parallel Units",
 		"locus-prime-01",
 		"locus-shadow-01",
 		"locus-fork-01",
-		"PRIME",
-		"STANDBY",
-		"FORK",
-		"Promote → Prime",
+		"Promote to Prime",
 		"Retire",
-		"Living Mitosis Hot Upgrade",
-		"Run Mitosis Upgrade",
-		"Test Rollback (Simulate Failure)",
-		"droppedRequests: 0",
-		"handoverLatencyMs: 18ms",
-		"Shadow Spawned",
-		"Encrypted Checkpoint",
-		"Acting Prime",
-		"Primary Upgraded",
+		"Zero-Downtime Handover",
+		"Run Zero-Downtime Upgrade",
+		"Simulate Failover",
+		"Drops: 0 · Handover: 18ms · Epoch 7 → 9",
+		"Shadow Ready",
+		"State Sync",
+		"Shadow Active",
+		"Primary Upgrade",
 		"Delta Sync",
 		"Reclaimed",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("NOEMA tab missing expected text %q (texts: %v)", want, tt.Texts())
+			t.Fatalf("Field panel missing expected text %q (texts: %v)", want, tt.Texts())
 		}
 	}
 
-	// 3. One-click Parallel Field Fission: Spawn +1 Fork, Spawn +5 Parallel, Spawn +10 Parallel, Spawn Shadow.
-	if err := tt.Click("Spawn +1 Fork"); err != nil {
-		t.Fatalf("click Spawn +1 Fork: %v", err)
+	// 3. One-click Parallel Field Fission.
+	if err := tt.Click("+1 Fork"); err != nil {
+		t.Fatalf("click +1 Fork: %v", err)
 	}
 	if snap := studio.Snapshot(); snap.NoemaActiveLoci != 4 {
-		t.Fatalf("after Spawn +1 Fork active loci = %d, want 4", snap.NoemaActiveLoci)
+		t.Fatalf("after +1 Fork active loci = %d, want 4", snap.NoemaActiveLoci)
 	}
 
-	if err := tt.Click("Spawn +5 Parallel"); err != nil {
-		t.Fatalf("click Spawn +5 Parallel: %v", err)
+	if err := tt.Click("+5 Parallel"); err != nil {
+		t.Fatalf("click +5 Parallel: %v", err)
 	}
 	if snap := studio.Snapshot(); snap.NoemaActiveLoci != 9 {
-		t.Fatalf("after Spawn +5 Parallel active loci = %d, want 9", snap.NoemaActiveLoci)
+		t.Fatalf("after +5 Parallel active loci = %d, want 9", snap.NoemaActiveLoci)
 	}
 
-	if err := tt.Click("Spawn +10 Parallel"); err != nil {
-		t.Fatalf("click Spawn +10 Parallel: %v", err)
+	if err := tt.Click("+10 Parallel"); err != nil {
+		t.Fatalf("click +10 Parallel: %v", err)
 	}
 	if snap := studio.Snapshot(); snap.NoemaActiveLoci != 19 {
-		t.Fatalf("after Spawn +10 Parallel active loci = %d, want 19", snap.NoemaActiveLoci)
+		t.Fatalf("after +10 Parallel active loci = %d, want 19", snap.NoemaActiveLoci)
 	}
 
-	if err := tt.Click("Spawn Shadow"); err != nil {
-		t.Fatalf("click Spawn Shadow: %v", err)
+	if err := tt.Click("+1 Standby"); err != nil {
+		t.Fatalf("click +1 Standby: %v", err)
 	}
 	if snap := studio.Snapshot(); snap.NoemaActiveLoci != 20 {
-		t.Fatalf("after Spawn Shadow active loci = %d, want 20", snap.NoemaActiveLoci)
+		t.Fatalf("after +1 Standby active loci = %d, want 20", snap.NoemaActiveLoci)
 	}
 
 	// 4. Promote standby/shadow locus to Prime and verify Fencing Epoch advances strictly.
@@ -133,7 +125,7 @@ func TestV03NoemaWorkbenchOfflineShowcaseAndActions(t *testing.T) {
 		t.Fatalf("after Retire active loci = %d, want %d", got, beforeRetire-1)
 	}
 
-	// 6. Run Mitosis Upgrade & Test Rollback (Simulate Failure) in offline mode.
+	// 6. Run Zero-Downtime Upgrade & Simulate Failover in offline mode.
 	studio.triggerMitosisUpgrade(false)
 	tt.Advance(50 * time.Millisecond)
 	latest := studio.noemaLatestMitosisRun()
@@ -160,12 +152,12 @@ func TestV03NoemaWorkbenchLiveDaemonIntegration(t *testing.T) {
 	golden := loadV03NoemaGoldenDoc(t)
 
 	var (
-		mu                sync.Mutex
-		spawnCounts       []uint16
-		promotedPaths     []string
-		retiredPaths      []string
-		mitosisFailures   []bool
-		topologyFetches   int
+		mu              sync.Mutex
+		spawnCounts     []uint16
+		promotedPaths   []string
+		retiredPaths    []string
+		mitosisFailures []bool
+		topologyFetches int
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -218,7 +210,6 @@ func TestV03NoemaWorkbenchLiveDaemonIntegration(t *testing.T) {
 	}()
 	studio.client.UseHTTP(srv.URL, daemon.ModeHTTP, "")
 
-	// 1. Initial metadata sync fetches GET /api/v1/noema/topology.
 	studio.syncConnectedDaemonMetadata(context.Background())
 	waitCondition(t, 2*time.Second, "live NOEMA topology synced", func() bool {
 		snap := studio.Snapshot()
@@ -226,16 +217,15 @@ func TestV03NoemaWorkbenchLiveDaemonIntegration(t *testing.T) {
 	})
 
 	tt := ui.NewTester(studio.View, 1360, 1800)
-	if err := tt.Click("NOEMA"); err != nil {
-		t.Fatalf("click NOEMA tab: %v", err)
+	if err := tt.Click("Field"); err != nil {
+		t.Fatalf("click Field tab: %v", err)
 	}
-	if !tt.HasText("LIVE FIELD") || !tt.HasText("field-noema-golden-01") {
-		t.Fatalf("expected live golden topology rendered in NOEMA tab: %v", tt.Texts())
+	if !tt.HasText("Live") {
+		t.Fatalf("expected Live field indicator in Field panel: %v", tt.Texts())
 	}
 
-	// 2. Click Spawn +5 Parallel via UI.
-	if err := tt.Click("Spawn +5 Parallel"); err != nil {
-		t.Fatalf("click Spawn +5 Parallel: %v", err)
+	if err := tt.Click("+5 Parallel"); err != nil {
+		t.Fatalf("click +5 Parallel: %v", err)
 	}
 	waitCondition(t, 2*time.Second, "POST /api/v1/noema/loci/spawn received", func() bool {
 		mu.Lock()
@@ -243,9 +233,8 @@ func TestV03NoemaWorkbenchLiveDaemonIntegration(t *testing.T) {
 		return len(spawnCounts) == 1 && spawnCounts[0] == 5
 	})
 
-	// 3. Click Promote → Prime and Retire on active loci.
-	if err := tt.Click("Promote → Prime"); err != nil {
-		t.Fatalf("click Promote -> Prime: %v", err)
+	if err := tt.Click("Promote to Prime"); err != nil {
+		t.Fatalf("click Promote to Prime: %v", err)
 	}
 	waitCondition(t, 2*time.Second, "POST /api/v1/noema/loci/*/promote received", func() bool {
 		mu.Lock()
@@ -262,9 +251,8 @@ func TestV03NoemaWorkbenchLiveDaemonIntegration(t *testing.T) {
 		return len(retiredPaths) == 1
 	})
 
-	// 4. Click Run Mitosis Upgrade & Test Rollback (Simulate Failure).
-	if err := tt.Click("Run Mitosis Upgrade"); err != nil {
-		t.Fatalf("click Run Mitosis Upgrade: %v", err)
+	if err := tt.Click("Run Zero-Downtime Upgrade"); err != nil {
+		t.Fatalf("click Run Zero-Downtime Upgrade: %v", err)
 	}
 	waitCondition(t, 2*time.Second, "POST /api/v1/noema/mitosis (normal) received", func() bool {
 		mu.Lock()
@@ -272,8 +260,8 @@ func TestV03NoemaWorkbenchLiveDaemonIntegration(t *testing.T) {
 		return len(mitosisFailures) == 1 && !mitosisFailures[0]
 	})
 
-	if err := tt.Click("Test Rollback (Simulate Failure)"); err != nil {
-		t.Fatalf("click Test Rollback: %v", err)
+	if err := tt.Click("Simulate Failover"); err != nil {
+		t.Fatalf("click Simulate Failover: %v", err)
 	}
 	waitCondition(t, 2*time.Second, "POST /api/v1/noema/mitosis (rollback) received", func() bool {
 		mu.Lock()
@@ -281,8 +269,8 @@ func TestV03NoemaWorkbenchLiveDaemonIntegration(t *testing.T) {
 		return len(mitosisFailures) == 2 && mitosisFailures[1]
 	})
 	tt.Advance(50 * time.Millisecond)
-	if !tt.HasText("RolledBackToShadow") || !tt.HasText("handoverLatencyMs: 11ms") {
-		t.Fatalf("expected rollback timeline rendered after simulated failure: %v", tt.Texts())
+	if !tt.HasText("Rolled Back") || !tt.HasText("Handover: 11ms") {
+		t.Fatalf("expected rollback status rendered after simulated failure: %v", tt.Texts())
 	}
 
 	mu.Lock()

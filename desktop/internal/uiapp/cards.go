@@ -7,13 +7,16 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/veritaswiki/animus/desktop/internal/i18n"
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 )
 
 // RenderCardSchema renders a full Tier 1 declarative CardSchema natively on GPU (zero HTML).
+// Pure view function: zero goroutines or network I/O; zero ui.Hex() literals.
 func RenderCardSchema(
 	c *ui.Context,
 	keyPrefix string,
+	loc i18n.Locale,
 	card *protocol.CardSchema,
 	state *CardRenderState,
 	onApprove func(proposalID, actionID, decision, diffSHA string),
@@ -25,23 +28,19 @@ func RenderCardSchema(
 	t := c.Theme()
 
 	renderCard(c, keyPrefix+"-card", cardOpts{
-		Surface:  true,
-		Padding:  SpaceLG,
-		Gap:      SpaceMD,
-		Radius:   RadiusLG,
-		Elevated: true,
+		Surface: true,
+		Padding: SpaceLG,
+		Gap:     SpaceMD,
+		Radius:  RadiusLG,
 	}, func() {
 		if (card.Title != nil && *card.Title != "") || (card.Subtitle != nil && *card.Subtitle != "") {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceMD).Children(func() {
-				ui.Column(c).Gap(SpaceXXS).Children(func() {
-					if card.Title != nil && *card.Title != "" {
-						ui.Text(c, *card.Title).Bold().FontSize(FontTitle)
-					}
-					if card.Subtitle != nil && *card.Subtitle != "" {
-						ui.Text(c, *card.Subtitle).FontSize(FontCaption).TextColor(t.TextMuted)
-					}
-				})
-				renderBadge(c, "", "TIER 1 GPU", ToneAccent)
+			ui.Column(c).FillWidth().Gap(SpaceXXS).Children(func() {
+				if card.Title != nil && *card.Title != "" {
+					ui.Text(c, *card.Title).Bold().FontSize(FontSubhead)
+				}
+				if card.Subtitle != nil && *card.Subtitle != "" {
+					ui.Text(c, *card.Subtitle).FontSize(FontCaption).TextColor(t.TextMuted)
+				}
 			})
 			ui.Divider(c)
 		}
@@ -57,11 +56,11 @@ func RenderCardSchema(
 			case protocol.BlockTypeCompareTable:
 				renderCompareTableBlock(c, blkKey, blk, state)
 			case protocol.BlockTypeDiffApproval:
-				renderDiffApprovalBlock(c, blkKey, blk, state, onApprove)
+				renderDiffApprovalBlock(c, blkKey, loc, blk, state, onApprove)
 			case protocol.BlockTypeDagStatus:
-				renderDagStatusBlock(c, blkKey, blk)
+				renderDagStatusBlock(c, blkKey, loc, blk)
 			case protocol.BlockTypeCodeBlock:
-				renderCodeBlock(c, blkKey, blk, state)
+				renderCodeBlock(c, blkKey, loc, blk, state)
 			case protocol.BlockTypeActionBar:
 				renderActionBarBlock(c, blkKey, blk, onAction)
 			}
@@ -77,20 +76,16 @@ func renderSummaryBlock(c *ui.Context, key string, blk protocol.CardBlock) {
 	ui.Column(c.Key(key)).
 		FillWidth().
 		Padding(SpaceMD, SpaceLG).
-		Gap(SpaceSM).
+		Gap(SpaceXS).
 		Radius(RadiusMD).
-		Background(accent.Alpha(AlphaTint)).
+		Background(accent.Alpha(AlphaSubtle)).
 		BorderWidth(1, 1, 1, 3).
-		BorderColor(accent).
+		BorderColor(accent.Alpha(AlphaBorder)).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceMD).Wrap().Children(func() {
-				ui.Text(c, blk.Headline).Bold().FontSize(FontSubhead)
+				ui.Text(c, blk.Headline).Bold().FontSize(FontBody)
 				if len(blk.Badges) > 0 {
-					ui.Row(c).Gap(SpaceXS).Wrap().Children(func() {
-						for j, badge := range blk.Badges {
-							renderBadge(c, fmt.Sprintf("%s-badge-%d", key, j), badge, tone)
-						}
-					})
+					ui.Text(c, strings.Join(blk.Badges, " · ")).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
 				}
 			})
 			if blk.Body != "" {
@@ -116,7 +111,7 @@ func renderKpiRowBlock(c *ui.Context, key string, blk protocol.CardBlock) {
 					ui.Row(c).AlignItems(ui.Baseline).Gap(SpaceSM).Children(func() {
 						ui.Text(c, item.Value).Bold().FontSize(FontMetric)
 						if item.Delta != nil && *item.Delta != "" {
-							renderBadge(c, "", *item.Delta, kpiTone(item.Tone))
+							ui.Text(c, *item.Delta).Font("monospace").FontSize(FontMicro).TextColor(toneColor(t, kpiTone(item.Tone)))
 						}
 					})
 				})
@@ -166,6 +161,7 @@ func renderCompareTableBlock(c *ui.Context, key string, blk protocol.CardBlock, 
 func renderDiffApprovalBlock(
 	c *ui.Context,
 	key string,
+	loc i18n.Locale,
 	blk protocol.CardBlock,
 	state *CardRenderState,
 	onApprove func(proposalID, actionID, decision, diffSHA string),
@@ -209,44 +205,48 @@ func renderDiffApprovalBlock(
 				ui.Text(c, blk.Summary).FontSize(FontBody).TextColor(t.TextMuted)
 			})
 			ui.Row(c).Gap(SpaceSM).AlignItems(ui.Center).Children(func() {
-				renderBadge(c, "", strings.ToUpper(string(blk.Lane)), lTone)
-				renderBadge(c, "", fmt.Sprintf("+%d -%d", totalAdd, totalDel), ToneNeutral)
+				renderStatusDot(c, lTone)
+				ui.Text(c, localizedApprovalLane(loc, blk.Lane)).FontSize(FontMicro).TextColor(laneFg)
+				ui.Textf(c, "+%d -%d", totalAdd, totalDel).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
 				if verdict != "" {
 					vTone := ToneSuccess
+					vText := i18n.T(loc, "cards.approved")
 					if verdict == "rejected" {
 						vTone = ToneDanger
+						vText = i18n.T(loc, "cards.rejected")
 					}
-					renderBadge(c, "", strings.ToUpper(verdict), vTone)
+					renderBadge(c, "", vText, vTone)
 				}
 			})
 		})
 
 		if len(blk.Files) > 0 {
-			ui.Row(c).FillWidth().Gap(SpaceSM).Wrap().Children(func() {
-				for j, f := range blk.Files {
-					renderMonoBadge(c, fmt.Sprintf("%s-file-%d", key, j), fmt.Sprintf("%s (+%d -%d)", f.Path, f.Additions, f.Deletions), ToneMuted)
-				}
-			})
+			fileSummaries := make([]string, 0, len(blk.Files))
+			for _, f := range blk.Files {
+				fileSummaries = append(fileSummaries, fmt.Sprintf("%s (+%d -%d)", f.Path, f.Additions, f.Deletions))
+			}
+			ui.Text(c, strings.Join(fileSummaries, " · ")).Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
 		}
 
 		editor.DiffView(c.Key(key+"-diffview"), ds).FillWidth().Height(190).Radius(RadiusSM).Border(1, t.Border)
 
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(SpaceMD).Children(func() {
-			ui.Textf(c, "Proposal %s · sha256:%s", blk.ProposalID, shortDigest(diffSHA)).Font("monospace").FontSize(FontCaption).TextColor(t.TextMuted)
-			ui.Row(c).Gap(SpaceMD).Children(func() {
+			ui.Text(c, i18n.T(loc, "cards.proposal_digest", blk.ProposalID, shortDigest(diffSHA))).
+				Font("monospace").FontSize(FontMicro).TextColor(t.TextMuted)
+			ui.Row(c).Gap(SpaceSM).Children(func() {
 				disabled := verdict == "approved" || verdict == "rejected" || blk.Lane == protocol.ApprovalLaneClosed
 				proposalID := blk.ProposalID
 				approveAct := blk.ApproveActionID
 				rejectAct := blk.RejectActionID
 
-				ui.Button(c.Key(key+"-reject"), "Reject Patch").
+				ui.Button(c.Key(key+"-reject"), i18n.T(loc, "cards.reject_patch")).
 					Disabled(disabled).
 					OnClick(func() {
 						if onApprove != nil {
 							onApprove(proposalID, rejectAct, "reject", diffSHA)
 						}
 					})
-				ui.PrimaryButton(c.Key(key+"-approve"), "Approve Patch").
+				ui.PrimaryButton(c.Key(key+"-approve"), i18n.T(loc, "cards.approve_patch")).
 					Disabled(disabled).
 					OnClick(func() {
 						if onApprove != nil {
@@ -258,11 +258,11 @@ func renderDiffApprovalBlock(
 	})
 }
 
-func renderDagStatusBlock(c *ui.Context, key string, blk protocol.CardBlock) {
+func renderDagStatusBlock(c *ui.Context, key string, loc i18n.Locale, blk protocol.CardBlock) {
 	t := c.Theme()
 	renderCard(c, key, cardOpts{Padding: SpaceMD, PaddingH: SpaceLG, Gap: SpaceMD}, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Textf(c, "DAG Execution · %s", blk.DagID).Bold().FontSize(FontSubhead)
+			ui.Text(c, i18n.T(loc, "cards.workflow_execution", blk.DagID)).Bold().FontSize(FontSubhead)
 			reworkTone := ToneMuted
 			if blk.ActiveReworkRounds > 0 {
 				reworkTone = ToneWarning
@@ -270,15 +270,15 @@ func renderDagStatusBlock(c *ui.Context, key string, blk protocol.CardBlock) {
 			if blk.ActiveReworkRounds >= protocol.MaxUnitReworkRounds {
 				reworkTone = ToneDanger
 			}
-			renderBadge(c, "", fmt.Sprintf("Rework %d/%d", blk.ActiveReworkRounds, protocol.MaxUnitReworkRounds), reworkTone)
+			ui.Text(c, i18n.T(loc, "cards.rework_ratio", blk.ActiveReworkRounds, protocol.MaxUnitReworkRounds)).
+				Font("monospace").FontSize(FontMicro).TextColor(toneColor(t, reworkTone))
 		})
 		ui.Row(c).FillWidth().Gap(SpaceMD).Wrap().Children(func() {
 			for j, node := range blk.Nodes {
 				stTone := dagStateTone(node.State)
-				stFg := toneColor(t, stTone)
-				kindLabel := "CODE"
+				kindLabel := i18n.T(loc, "cards.kind_code")
 				if node.Kind == protocol.DagNodeKindAgent {
-					kindLabel = "AGENT"
+					kindLabel = i18n.T(loc, "cards.kind_agent")
 				}
 				ui.Column(c.Key(fmt.Sprintf("%s-node-%d", key, j))).
 					MinWidth(155).
@@ -286,16 +286,17 @@ func renderDagStatusBlock(c *ui.Context, key string, blk protocol.CardBlock) {
 					Gap(SpaceXS).
 					Radius(RadiusSM).
 					Background(t.Surface).
-					Border(1, stFg.Alpha(AlphaBorder)).
+					Border(1, t.Border).
 					Children(func() {
 						ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
 							ui.Text(c, node.Label).Bold().FontSize(FontBody).SingleLine()
-							renderBadge(c, "", kindLabel, ToneMuted)
+							ui.Text(c, kindLabel).FontSize(FontMicro).TextColor(t.TextMuted)
 						})
-						ui.Row(c).AlignItems(ui.Center).Gap(SpaceSM).Children(func() {
-							renderBadge(c, "", string(node.State), stTone)
+						ui.Row(c).AlignItems(ui.Center).Gap(SpaceXS).Children(func() {
+							renderStatusDot(c, stTone)
+							ui.Text(c, string(node.State)).Font("monospace").FontSize(FontMicro).TextColor(toneColor(t, stTone))
 							if node.ReworkRound > 0 {
-								ui.Textf(c, "R%d/3", node.ReworkRound).FontSize(FontCaption).TextColor(t.Warning)
+								ui.Textf(c, "R%d/3", node.ReworkRound).FontSize(FontMicro).TextColor(t.Warning)
 							}
 						})
 					})
@@ -304,7 +305,7 @@ func renderDagStatusBlock(c *ui.Context, key string, blk protocol.CardBlock) {
 	})
 }
 
-func renderCodeBlock(c *ui.Context, key string, blk protocol.CardBlock, state *CardRenderState) {
+func renderCodeBlock(c *ui.Context, key string, loc i18n.Locale, blk protocol.CardBlock, state *CardRenderState) {
 	t := c.Theme()
 	filename := ""
 	if blk.Filename != nil {
@@ -349,7 +350,7 @@ func renderCodeBlock(c *ui.Context, key string, blk protocol.CardBlock, state *C
 					ui.Text(c, header).Font("monospace").FontSize(FontCaption).TextColor(t.TextMuted)
 					codeCopy := blk.Code
 					svc := c.Services()
-					ui.Button(c.Key(key+"-copy"), "Copy").OnClick(func() {
+					ui.Button(c.Key(key+"-copy"), i18n.T(loc, "common.copy")).OnClick(func() {
 						svc.WriteClipboard(codeCopy)
 					})
 				})
@@ -384,4 +385,15 @@ func renderActionBarBlock(c *ui.Context, key string, blk protocol.CardBlock, onA
 			}
 		}
 	})
+}
+
+func localizedApprovalLane(loc i18n.Locale, lane protocol.ApprovalLane) string {
+	switch lane {
+	case protocol.ApprovalLaneOpen:
+		return i18n.T(loc, "cards.lane_open")
+	case protocol.ApprovalLaneClosed:
+		return i18n.T(loc, "cards.lane_closed")
+	default:
+		return i18n.T(loc, "cards.lane_guarded")
+	}
 }

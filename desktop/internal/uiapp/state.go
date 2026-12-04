@@ -6,7 +6,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/veritaswiki/animus/desktop/internal/daemon"
+	"github.com/veritaswiki/animus/desktop/internal/i18n"
 	"github.com/veritaswiki/animus/desktop/internal/protocol"
 	"github.com/veritaswiki/animus/desktop/internal/widget"
 )
@@ -20,14 +23,19 @@ const (
 	TimelineWidget
 )
 
-// TimelineItem represents one entry inside the center chat & Generative UI list.
+// TimelineItem represents one entry inside the center conversation & Generative UI list.
 type TimelineItem struct {
 	ID          string
 	Kind        TimelineItemKind
+	TurnID      string
 	Author      string
+	IsUser      bool
+	IsSystem    bool
 	Timestamp   string
 	Markdown    string
 	Done        bool
+	Thinking    *ThinkingBlock
+	ToolGroups  []*ToolActivityGroupState
 	ArtifactRef *protocol.UiArtifactRef
 	Card        *protocol.CardSchema
 	WidgetEntry *widget.Entry
@@ -39,6 +47,10 @@ type SessionRecord struct {
 	Key       string // Immutable UI key (prevents MyGo key jumps when remote daemon assigns session_id)
 	ID        string
 	Title     string
+	HostLabel string
+	Branch    string
+	UpdatedAt string
+	Status    string // "idle" | "running" | "awaiting_approval" | "completed" | "error"
 	GenUiMode protocol.GenUiMode
 	Meter     protocol.ContextMeter
 	Items     []*TimelineItem
@@ -63,11 +75,33 @@ type StateSnapshot struct {
 	NoticeLevel          Tone
 	Streaming            bool
 	Closed               bool
+	Preferences          protocol.UiPreferences
+	SettingsOpen         bool
+	CommandPaletteOpen   bool
+	InspectorVisible     bool
+	InspectorTab         int
 }
 
 // ConnectionMode returns the single canonical transport mode owned by daemon.Client.
 func (s *Studio) ConnectionMode() daemon.TransportMode {
 	return s.client.Mode()
+}
+
+// localeFor resolves the active display locale during View() frames using c.Locale() hint.
+func (s *Studio) localeFor(c *ui.Context) i18n.Locale {
+	hint := ""
+	if c != nil {
+		hint = c.Locale()
+		if hint != "" {
+			s.lastUILocale = hint
+		}
+	}
+	return i18n.ResolveLocale(i18n.Locale(s.prefs.Language), hint)
+}
+
+// activeLocale resolves the active display locale outside View() (e.g. action notices).
+func (s *Studio) activeLocale() i18n.Locale {
+	return i18n.ResolveLocale(i18n.Locale(s.prefs.Language), s.lastUILocale)
 }
 
 // Snapshot captures a thread-safe point-in-time summary of Studio state.
@@ -91,6 +125,11 @@ func (s *Studio) Snapshot() StateSnapshot {
 		NoemaLive:            s.noemaLive,
 		Streaming:            s.streaming,
 		Closed:               closed,
+		Preferences:          s.prefs,
+		SettingsOpen:         s.settingsOpen,
+		CommandPaletteOpen:   s.cmdPaletteOpen,
+		InspectorVisible:     s.showInspector,
+		InspectorTab:         s.inspectorTab,
 	}
 	if s.noemaTopology != nil {
 		snap.NoemaEpoch = s.noemaTopology.CurrentFencingEpoch
@@ -108,7 +147,7 @@ func (s *Studio) Snapshot() StateSnapshot {
 
 func (s *Studio) activeSession() *SessionRecord {
 	if len(s.sessions) == 0 {
-		s.sessions = []*SessionRecord{newSessionRecord("sess-1", "New Session", protocol.GenUiModeStrict)}
+		s.sessions = []*SessionRecord{newSessionRecord("sess-1", i18n.T(s.activeLocale(), "rail.session_default"), protocol.GenUiModeStrict)}
 		s.activeSessIdx = 0
 	}
 	if s.activeSessIdx < 0 || s.activeSessIdx >= len(s.sessions) {
@@ -130,6 +169,9 @@ func newSessionRecord(id, title string, mode protocol.GenUiMode) *SessionRecord 
 		Key:       id,
 		ID:        id,
 		Title:     title,
+		Branch:    "main",
+		UpdatedAt: time.Now().Format("15:04"),
+		Status:    "idle",
 		GenUiMode: mode,
 		Meter: protocol.ContextMeter{
 			SessionID:           id,
@@ -161,6 +203,7 @@ func (s *Studio) findOrCreateSession(id string, mode protocol.GenUiMode) *Sessio
 		mode = protocol.GenUiModeStrict
 	}
 	sess := newSessionRecord(id, "Session "+id, mode)
+	sess.HostLabel = s.selectedMeshHostID
 	s.sessions = append([]*SessionRecord{sess}, s.sessions...)
 	s.activeSessIdx = 0
 	return sess
@@ -173,6 +216,15 @@ func (s *Studio) finishStreamingItem(sess *SessionRecord) {
 	last := sess.Items[len(sess.Items)-1]
 	if last.Kind == TimelineMarkdown && !last.Done {
 		last.Done = true
+	}
+	if last.Thinking != nil && last.Thinking.Active {
+		last.Thinking.Active = false
+		if last.Thinking.DurationMs == 0 {
+			last.Thinking.DurationMs = last.Thinking.ElapsedMs
+		}
+	}
+	if sess.Status == "running" {
+		sess.Status = "completed"
 	}
 }
 
@@ -202,13 +254,6 @@ func (s *Studio) setRetryNotice(level Tone, msg, retryLabel string, onRetry func
 
 func (s *Studio) clearNotice() {
 	s.notice = nil
-}
-
-func (s *Studio) statusMessage() string {
-	if s.notice == nil {
-		return ""
-	}
-	return s.notice.Message
 }
 
 func (s *Studio) ingestApprovalRecords(records []daemon.ApprovalResponse) {
@@ -245,6 +290,17 @@ func (s *Studio) ingestApprovalRecords(records []daemon.ApprovalResponse) {
 	}
 }
 
+func (s *Studio) pendingApprovalCount() int {
+	count := 0
+	for _, prop := range s.proposals {
+		v := s.cardState.ApprovalVerdict(prop.ProposalID)
+		if v != "approved" && v != "rejected" && prop.Lane != protocol.ApprovalLaneClosed {
+			count++
+		}
+	}
+	return count
+}
+
 func (s *Studio) aggregateRevertRate() float64 {
 	if len(s.proposals) == 0 {
 		return 0
@@ -254,6 +310,18 @@ func (s *Studio) aggregateRevertRate() float64 {
 		sum += p.RevertRate
 	}
 	return sum / float64(len(s.proposals))
+}
+
+func (s *Studio) findTimelineItemByID(id string) *TimelineItem {
+	if id == "" {
+		return nil
+	}
+	for _, item := range s.activeSession().Items {
+		if item.ID == id {
+			return item
+		}
+	}
+	return nil
 }
 
 func genUiModeToIndex(mode protocol.GenUiMode) int {
@@ -278,12 +346,23 @@ func indexToGenUiMode(idx int) protocol.GenUiMode {
 	}
 }
 
+func localizedGenUiMode(loc i18n.Locale, mode protocol.GenUiMode) string {
+	switch mode {
+	case protocol.GenUiModeCompact:
+		return i18n.T(loc, "settings.density_compact")
+	case protocol.GenUiModePlain:
+		return i18n.T(loc, "settings.density_plain")
+	default:
+		return i18n.T(loc, "settings.density_strict")
+	}
+}
+
 func shortDigest(sha string) string {
 	if len(sha) > 12 {
 		return sha[:12]
 	}
 	if sha == "" {
-		return "pending-challenge"
+		return "pending"
 	}
 	return sha
 }
@@ -292,7 +371,7 @@ func nextSessionSeqID(prefix string, count int) string {
 	return fmt.Sprintf("%s-%d", prefix, count+1)
 }
 
-// --- v0.2.0 Mesh, AI Memory & Self-PR State Helpers ---
+// --- Multi-Host Mesh, Memory & Self-PR State Helpers ---
 
 func (s *Studio) meshTotals() (onlineHosts, totalAgents int) {
 	for _, h := range s.meshHosts {
@@ -346,7 +425,6 @@ func (s *Studio) selectMeshHost(hostID string) {
 		s.expandedMeshHostID = h.HostID
 		s.selectedMeshHostID = h.HostID
 		s.meshTargetLocked = true
-		// Keep currently selected agent if it belongs to this host; otherwise pick best ready agent.
 		found := false
 		for _, a := range h.Agents {
 			if a.AgentID == s.selectedMeshAgentID {
@@ -376,7 +454,7 @@ func (s *Studio) selectMeshAgent(hostID string, agent protocol.MeshAgentDescript
 	s.selectedMeshAgentID = agent.AgentID
 	s.selectedMeshProvider = agent.Provider
 	s.meshTargetLocked = true
-	s.setNotice(ToneInfo, fmt.Sprintf("Locked Mesh target: %s · %s", hostID, agent.Provider.DisplayLabel()))
+	s.setNotice(ToneInfo, i18n.T(s.activeLocale(), "notice.target_locked", hostID, agent.Provider.DisplayLabel()))
 }
 
 func (s *Studio) applyMeshHostsResponse(resp *protocol.MeshHostsResponse) {
@@ -388,7 +466,6 @@ func (s *Studio) applyMeshHostsResponse(resp *protocol.MeshHostsResponse) {
 	if len(s.meshHosts) == 0 {
 		return
 	}
-	// Preserve existing selection when still present in live topology.
 	for _, h := range s.meshHosts {
 		if h.HostID == s.selectedMeshHostID {
 			if s.expandedMeshHostID == "" {
@@ -397,7 +474,6 @@ func (s *Studio) applyMeshHostsResponse(resp *protocol.MeshHostsResponse) {
 			return
 		}
 	}
-	// Default to localHostId or first online host.
 	pickHost := s.meshHosts[0]
 	for _, h := range s.meshHosts {
 		if h.HostID == resp.LocalHostID {
@@ -442,6 +518,7 @@ func (s *Studio) applyMeshDispatchResponse(action protocol.MeshControlAction, re
 	if resp == nil {
 		return
 	}
+	loc := s.activeLocale()
 	s.streaming = false
 	s.lastDispatchLatencyMs = resp.LatencyMs
 	nowLabel := time.Now().Format("15:04")
@@ -449,11 +526,14 @@ func (s *Studio) applyMeshDispatchResponse(action protocol.MeshControlAction, re
 	sess := s.activeSession()
 	if action == protocol.MeshActionFork && resp.SessionID != "" && resp.SessionID != sess.ID {
 		sess = s.findOrCreateSession(resp.SessionID, sess.GenUiMode)
-		sess.Title = fmt.Sprintf("Fork · %s (%s)", resp.HostID, resp.Provider.DisplayLabel())
+		sess.Title = i18n.T(loc, "rail.session_fork_title", resp.HostID, resp.Provider.DisplayLabel())
+		sess.HostLabel = resp.HostID
 	} else if resp.SessionID != "" && strings.HasPrefix(sess.ID, "sess-") && !strings.HasPrefix(resp.SessionID, "sess-welcome") {
 		sess.ID = resp.SessionID
 		sess.Meter.SessionID = resp.SessionID
 	}
+	sess.UpdatedAt = nowLabel
+	sess.Status = "completed"
 
 	author := fmt.Sprintf("%s · %s", resp.HostID, resp.Provider.DisplayLabel())
 	if resp.Reply != nil && strings.TrimSpace(*resp.Reply) != "" {
@@ -478,10 +558,11 @@ func (s *Studio) applyMeshDispatchResponse(action protocol.MeshControlAction, re
 		})
 	}
 	if resp.Error != nil && strings.TrimSpace(*resp.Error) != "" {
-		s.setNotice(ToneDanger, fmt.Sprintf("Mesh %s error (%s): %s", action, resp.HostID, *resp.Error))
+		sess.Status = "error"
+		s.setNotice(ToneDanger, i18n.T(loc, "notice.mesh_failed", string(action), *resp.Error))
 		return
 	}
-	s.setNotice(ToneSuccess, fmt.Sprintf("Mesh %s %s on %s/%s (%dms)", action, resp.Status, resp.HostID, resp.Provider, resp.LatencyMs))
+	s.setNotice(ToneSuccess, i18n.T(loc, "notice.mesh_done", string(action), resp.HostID, resp.LatencyMs))
 }
 
 func (s *Studio) sortedCausalEdges(limit int) []protocol.CausalMemoryEdge {
@@ -511,7 +592,7 @@ func (s *Studio) selectedSelfPrRun() *protocol.SelfPrRun {
 	return &s.selfImproveRuns[s.selectedSelfPrIdx]
 }
 
-// --- v0.3.0 Project NOEMA Field & Living Mitosis State Helpers ---
+// --- Multi-Active NOEMA Field & Living Mitosis State Helpers ---
 
 func (s *Studio) noemaActiveLocusCount() int {
 	if s.noemaTopology == nil {
@@ -527,14 +608,6 @@ func (s *Studio) noemaActiveLocusCount() int {
 		return s.noemaTopology.TotalParallelLoci
 	}
 	return active
-}
-
-func (s *Studio) noemaStatusSummary() string {
-	epoch := uint64(0)
-	if s.noemaTopology != nil {
-		epoch = s.noemaTopology.CurrentFencingEpoch
-	}
-	return fmt.Sprintf("NOEMA · Epoch #%d · %d Loci · NSRP E2EE", epoch, s.noemaActiveLocusCount())
 }
 
 func (s *Studio) noemaLatestMitosisRun() *protocol.MitosisUpgradeRun {

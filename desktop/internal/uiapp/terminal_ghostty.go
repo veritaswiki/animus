@@ -3,12 +3,11 @@
 package uiapp
 
 import (
-	"fmt"
-
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/veritaswiki/animus/desktop/internal/channel"
+	"github.com/veritaswiki/animus/desktop/internal/i18n"
 )
 
 // terminalBackend encapsulates the zero-CGO Ghostty VT terminal plugin so default builds
@@ -25,14 +24,14 @@ func (tb *terminalBackend) active() bool {
 	return tb.term != nil
 }
 
-func (tb *terminalBackend) toggle(spec channel.Spec) string {
+func (tb *terminalBackend) toggle(spec channel.Spec, loc i18n.Locale) string {
 	if tb.term != nil {
 		_ = tb.term.Close()
 		tb.term = nil
-		return "Terminal closed."
+		return i18n.T(loc, "terminal.closed_msg")
 	}
 	if err := terminal.Load(); err != nil {
-		return "Ghostty VT unavailable in this environment: " + err.Error()
+		return i18n.T(loc, "terminal.unavailable_msg", err.Error())
 	}
 	term, err := terminal.New(terminal.Options{
 		Env: []string{
@@ -41,10 +40,10 @@ func (tb *terminalBackend) toggle(spec channel.Spec) string {
 		},
 	})
 	if err != nil {
-		return "Terminal spawn failed: " + err.Error()
+		return i18n.T(loc, "terminal.spawn_failed_msg", err.Error())
 	}
 	tb.term = term
-	return fmt.Sprintf("Ghostty VT active (%s channel env injected)", spec.Channel)
+	return i18n.T(loc, "terminal.active_msg", string(spec.Channel))
 }
 
 func (tb *terminalBackend) clear() {
@@ -60,12 +59,12 @@ func (tb *terminalBackend) close() {
 	}
 }
 
-func (tb *terminalBackend) render(c *ui.Context) {
+func (tb *terminalBackend) render(c *ui.Context, loc i18n.Locale) {
 	t := c.Theme()
 	if tb.term != nil {
 		terminal.View(c.Key("ghostty-vt"), tb.term).
 			FillWidth().
-			Height(340).
+			Height(220).
 			Radius(RadiusSM).
 			Border(1, t.Border)
 		return
@@ -73,7 +72,7 @@ func (tb *terminalBackend) render(c *ui.Context) {
 	renderEmptyState(
 		c,
 		"term-standby-empty",
-		"Zero-CGO libghostty-vt terminal panel",
-		"Click Start Terminal to spawn a channel-isolated local PTY or attach to animus-daemon logs.",
+		i18n.T(loc, "terminal.standby_title"),
+		i18n.T(loc, "terminal.standby_body"),
 	)
 }
