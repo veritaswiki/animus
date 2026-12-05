@@ -4,10 +4,12 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
 
 use animus_core::dag::{BlastRadiusSpec, DagNodeSpec, HeterogeneousDag};
 use animus_core::error::CoreError;
 use animus_core::fs_util::sanitize_identifier;
+use animus_core::resilience::{AuditHashChain, IdempotencyLookup, IdempotencyStore};
 use animus_core::secret_proxy::{build_scrubbed_env, SecretStore, SecretValue, VarlockProxy};
 use animus_protocol::security::{canonicalize_json_jcs, sha256_hex, truncate_utf8_bytes};
 use animus_protocol::{DagNodeKind, VarlockProxyConfig};
@@ -343,4 +345,246 @@ fn prop_sanitize_identifier_total_and_path_safe() {
         assert!(!out.contains(".."), "case {case}: '..' in '{out}'");
         assert!(!out.contains('\0'), "case {case}: NUL in '{out}'");
     }
+}
+
+/// Property 7 (Regression + Counterexample Fix):
+/// Refreshing an existing key in `IdempotencyStore` MUST NOT cause head-of-line TTL blocking
+/// that leaks expired entries as `Replay` or `FingerprintMismatch`.
+#[test]
+fn prop_idempotency_refresh_no_head_of_line_expiry_leak() {
+    // Explicit head-of-line refresh counterexample:
+    // A stored at t=0, B at t=2, A refreshed at t=5 (ttl=10s).
+    // At t=13, B expired at t=12 while A is live until t=15.
+    let ttl = Duration::from_secs(10);
+    let t0 = Instant::now();
+    let mut store = IdempotencyStore::new(8, ttl);
+    store.store("A".to_string(), "fp-a".to_string(), 200, b"a1".to_vec(), t0);
+    store.store(
+        "B".to_string(),
+        "fp-b".to_string(),
+        200,
+        b"b1".to_vec(),
+        t0 + Duration::from_secs(2),
+    );
+    store.store(
+        "A".to_string(),
+        "fp-a".to_string(),
+        200,
+        b"a2".to_vec(),
+        t0 + Duration::from_secs(5),
+    );
+
+    let t13 = t0 + Duration::from_secs(13);
+    assert_eq!(
+        store.check("B", "fp-b", t13),
+        IdempotencyLookup::New,
+        "head-of-line refresh leaked expired entry B at t=13"
+    );
+    assert_eq!(
+        store.check("A", "fp-a", t13),
+        IdempotencyLookup::Replay {
+            status_code: 200,
+            body: b"a2".to_vec(),
+        },
+        "refreshed entry A must remain live at t=13"
+    );
+    assert_eq!(
+        store.check("A", "fp-a", t0 + Duration::from_secs(15)),
+        IdempotencyLookup::New,
+        "refreshed entry A must expire at t=15"
+    );
+
+    // Randomized refresh/expiry workload with hot keys repeatedly refreshed ahead of cold keys.
+    let mut rng = Rng::new(0xA11C_E5E0_0007);
+    let rand_ttl = Duration::from_millis(20);
+    let mut rand_store = IdempotencyStore::new(16, rand_ttl);
+    let mut truth: HashMap<String, (String, u16, Vec<u8>, Instant)> = HashMap::new();
+    let mut now = Instant::now();
+    let key_pool: Vec<String> = (0..8).map(|i| format!("k{i}")).collect();
+
+    for step in 0..2_000usize {
+        match rng.gen_range(10) {
+            0..=4 => {
+                // Bias half the writes toward k0/k1 to heavily exercise refresh & queue compaction.
+                let idx = if rng.gen_range(2) == 0 {
+                    rng.gen_range(2)
+                } else {
+                    rng.gen_range(key_pool.len())
+                };
+                let k = key_pool[idx].clone();
+                let fp = format!("fp-{}", rng.gen_range(3));
+                let status = 200u16 + (rng.gen_range(4) as u16);
+                let body = format!("payload-{step}").into_bytes();
+                rand_store.store(k.clone(), fp.clone(), status, body.clone(), now);
+                truth.insert(k, (fp, status, body, now));
+            }
+            5..=7 => {
+                let k = &key_pool[rng.gen_range(key_pool.len())];
+                let fp = format!("fp-{}", rng.gen_range(3));
+                let actual = rand_store.check(k, &fp, now);
+                let expected = match truth.get(k) {
+                    Some((tfp, status, body, stored_at))
+                        if now.saturating_duration_since(*stored_at) < rand_ttl =>
+                    {
+                        if tfp == &fp {
+                            IdempotencyLookup::Replay {
+                                status_code: *status,
+                                body: body.clone(),
+                            }
+                        } else {
+                            IdempotencyLookup::FingerprintMismatch
+                        }
+                    }
+                    _ => IdempotencyLookup::New,
+                };
+                assert_eq!(
+                    actual, expected,
+                    "step {step}: expiry/refresh mismatch for key '{k}'"
+                );
+            }
+            _ => {
+                now += Duration::from_millis(rng.gen_range(12) as u64);
+            }
+        }
+    }
+
+    // Zero-panic Duration::MAX and immediate-expiry Duration::ZERO checks.
+    let mut max_store = IdempotencyStore::new(2, Duration::MAX);
+    max_store.store("m".to_string(), "fp".to_string(), 200, b"ok".to_vec(), now);
+    assert_eq!(
+        max_store.check("m", "fp", now + Duration::from_secs(3600)),
+        IdempotencyLookup::Replay {
+            status_code: 200,
+            body: b"ok".to_vec(),
+        }
+    );
+
+    let mut zero_store = IdempotencyStore::new(2, Duration::ZERO);
+    zero_store.store("z".to_string(), "fp".to_string(), 200, b"no".to_vec(), now);
+    assert_eq!(zero_store.check("z", "fp", now), IdempotencyLookup::New);
+}
+
+/// Property 8 (Regression + Counterexample Fix):
+/// `AuditHashChain` length-prefixed framing prevents delimiter-injection collisions across
+/// arbitrary `|`-containing splits, rejects empty slices, and rejects any record after `seq == u64::MAX`.
+#[test]
+fn prop_audit_hash_chain_no_delimiter_injection_and_seq_max_rejection() {
+    // 1. Empty slice MUST be rejected (anti-vacuous-truth).
+    assert!(!AuditHashChain::verify_slice(std::iter::empty()));
+
+    // 2. Explicit delimiter-injection counterexamples MUST NOT collide.
+    let zero_prev = [0u8; 48];
+    let d_ab_c = AuditHashChain::compute_digest(1, &zero_prev, "2026", "a|b", "c");
+    let d_a_bc = AuditHashChain::compute_digest(1, &zero_prev, "2026", "a", "b|c");
+    let d_ts_split = AuditHashChain::compute_digest(1, &zero_prev, "2026|a", "b", "c");
+    assert_ne!(d_ab_c, d_a_bc, "delimiter injection collision: op vs detail");
+    assert_ne!(d_ab_c, d_ts_split, "delimiter injection collision: ts vs op");
+    assert_ne!(
+        d_a_bc, d_ts_split,
+        "delimiter injection collision: ts vs detail"
+    );
+
+    let p_left = AuditHashChain::compute_digest(1, &zero_prev, "|", "", "");
+    let p_mid = AuditHashChain::compute_digest(1, &zero_prev, "", "|", "");
+    let p_right = AuditHashChain::compute_digest(1, &zero_prev, "", "", "|");
+    assert_ne!(p_left, p_mid);
+    assert_ne!(p_mid, p_right);
+    assert_ne!(p_left, p_right);
+
+    // 3. Randomized `|`-containing splits across 1,000 cases.
+    let mut rng = Rng::new(0xA11C_E5E0_0008);
+    for case in 0..1_000usize {
+        let a = rng.gen_ascii_token(0, 8);
+        let b = rng.gen_ascii_token(0, 8);
+        let c = rng.gen_ascii_token(0, 8);
+        let d = rng.gen_ascii_token(0, 8);
+        let seq = (case as u64) + 1;
+
+        let ab = format!("{a}|{b}");
+        let bc = format!("{b}|{c}");
+        let cd = format!("{c}|{d}");
+
+        let h1 = AuditHashChain::compute_digest(seq, &zero_prev, &a, &bc, &d);
+        let h2 = AuditHashChain::compute_digest(seq, &zero_prev, &a, &b, &cd);
+        let h3 = AuditHashChain::compute_digest(seq, &zero_prev, &ab, &c, &d);
+        assert_ne!(
+            h1, h2,
+            "case {case}: collision between ({a:?}, {bc:?}, {d:?}) and ({a:?}, {b:?}, {cd:?})"
+        );
+        assert_ne!(
+            h1, h3,
+            "case {case}: collision between ({a:?}, {bc:?}, {d:?}) and ({ab:?}, {c:?}, {d:?})"
+        );
+        assert_ne!(
+            h2, h3,
+            "case {case}: collision between ({a:?}, {b:?}, {cd:?}) and ({ab:?}, {c:?}, {d:?})"
+        );
+    }
+
+    // Verify verify_slice accepts a chain with `|` payloads and rejects delimiter-shifted tampering.
+    let mut chain = AuditHashChain::new();
+    let rec = chain.append("2026-12-05T00:00:00Z", "a|b", "c");
+    assert!(AuditHashChain::verify_slice([(
+        rec.seq,
+        rec.prev_hash_hex.as_str(),
+        rec.entry_hash_hex.as_str(),
+        "2026-12-05T00:00:00Z",
+        "a|b",
+        "c",
+    )]));
+    assert!(!AuditHashChain::verify_slice([(
+        rec.seq,
+        rec.prev_hash_hex.as_str(),
+        rec.entry_hash_hex.as_str(),
+        "2026-12-05T00:00:00Z",
+        "a",
+        "b|c",
+    )]));
+
+    // 4. Sequence overflow rejection: any record following `seq == u64::MAX` MUST fail verification.
+    let zero_hex = "0".repeat(96);
+    let mut tail_chain =
+        AuditHashChain::from_tail(u64::MAX - 2, &zero_hex).expect("valid tail anchor");
+    let d_penult = tail_chain.append("2026-12-05T00:00:00Z", "step", "penultimate");
+    let d_max = tail_chain.append("2026-12-05T00:00:01Z", "step", "max");
+    let d_overflow = tail_chain.append("2026-12-05T00:00:02Z", "step", "overflow");
+    assert_eq!(d_penult.seq, u64::MAX - 1);
+    assert_eq!(d_max.seq, u64::MAX);
+    assert_eq!(d_overflow.seq, u64::MAX);
+
+    let r_penult = (
+        d_penult.seq,
+        d_penult.prev_hash_hex.as_str(),
+        d_penult.entry_hash_hex.as_str(),
+        "2026-12-05T00:00:00Z",
+        "step",
+        "penultimate",
+    );
+    let r_max = (
+        d_max.seq,
+        d_max.prev_hash_hex.as_str(),
+        d_max.entry_hash_hex.as_str(),
+        "2026-12-05T00:00:01Z",
+        "step",
+        "max",
+    );
+    let r_overflow = (
+        d_overflow.seq,
+        d_overflow.prev_hash_hex.as_str(),
+        d_overflow.entry_hash_hex.as_str(),
+        "2026-12-05T00:00:02Z",
+        "step",
+        "overflow",
+    );
+
+    assert!(AuditHashChain::verify_slice([r_penult, r_max]));
+    assert!(AuditHashChain::verify_slice([r_max]));
+    assert!(
+        !AuditHashChain::verify_slice([r_max, r_overflow]),
+        "verify_slice accepted record following seq == u64::MAX"
+    );
+    assert!(
+        !AuditHashChain::verify_slice([r_penult, r_max, r_overflow]),
+        "verify_slice accepted overflowed sequence at tail"
+    );
 }

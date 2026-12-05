@@ -98,8 +98,9 @@ impl LatencyHistogram {
 
 /// True recursive SHA-384 tamper-evident audit hash chain head.
 ///
-/// Every entry links directly to the cryptographic digest of its predecessor:
-/// `H_n = SHA-384(seq_be || "|" || prev_hash_48b || "|" || ts || "|" || op || "|" || detail)`.
+/// Every entry links directly to the cryptographic digest of its predecessor using canonical
+/// length-prefixed framing for variable-length fields:
+/// `H_n = SHA-384(seq_be || prev_hash_48b || len(ts)_be || ts || len(op)_be || op || len(detail)_be || detail)`.
 #[derive(Debug, Clone)]
 pub struct AuditHashChain {
     next_seq: u64,
@@ -155,7 +156,8 @@ impl AuditHashChain {
         }
     }
 
-    /// Computes raw 48-byte SHA-384 digest without intermediate `format!` allocations.
+    /// Computes raw 48-byte SHA-384 digest without intermediate `format!` allocations,
+    /// length-prefixing each variable-length field to prevent delimiter-injection collisions.
     pub fn compute_digest(
         seq: u64,
         prev_hash: &[u8; 48],
@@ -165,14 +167,11 @@ impl AuditHashChain {
     ) -> [u8; 48] {
         let mut hasher = Sha384::new();
         hasher.update(seq.to_be_bytes());
-        hasher.update(b"|");
         hasher.update(prev_hash);
-        hasher.update(b"|");
-        hasher.update(timestamp.as_bytes());
-        hasher.update(b"|");
-        hasher.update(op.as_bytes());
-        hasher.update(b"|");
-        hasher.update(detail.as_bytes());
+        for field in [timestamp, op, detail] {
+            hasher.update((field.len() as u64).to_be_bytes());
+            hasher.update(field.as_bytes());
+        }
         let out = hasher.finalize();
         let mut bytes = [0u8; 48];
         bytes.copy_from_slice(&out);
@@ -187,8 +186,12 @@ impl AuditHashChain {
     {
         let mut expected_prev = [0u8; 48];
         let mut expected_seq: Option<u64> = None;
+        let mut seq_exhausted = false;
         let mut count = 0usize;
         for (seq, prev_hex, entry_hex, ts, op, detail) in records {
+            if seq_exhausted {
+                return false;
+            }
             let Some(prev_bytes) = decode_hex_48(prev_hex) else {
                 return false;
             };
@@ -211,7 +214,10 @@ impl AuditHashChain {
                 return false;
             }
             expected_prev = entry_bytes;
-            expected_seq = Some(seq.saturating_add(1));
+            match seq.checked_add(1) {
+                Some(next) => expected_seq = Some(next),
+                None => seq_exhausted = true,
+            }
             count += 1;
         }
         count > 0

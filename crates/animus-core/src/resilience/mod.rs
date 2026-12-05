@@ -237,8 +237,10 @@ impl AdaptiveLimiter {
         let effective_limit = match priority {
             RequestPriority::Critical => self.max_limit,
             RequestPriority::Interactive => cur_limit,
-            RequestPriority::Background => (cur_limit * 9 / 10).max(self.min_limit),
-            RequestPriority::Bulk => (cur_limit * 3 / 4).max(self.min_limit),
+            RequestPriority::Background => {
+                ((cur_limit as u128 * 9 / 10) as usize).max(self.min_limit)
+            }
+            RequestPriority::Bulk => ((cur_limit as u128 * 3 / 4) as usize).max(self.min_limit),
         };
         let mut cur = self.inflight.load(Ordering::Acquire);
         let acquired = loop {
@@ -286,16 +288,19 @@ impl AdaptiveLimiter {
             }
         }
 
-        // Update EWMA RTT (alpha = 1/8).
+        // Update EWMA RTT (alpha = 1/8) using u128 to avoid overflow on large RTT samples.
         let prev_ewma = self.ewma_rtt_us.load(Ordering::Relaxed);
         let next_ewma = if prev_ewma == 0 {
             rtt_us
         } else {
-            (prev_ewma * 7 + rtt_us) / 8
+            ((u128::from(prev_ewma) * 7 + u128::from(rtt_us)) / 8) as u64
         };
         self.ewma_rtt_us.store(next_ewma, Ordering::Relaxed);
 
-        let count = self.sample_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let count = self
+            .sample_counter
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
         let adjust_limit = |f: fn(usize, usize, usize) -> usize| {
             let mut cur = self.limit.load(Ordering::Acquire);
             loop {
@@ -315,11 +320,11 @@ impl AdaptiveLimiter {
             }
         };
         if overloaded {
-            adjust_limit(|cur, min_l, _| (cur * 3 / 4).max(min_l));
+            adjust_limit(|cur, min_l, _| ((cur as u128 * 3 / 4) as usize).max(min_l));
         } else if count % 16 == 0 {
             let min_rtt = self.min_rtt_us.load(Ordering::Relaxed);
             if min_rtt < u64::MAX && next_ewma > min_rtt.saturating_mul(2).max(1_000) {
-                adjust_limit(|cur, min_l, _| (cur * 3 / 4).max(min_l));
+                adjust_limit(|cur, min_l, _| ((cur as u128 * 3 / 4) as usize).max(min_l));
             } else {
                 adjust_limit(|cur, _, max_l| cur.saturating_add(1).min(max_l));
             }
@@ -449,7 +454,8 @@ struct IdempotencyEntry {
     fingerprint: String,
     status_code: u16,
     body: Vec<u8>,
-    expires_at: Instant,
+    stored_at: Instant,
+    generation: u64,
 }
 
 /// Bounded TTL idempotency store preventing duplicate side effects on mutating API retries.
@@ -457,8 +463,9 @@ struct IdempotencyEntry {
 pub struct IdempotencyStore {
     max_entries: usize,
     ttl: Duration,
+    next_generation: u64,
     entries: HashMap<String, IdempotencyEntry>,
-    order: VecDeque<String>,
+    order: VecDeque<(String, u64)>,
 }
 
 impl IdempotencyStore {
@@ -466,6 +473,7 @@ impl IdempotencyStore {
         Self {
             max_entries: max_entries.max(1),
             ttl,
+            next_generation: 0,
             entries: HashMap::new(),
             order: VecDeque::new(),
         }
@@ -474,6 +482,14 @@ impl IdempotencyStore {
     /// Checks whether `key` has already been processed with `fingerprint`.
     pub fn check(&mut self, key: &str, fingerprint: &str, now: Instant) -> IdempotencyLookup {
         self.evict_expired(now);
+        let expired = self
+            .entries
+            .get(key)
+            .is_some_and(|entry| self.is_expired(entry.stored_at, now));
+        if expired {
+            self.entries.remove(key);
+            return IdempotencyLookup::New;
+        }
         match self.entries.get(key) {
             None => IdempotencyLookup::New,
             Some(entry) => {
@@ -499,39 +515,65 @@ impl IdempotencyStore {
         now: Instant,
     ) {
         self.evict_expired(now);
+        if self.ttl.is_zero() {
+            self.entries.remove(&key);
+            return;
+        }
         if !self.entries.contains_key(&key) {
             while self.entries.len() >= self.max_entries {
-                if let Some(oldest) = self.order.pop_front() {
-                    self.entries.remove(&oldest);
-                } else {
+                let Some((oldest_key, oldest_gen)) = self.order.pop_front() else {
                     break;
+                };
+                let is_live = self
+                    .entries
+                    .get(&oldest_key)
+                    .is_some_and(|entry| entry.generation == oldest_gen);
+                if is_live {
+                    self.entries.remove(&oldest_key);
                 }
             }
-            self.order.push_back(key.clone());
         }
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = self.next_generation;
+        self.order.push_back((key.clone(), generation));
         self.entries.insert(
             key,
             IdempotencyEntry {
                 fingerprint,
                 status_code,
                 body,
-                expires_at: now + self.ttl,
+                stored_at: now,
+                generation,
             },
         );
+        if self.order.len() > self.max_entries.saturating_mul(2) {
+            self.order.retain(|(k, g)| {
+                self.entries
+                    .get(k)
+                    .is_some_and(|entry| entry.generation == *g)
+            });
+        }
+    }
+
+    fn is_expired(&self, stored_at: Instant, now: Instant) -> bool {
+        now.saturating_duration_since(stored_at) >= self.ttl
     }
 
     fn evict_expired(&mut self, now: Instant) {
-        while let Some(front_key) = self.order.front() {
-            let expired = self
-                .entries
-                .get(front_key)
-                .map_or(true, |e| e.expires_at <= now);
-            if expired {
-                if let Some(k) = self.order.pop_front() {
-                    self.entries.remove(&k);
+        while let Some((front_key, front_gen)) = self.order.front() {
+            match self.entries.get(front_key) {
+                Some(entry) if entry.generation == *front_gen => {
+                    if self.is_expired(entry.stored_at, now) {
+                        if let Some((k, _)) = self.order.pop_front() {
+                            self.entries.remove(&k);
+                        }
+                    } else {
+                        break;
+                    }
                 }
-            } else {
-                break;
+                _ => {
+                    self.order.pop_front();
+                }
             }
         }
     }
