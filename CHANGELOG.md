@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-05
+
+### Added & Changed
+- **Pure Rust 120fps GPUI Desktop Workbench (`crates/animus-ui-gpui`)**: Shipped the native GPUI desktop command workbench directly sharing `animus-protocol` types with 6 interlinked live visualization views (Field & Living Mitosis Topology, 4-Layer Cognitive Memory Inspector, Multi-ACP Workbench, DAG & Self-PR Evolution Pipeline, Inline Diff Approvals & Tier 1 `CardSchema` Renderer, Security/Cipher & Observability Console), Obsidian Dark & Warm Ceramic Light dual themes, and a bilingual `Cmd+K` command palette.
+- **macOS GPUI Release Bundle & Background Auto-Updater**: Updated `.github/workflows/release.yml` to build and sign the native GPUI `Animus.app` on `macos-15` (`aarch64-apple-darwin`) via `scripts/bundle-gpui-macos-app.sh`, and added `scripts/animus-autoupdate-macos.sh` with a macOS `LaunchAgent` (`wiki.veritas.animus.autoupdate`) for verified automatic updates with atomic rollback.
+- **39-Principle Engineering Hardening, 10x–66x Hotspot Optimizations & Zero-Entropy Consolidation**: Added `crates/animus-core/src/resilience.rs` (I/O vs CPU admission control, lock-free adaptive rate limiting, latency percentiles, backpressure), `crates/animus-protocol/src/feature_flags.rs`, `web/app/src/worker/lib/effect-result.ts`, 90-pair WCAG AA contrast tests, large-scale `--release` stress test suites (`10k` causal edges, `50k` audit/SSE events, `10k` diff lines, `100k` palette queries), and SSOT consolidation across `animus-protocol`.
+
 ## [0.5.0] - 2026-12-04
 
 ### Changed & Fixed
