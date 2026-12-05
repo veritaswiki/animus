@@ -24,6 +24,9 @@ const EXTERNAL_PROVIDER_TIMEOUT: Duration = Duration::from_secs(300);
 /// Maximum stderr bytes retained per external provider turn to keep memory bounded.
 const MAX_EXTERNAL_STDERR_BYTES: usize = 65_536;
 
+/// Maximum accumulated stdout response bytes retained per external provider turn (4 MiB).
+const MAX_EXTERNAL_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
 /// Outcome of a single external provider or routed session prompt turn.
 #[derive(Debug, Clone)]
 pub struct ExternalTurnOutcome {
@@ -272,9 +275,9 @@ pub async fn execute_external_provider_turn(
                 if n == 0 {
                     break;
                 }
-                let remaining = MAX_EXTERNAL_STDERR_BYTES.saturating_sub(collected.len());
-                if remaining > 0 {
-                    collected.extend_from_slice(&buf[..n.min(remaining)]);
+                let take_len = n.min(MAX_EXTERNAL_STDERR_BYTES.saturating_sub(collected.len()));
+                if let Some(slice) = buf.get(..take_len).filter(|s| !s.is_empty()) {
+                    collected.extend_from_slice(slice);
                 }
             }
             collected
@@ -293,6 +296,7 @@ pub async fn execute_external_provider_turn(
     let turn_id = format!("{session_id}:turn-{turn}");
     let mut thinking_collapsed = false;
     let mut response_text = String::new();
+    let mut response_truncated = false;
     let mut utf8_carry = Vec::new();
     let mut buf = [0u8; 4096];
     let mut cancelled = false;
@@ -320,18 +324,35 @@ pub async fn execute_external_provider_turn(
                 match res {
                     Ok(0) => break,
                     Ok(n) => {
-                        let chunk = decode_utf8_stream_chunk(&mut utf8_carry, &buf[..n]);
+                        let Some(raw_chunk) = buf.get(..n) else {
+                            continue;
+                        };
+                        let chunk = decode_utf8_stream_chunk(&mut utf8_carry, raw_chunk);
                         if !chunk.is_empty() {
-                            if !thinking_collapsed {
-                                thinking_collapsed = true;
-                                emit_external_thinking_summary(state, session_id, &turn_id, provider, started);
+                            let remaining =
+                                MAX_EXTERNAL_RESPONSE_BYTES.saturating_sub(response_text.len());
+                            let bounded = truncate_utf8_prefix(&chunk, remaining);
+                            if !bounded.is_empty() {
+                                if !thinking_collapsed {
+                                    thinking_collapsed = true;
+                                    emit_external_thinking_summary(state, session_id, &turn_id, provider, started);
+                                }
+                                response_text.push_str(bounded);
+                                state.emit_event(DaemonStreamEvent::TextDelta {
+                                    session_id: session_id.to_string(),
+                                    turn,
+                                    delta: bounded.to_string(),
+                                });
                             }
-                            response_text.push_str(&chunk);
-                            state.emit_event(DaemonStreamEvent::TextDelta {
-                                session_id: session_id.to_string(),
-                                turn,
-                                delta: chunk,
-                            });
+                            if bounded.len() < chunk.len() && !response_truncated {
+                                response_truncated = true;
+                                tracing::warn!(
+                                    session_id = %session_id,
+                                    provider = %provider,
+                                    max_bytes = MAX_EXTERNAL_RESPONSE_BYTES,
+                                    "external provider stdout exceeded response cap; truncating further output"
+                                );
+                            }
                         }
                     }
                     Err(err) => {
@@ -346,16 +367,18 @@ pub async fn execute_external_provider_turn(
     if !cancelled && !timed_out && read_error.is_none() && !utf8_carry.is_empty() {
         let tail = String::from_utf8_lossy(&utf8_carry).into_owned();
         utf8_carry.clear();
-        if !tail.is_empty() {
+        let remaining = MAX_EXTERNAL_RESPONSE_BYTES.saturating_sub(response_text.len());
+        let bounded = truncate_utf8_prefix(&tail, remaining);
+        if !bounded.is_empty() {
             if !thinking_collapsed {
                 thinking_collapsed = true;
                 emit_external_thinking_summary(state, session_id, &turn_id, provider, started);
             }
-            response_text.push_str(&tail);
+            response_text.push_str(bounded);
             state.emit_event(DaemonStreamEvent::TextDelta {
                 session_id: session_id.to_string(),
                 turn,
-                delta: tail,
+                delta: bounded.to_string(),
             });
         }
     }
@@ -534,7 +557,10 @@ fn decode_utf8_stream_chunk(carry: &mut Vec<u8>, incoming: &[u8]) -> String {
             Err(err) => {
                 let valid_up_to = err.valid_up_to();
                 if valid_up_to > 0 {
-                    if let Ok(valid) = std::str::from_utf8(&carry[..valid_up_to]) {
+                    if let Some(valid) = carry
+                        .get(..valid_up_to)
+                        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    {
                         out.push_str(valid);
                     }
                     carry.drain(..valid_up_to);
@@ -553,6 +579,18 @@ fn decode_utf8_stream_chunk(carry: &mut Vec<u8>, incoming: &[u8]) -> String {
     out
 }
 
+/// Truncates `text` to at most `max_bytes` along a valid UTF-8 character boundary.
+fn truncate_utf8_prefix(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.get(..end).unwrap_or("")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,5 +607,33 @@ mod tests {
         }
         assert!(carry.is_empty());
         assert_eq!(out, full);
+    }
+
+    #[test]
+    fn decode_utf8_stream_chunk_handles_malformed_and_truncated_sequences() {
+        let mut carry = Vec::new();
+        // Valid ASCII + invalid lone byte 0xFF + first 2 bytes of '你' (0xE4, 0xBD, 0xA0)
+        let part1 = decode_utf8_stream_chunk(&mut carry, &[b'o', b'k', 0xFF, 0xE4, 0xBD]);
+        assert_eq!(part1, "ok\u{FFFD}");
+        assert_eq!(carry, vec![0xE4, 0xBD]);
+
+        // Completing byte 0xA0 finishes '你', followed by invalid 0x80 and valid '!'
+        let part2 = decode_utf8_stream_chunk(&mut carry, &[0xA0, 0x80, b'!']);
+        assert_eq!(part2, "你\u{FFFD}!");
+        assert!(carry.is_empty());
+    }
+
+    #[test]
+    fn truncate_utf8_prefix_respects_multibyte_cjk_boundaries() {
+        let text = "你好世界"; // 4 chars * 3 bytes = 12 bytes
+        assert_eq!(truncate_utf8_prefix(text, 0), "");
+        assert_eq!(truncate_utf8_prefix(text, 1), "");
+        assert_eq!(truncate_utf8_prefix(text, 2), "");
+        assert_eq!(truncate_utf8_prefix(text, 3), "你");
+        assert_eq!(truncate_utf8_prefix(text, 4), "你");
+        assert_eq!(truncate_utf8_prefix(text, 5), "你");
+        assert_eq!(truncate_utf8_prefix(text, 6), "你好");
+        assert_eq!(truncate_utf8_prefix(text, 12), "你好世界");
+        assert_eq!(truncate_utf8_prefix(text, 100), "你好世界");
     }
 }

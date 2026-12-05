@@ -161,7 +161,8 @@ pub async fn dispatch_locus_goal(
     }
     state.noema.touch_locus_heartbeat(locus_id).await;
 
-    let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let short_uuid = uuid::Uuid::new_v4().simple().to_string();
+    let short_id = short_uuid.get(..8).unwrap_or(short_uuid.as_str());
     let sess = state
         .create_session_with_provider(
             Some(format!("locus-{locus_id}-{short_id}")),

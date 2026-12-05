@@ -190,7 +190,8 @@ pub async fn rebuild_agent_card_cache(state: &Arc<DaemonState>) -> Result<bool, 
             DaemonError::Internal(format!("AgentCard rebuild failed: {}", e.message))
         })?;
         let body_str = serde_json::to_string(&card)?;
-        let etag = format!("\"{}\"", &sha256_hex(body_str.as_bytes())[..16]);
+        let digest = sha256_hex(body_str.as_bytes());
+        let etag = format!("\"{}\"", digest.get(..16).unwrap_or(digest.as_str()));
         rebuilt.insert(
             (base_url, extended),
             CachedAgentCard {

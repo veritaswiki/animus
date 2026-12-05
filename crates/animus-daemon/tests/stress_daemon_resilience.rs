@@ -2,14 +2,19 @@
 
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
+
 use animus_core::resilience::{
     AdaptiveLimiter, AdmissionController, AuditHashChain, CircuitBreaker, DegradationLevel,
-    LatencyHistogram, RequestPriority,
+    IdempotencyLookup, IdempotencyStore, LatencyHistogram, RequestPriority,
 };
+use animus_daemon::state::OpsAuditEntry;
 use animus_daemon::DaemonState;
 use animus_protocol::{Channel, DaemonStreamEvent, ProfileConfig};
+use chrono::Utc;
 use tempfile::TempDir;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 
 fn stress_scale(release_n: usize, debug_n: usize) -> usize {
     if let Ok(raw) = std::env::var("ANIMUS_STRESS_SCALE") {
@@ -145,5 +150,144 @@ async fn stress_daemon_backpressure_audit_chain_and_resilience(
         p95,
         p99
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_multi_session_sse_audit_idempotency_and_cancel_stability(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let spec = Channel::Dev.spec(tmp.path());
+    let mut config = ProfileConfig::default();
+    config.channel.mode = Channel::Dev;
+    let state = Arc::new(DaemonState::new(spec, config, None)?);
+
+    let sessions = 8usize;
+    let expected_events = sessions * 3;
+    let mut rx_a = state.event_tx.subscribe();
+    let mut rx_b = state.event_tx.subscribe();
+
+    let idempotency = Arc::new(tokio::sync::Mutex::new(IdempotencyStore::new(
+        256,
+        Duration::from_secs(60),
+    )));
+
+    // 1. Concurrent multi-session SSE broadcasts + ops_audit_chain + idempotency mutations.
+    let mut handles = Vec::with_capacity(sessions);
+    for idx in 0..sessions {
+        let st = Arc::clone(&state);
+        let idem = Arc::clone(&idempotency);
+        handles.push(tokio::spawn(async move {
+            let sid = format!("sess-conc-{idx}");
+            let turn_id = format!("{sid}:turn-1");
+
+            st.emit_thinking_delta(
+                sid.clone(),
+                turn_id.clone(),
+                Some("Planning".to_string()),
+                format!("step {idx}"),
+                idx as u64,
+            );
+            st.emit_thinking_summary(
+                sid.clone(),
+                turn_id,
+                format!("Planned {idx}"),
+                (idx as u64) + 5,
+                12,
+            );
+            st.emit_event(DaemonStreamEvent::TextDelta {
+                session_id: sid.clone(),
+                turn: 1,
+                delta: format!("output-{idx}"),
+            });
+
+            st.record_ops_audit(OpsAuditEntry {
+                timestamp: Utc::now(),
+                channel: st.spec.channel,
+                op: format!("ops.concurrent.{idx}"),
+                accepted: true,
+                detail: format!("concurrent audit {idx}"),
+            })
+            .await;
+
+            let key = format!("idem-key-{idx}");
+            let fp = format!("fp-{idx}");
+            let now = Instant::now();
+            {
+                let mut guard = idem.lock().await;
+                assert!(matches!(guard.check(&key, &fp, now), IdempotencyLookup::New));
+                guard.store(key.clone(), fp.clone(), 200, b"ok".to_vec(), now);
+                assert!(matches!(
+                    guard.check(&key, &fp, now),
+                    IdempotencyLookup::Replay {
+                        status_code: 200,
+                        ..
+                    }
+                ));
+                assert!(matches!(
+                    guard.check(&key, "other-fp", now),
+                    IdempotencyLookup::FingerprintMismatch
+                ));
+            }
+        }));
+    }
+
+    for h in handles {
+        h.await?;
+    }
+
+    // Both independent subscribers must observe all 24 events cleanly without lag or panic.
+    let mut thinking_deltas = 0usize;
+    let mut thinking_summaries = 0usize;
+    let mut text_deltas = 0usize;
+    for _ in 0..expected_events {
+        let ev_a = tokio::time::timeout(Duration::from_secs(2), rx_a.recv()).await??;
+        let _ev_b = tokio::time::timeout(Duration::from_secs(2), rx_b.recv()).await??;
+        match ev_a {
+            DaemonStreamEvent::ThinkingDelta { .. } => thinking_deltas += 1,
+            DaemonStreamEvent::ThinkingSummary { .. } => thinking_summaries += 1,
+            DaemonStreamEvent::TextDelta { .. } => text_deltas += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(thinking_deltas, sessions);
+    assert_eq!(thinking_summaries, sessions);
+    assert_eq!(text_deltas, sessions);
+
+    // 2. Concurrent cancel-channel registration and signaling without lost termination signals.
+    let mut cancel_rxs = Vec::with_capacity(sessions);
+    for idx in 0..sessions {
+        let sid = format!("sess-cancel-{idx}");
+        let (tx, rx) = watch::channel(false);
+        state
+            .active_external_cancels
+            .write()
+            .await
+            .insert(sid.clone(), tx);
+        cancel_rxs.push((sid, rx));
+    }
+
+    let mut cancel_handles = Vec::with_capacity(sessions);
+    for (sid, _) in &cancel_rxs {
+        let st = Arc::clone(&state);
+        let sid = sid.clone();
+        cancel_handles.push(tokio::spawn(async move {
+            st.cancel_active_external_process(&sid).await
+        }));
+    }
+
+    for h in cancel_handles {
+        assert!(h.await?, "every active session cancel must return true");
+    }
+    for (sid, mut rx) in cancel_rxs {
+        if !*rx.borrow() {
+            tokio::time::timeout(Duration::from_secs(2), rx.changed()).await??;
+        }
+        assert!(
+            *rx.borrow(),
+            "session '{sid}' must observe cancel termination signal"
+        );
+    }
+
     Ok(())
 }

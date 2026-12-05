@@ -86,8 +86,12 @@ pub fn is_loopback_host(host: &str) -> bool {
     if let Some(rest) = trimmed.strip_prefix('[') {
         // IPv6 literal, e.g. `[::1]` or `[::1]:17420`
         if let Some(end) = rest.find(']') {
-            let addr = &rest[..end];
-            let port_part = &rest[end + 1..];
+            let Some(addr) = rest.get(..end) else {
+                return false;
+            };
+            let Some(port_part) = rest.get(end + 1..) else {
+                return false;
+            };
             let valid_port = port_part.is_empty()
                 || port_part
                     .strip_prefix(':')
@@ -162,7 +166,7 @@ pub fn is_valid_traceparent(value: &str) -> bool {
 pub fn generate_traceparent() -> String {
     let trace_id = Uuid::new_v4().simple().to_string();
     let span_full = Uuid::new_v4().simple().to_string();
-    let span_id = &span_full[..16];
+    let span_id = span_full.get(..16).unwrap_or(span_full.as_str());
     format!("00-{trace_id}-{span_id}-01")
 }
 

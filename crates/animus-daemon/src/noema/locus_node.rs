@@ -595,9 +595,7 @@ impl LocusNodeRuntime {
                     let _ = child.wait().await;
                 }
                 let sock = profile_dir.join("run").join("animus-daemon.sock");
-                if sock.exists() {
-                    let _ = std::fs::remove_file(&sock);
-                }
+                let _ = tokio::fs::remove_file(&sock).await;
             }
         }
 

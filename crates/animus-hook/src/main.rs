@@ -4,8 +4,12 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use animus_hook::{dispatch_hook, resolve_hook_channel_spec, DEFAULT_UDS_TIMEOUT_MS};
-use animus_protocol::hook::{generate_antigravity_hooks_json, HookEvent};
+use animus_hook::{
+    dispatch_hook, resolve_hook_channel_spec, DEFAULT_UDS_TIMEOUT_MS, MAX_HOOK_STDIN_BYTES,
+};
+use animus_protocol::hook::{
+    fail_safe_local_response, generate_antigravity_hooks_json, HookEvent, HookInput,
+};
 use animus_protocol::Channel;
 use anyhow::{anyhow, Result};
 use clap::Parser;
@@ -85,15 +89,25 @@ fn main() -> Result<()> {
         }
     };
 
-    let mut stdin_buf = String::new();
-    let _ = std::io::stdin().read_to_string(&mut stdin_buf);
+    let mut raw_stdin = Vec::new();
+    let read_ok = std::io::stdin()
+        .take((MAX_HOOK_STDIN_BYTES + 1) as u64)
+        .read_to_end(&mut raw_stdin)
+        .is_ok();
 
-    let response = dispatch_hook(
-        event,
-        &socket_path,
-        Duration::from_millis(args.timeout_ms),
-        &stdin_buf,
-    );
+    let response = if !read_ok || raw_stdin.len() > MAX_HOOK_STDIN_BYTES {
+        fail_safe_local_response(event, &HookInput::default()).to_json_value()
+    } else {
+        match String::from_utf8(raw_stdin) {
+            Ok(stdin_buf) => dispatch_hook(
+                event,
+                &socket_path,
+                Duration::from_millis(args.timeout_ms),
+                &stdin_buf,
+            ),
+            Err(_) => fail_safe_local_response(event, &HookInput::default()).to_json_value(),
+        }
+    };
 
     println!("{response}");
     Ok(())

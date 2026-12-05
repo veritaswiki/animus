@@ -20,6 +20,12 @@ use animus_protocol::{ensure_path_outside_repo, AcpProviderKind, ChannelSpec, Pr
 /// Default short UDS IPC timeout so a dead/stalled daemon never hangs ACP.
 pub const DEFAULT_UDS_TIMEOUT_MS: u64 = 250;
 
+/// Maximum hook stdin payload accepted by `animus-hook` (256 KiB) to prevent unbounded allocation.
+pub const MAX_HOOK_STDIN_BYTES: usize = 256 * 1024;
+
+/// Maximum UDS HTTP response size accepted from `animus-daemon` (256 KiB) to prevent OOM DoS.
+pub const MAX_UDS_RESPONSE_BYTES: usize = 256 * 1024;
+
 /// Environment variable identifying the calling ACP engine provider (e.g. `antigravity`, `claude-code`).
 pub const ENV_ANIMUS_ACP_PROVIDER: &str = "ANIMUS_ACP_PROVIDER";
 
@@ -209,8 +215,14 @@ pub fn post_hook_over_uds_with_context(
 
     let mut raw_resp = Vec::with_capacity(1024);
     stream
+        .take((MAX_UDS_RESPONSE_BYTES + 1) as u64)
         .read_to_end(&mut raw_resp)
         .map_err(|e| format!("uds read: {e}"))?;
+    if raw_resp.len() > MAX_UDS_RESPONSE_BYTES {
+        return Err(format!(
+            "uds response exceeded maximum allowed size of {MAX_UDS_RESPONSE_BYTES} bytes"
+        ));
+    }
 
     parse_http_json_response(&raw_resp)
 }
@@ -220,7 +232,10 @@ fn parse_http_json_response(raw: &[u8]) -> Result<serde_json::Value, String> {
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| "malformed HTTP response over UDS".to_string())?;
-    let headers = std::str::from_utf8(&raw[..header_end]).map_err(|e| e.to_string())?;
+    let header_bytes = raw
+        .get(..header_end)
+        .ok_or_else(|| "malformed HTTP headers over UDS".to_string())?;
+    let headers = std::str::from_utf8(header_bytes).map_err(|e| e.to_string())?;
     let status_line = headers.lines().next().unwrap_or_default();
     let status_code = status_line
         .split_whitespace()
@@ -231,7 +246,12 @@ fn parse_http_json_response(raw: &[u8]) -> Result<serde_json::Value, String> {
         return Err(format!("daemon returned HTTP {status_code}"));
     }
 
-    let body_slice = &raw[header_end + 4..];
+    let body_start = header_end
+        .checked_add(4)
+        .ok_or_else(|| "malformed HTTP header boundary".to_string())?;
+    let body_slice = raw
+        .get(body_start..)
+        .ok_or_else(|| "malformed HTTP body boundary".to_string())?;
     let is_chunked = headers.lines().any(|line| {
         let lc = line.to_ascii_lowercase();
         lc.starts_with("transfer-encoding:") && lc.contains("chunked")
@@ -251,26 +271,53 @@ fn parse_http_json_response(raw: &[u8]) -> Result<serde_json::Value, String> {
 
 fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
+    let mut saw_terminator = false;
     while let Some(crlf) = input.windows(2).position(|w| w == b"\r\n") {
-        let size_str = std::str::from_utf8(&input[..crlf])
+        let size_bytes = input
+            .get(..crlf)
+            .ok_or_else(|| "malformed chunk size header".to_string())?;
+        let size_str = std::str::from_utf8(size_bytes)
             .map_err(|e| e.to_string())?
             .split(';')
             .next()
             .unwrap_or_default()
             .trim();
         let size = usize::from_str_radix(size_str, 16).map_err(|e| format!("chunk size: {e}"))?;
-        input = &input[crlf + 2..];
+        let after_crlf = crlf
+            .checked_add(2)
+            .ok_or_else(|| "chunk header offset overflow".to_string())?;
+        input = input
+            .get(after_crlf..)
+            .ok_or_else(|| "truncated chunk header".to_string())?;
         if size == 0 {
+            saw_terminator = true;
             break;
         }
-        if input.len() < size {
-            return Err("truncated chunked body".to_string());
+        let next_len = out
+            .len()
+            .checked_add(size)
+            .ok_or_else(|| "chunked body size overflow".to_string())?;
+        if next_len > MAX_UDS_RESPONSE_BYTES {
+            return Err(format!(
+                "decoded chunked body exceeded maximum allowed size of {MAX_UDS_RESPONSE_BYTES} bytes"
+            ));
         }
-        out.extend_from_slice(&input[..size]);
-        input = &input[size..];
-        if input.starts_with(b"\r\n") {
-            input = &input[2..];
+        let chunk = input
+            .get(..size)
+            .ok_or_else(|| "truncated chunked body".to_string())?;
+        out.extend_from_slice(chunk);
+        input = input
+            .get(size..)
+            .ok_or_else(|| "truncated chunked body".to_string())?;
+        if !input.starts_with(b"\r\n") {
+            return Err("missing CRLF after chunk payload".to_string());
         }
+        input = input
+            .get(2..)
+            .ok_or_else(|| "truncated chunk CRLF".to_string())?;
+    }
+    if !saw_terminator {
+        return Err("truncated chunked body: missing terminating 0-size chunk".to_string());
     }
     Ok(out)
 }
@@ -554,5 +601,114 @@ mod tests {
         .expect("UDS hook with NOEMA locus header should succeed");
         handle.join().unwrap();
         assert_eq!(out["decision"], "allow");
+    }
+
+    #[test]
+    fn oversized_uds_response_falls_back_fail_safely() {
+        let dir = tempfile::Builder::new()
+            .prefix("ah-oversize-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock_path = dir.path().join("oversize.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let handle = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let _ = read_full_http_request(&mut conn);
+            let big_body = "x".repeat(MAX_UDS_RESPONSE_BYTES + 1024);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                big_body.len(),
+                big_body
+            );
+            let _ = conn.write_all(resp.as_bytes());
+            let _ = conn.flush();
+        });
+
+        let out = dispatch_hook(
+            HookEvent::Stop,
+            &sock_path,
+            Duration::from_millis(500),
+            r#"{"terminationReason":"NO_TOOL_CALL","continuationActive":false}"#,
+        );
+        handle.join().unwrap();
+        assert_eq!(out["decision"], "allow");
+    }
+
+    #[test]
+    fn decode_chunked_body_rejects_malformed_and_oversized_frames() {
+        // Valid chunked payload succeeds.
+        let valid = b"5\r\n{\"a\":\r\n2\r\n1}\r\n0\r\n\r\n";
+        let decoded = decode_chunked_body(valid).expect("valid chunked stream should decode");
+        assert_eq!(decoded, br#"{"a":1}"#);
+
+        // Truncated chunked body without 0\r\n terminator must fail.
+        let missing_term = b"5\r\nhello\r\n";
+        let err = decode_chunked_body(missing_term)
+            .expect_err("missing 0-size terminator must be rejected");
+        assert!(err.contains("missing terminating 0-size chunk"));
+
+        // Missing \r\n after chunk payload must fail.
+        let missing_crlf = b"5\r\nhello0\r\n\r\n";
+        let err = decode_chunked_body(missing_crlf)
+            .expect_err("missing CRLF after chunk payload must be rejected");
+        assert!(err.contains("missing CRLF"));
+
+        // Invalid hex chunk size must fail.
+        let bad_hex = b"ZZZ\r\nhello\r\n0\r\n\r\n";
+        let err = decode_chunked_body(bad_hex).expect_err("invalid hex size must be rejected");
+        assert!(err.contains("chunk size"));
+
+        // Oversized chunked output exceeding MAX_UDS_RESPONSE_BYTES must fail.
+        let oversized_hex = format!("{:x}\r\n", MAX_UDS_RESPONSE_BYTES + 1);
+        let err = decode_chunked_body(oversized_hex.as_bytes())
+            .expect_err("oversized chunked output must be rejected");
+        assert!(err.contains("exceeded maximum allowed size"));
+    }
+
+    #[test]
+    fn hook_hot_path_parsing_and_local_uds_stay_within_latency_budget() {
+        let sample_body = r#"{"decision":"allow","injectSteps":[{"systemMessage":{"systemMessage":"[animus-meter] turn=2 in=512 out=64"}}]}"#;
+        let sample_raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sample_body.len(),
+            sample_body
+        );
+
+        // Warm up allocator / JSON parser once, then assert hot-path parse is well under 2ms.
+        let _ = parse_http_json_response(sample_raw.as_bytes()).unwrap();
+        let start = std::time::Instant::now();
+        let parsed = parse_http_json_response(sample_raw.as_bytes()).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(parsed["decision"], "allow");
+        assert!(
+            elapsed < Duration::from_millis(2),
+            "in-memory HTTP JSON hot-path took {:?}, exceeding <2ms budget",
+            elapsed
+        );
+
+        // Also exercise real local UDS round-trip deterministically.
+        let dir = tempfile::Builder::new()
+            .prefix("ah-lat-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock_path = dir.path().join("latency.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let resp_bytes = sample_raw.into_bytes();
+        let handle = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let _ = read_full_http_request(&mut conn);
+            conn.write_all(&resp_bytes).unwrap();
+            conn.flush().unwrap();
+        });
+
+        let reply = dispatch_hook(
+            HookEvent::PreInvocation,
+            &sock_path,
+            Duration::from_millis(500),
+            r#"{"conversationId":"c-lat","invocationNum":2}"#,
+        );
+        handle.join().unwrap();
+        assert_eq!(reply["decision"], "allow");
     }
 }

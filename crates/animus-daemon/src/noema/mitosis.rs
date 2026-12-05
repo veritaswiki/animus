@@ -53,7 +53,8 @@ impl MitosisHotUpgradeOrchestrator {
         req: MitosisUpgradeRequest,
     ) -> Result<MitosisUpgradeRun, DaemonError> {
         let _mitosis_guard = state.noema.mitosis_lock().lock().await;
-        let run_id = format!("mitosis-{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let run_uuid = Uuid::new_v4().simple().to_string();
+        let run_id = format!("mitosis-{}", run_uuid.get(..12).unwrap_or(run_uuid.as_str()));
         let started_at = Utc::now().to_rfc3339();
         let field_root_id = state.noema.field_root_id().to_string();
 
@@ -111,7 +112,9 @@ impl MitosisHotUpgradeOrchestrator {
             s1,
             format!(
                 "Locked sovereign primary '{primary_locus_id}' at epoch {start_epoch} (prefix={}..)",
-                &initial_prefix_hash[..12.min(initial_prefix_hash.len())]
+                initial_prefix_hash
+                    .get(..12.min(initial_prefix_hash.len()))
+                    .unwrap_or(initial_prefix_hash.as_str())
             ),
         );
         state.noema.record_mitosis_run(run.clone()).await;
@@ -180,9 +183,10 @@ impl MitosisHotUpgradeOrchestrator {
             .build()
             .map_err(|e| DaemonError::Internal(format!("mitosis HTTP client error: {e}")))?;
 
+        let session_uuid = Uuid::new_v4().simple().to_string();
         let session_id = format!(
             "nsrp-mitosis-{}",
-            &Uuid::new_v4().simple().to_string()[..12]
+            session_uuid.get(..12).unwrap_or(session_uuid.as_str())
         );
         let stage34_result: Result<(), DaemonError> = async {
             let now_handshake = Utc::now().to_rfc3339();

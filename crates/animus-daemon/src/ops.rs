@@ -175,8 +175,14 @@ pub async fn execute_ops_action(
                 record_gene_rollback_telemetry(state, &gene_rb.previous_hash, &gene_rb.restored_hash);
                 details.push(format!(
                     "genes {} -> {} ({} verified blobs)",
-                    &gene_rb.previous_hash[..12],
-                    &gene_rb.restored_hash[..12],
+                    gene_rb
+                        .previous_hash
+                        .get(..12)
+                        .unwrap_or(gene_rb.previous_hash.as_str()),
+                    gene_rb
+                        .restored_hash
+                        .get(..12)
+                        .unwrap_or(gene_rb.restored_hash.as_str()),
                     gene_rb.verified_blobs
                 ));
             }
@@ -313,11 +319,9 @@ fn record_gene_rollback_telemetry(
     previous_hash: &str,
     restored_hash: &str,
 ) {
-    let note = Some(format!(
-        "ops.rollback {} -> {}",
-        &previous_hash[..12],
-        &restored_hash[..12]
-    ));
+    let prev_short = previous_hash.get(..12).unwrap_or(previous_hash);
+    let restored_short = restored_hash.get(..12).unwrap_or(restored_hash);
+    let note = Some(format!("ops.rollback {prev_short} -> {restored_short}"));
     let matched = state
         .evolution
         .list_proposals(None)
@@ -331,7 +335,7 @@ fn record_gene_rollback_telemetry(
     let (proposal_id, component) = match matched {
         Some(rec) => (rec.proposal.proposal_id, rec.proposal.component),
         None => (
-            format!("rollback-{}", &previous_hash[..12]),
+            format!("rollback-{prev_short}"),
             GeneComponent::C1,
         ),
     };
