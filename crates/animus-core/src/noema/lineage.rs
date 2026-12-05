@@ -174,7 +174,7 @@ pub fn delegate_child_locus(
                 )
                 .as_bytes(),
             );
-            format!("cert-d{next_depth}-{}", &hash[..12])
+            format!("cert-d{next_depth}-{}", hash.get(..12).unwrap_or(&hash))
         }
     };
 

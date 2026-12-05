@@ -449,7 +449,7 @@ pub fn read_skill_section(
         let trimmed = line.trim_start();
         if trimmed.starts_with('#') {
             let level = trimmed.bytes().take_while(|&b| b == b'#').count();
-            let title = trimmed[level..].trim().to_ascii_lowercase();
+            let title = trimmed.get(level..).unwrap_or("").trim().to_ascii_lowercase();
             if capturing && level <= section_level {
                 break;
             }
@@ -683,10 +683,15 @@ fn collect_skill_files(
 
 fn unquote_yaml(raw: &str) -> String {
     let s = raw.trim();
-    if s.len() >= 2
-        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    if let Some(inner) = s
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .or_else(|| {
+            s.strip_prefix('\'')
+                .and_then(|rest| rest.strip_suffix('\''))
+        })
     {
-        return s[1..s.len() - 1].to_string();
+        return inner.to_string();
     }
     s.to_string()
 }

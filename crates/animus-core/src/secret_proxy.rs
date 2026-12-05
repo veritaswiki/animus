@@ -530,13 +530,12 @@ impl VarlockProxy {
 
         let mut output = String::with_capacity(input.len());
         let mut rest = input;
-        while let Some(idx) = rest.find(prefix) {
-            output.push_str(&rest[..idx]);
-            let after_prefix = &rest[idx + prefix.len()..];
+        while let Some((before, after_prefix)) = rest.split_once(prefix) {
+            output.push_str(before);
             let name_len = after_prefix
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'))
                 .unwrap_or(after_prefix.len());
-            let secret_name = &after_prefix[..name_len];
+            let (secret_name, remaining) = after_prefix.split_at(name_len);
 
             if secret_name.is_empty() {
                 output.push_str(prefix);
@@ -580,7 +579,7 @@ impl VarlockProxy {
             if !injected_secrets.iter().any(|s| s.name() == secret.name()) {
                 injected_secrets.push(secret);
             }
-            rest = &after_prefix[name_len..];
+            rest = remaining;
         }
         output.push_str(rest);
         Ok(SubOutcome::Replaced(output))
@@ -614,7 +613,7 @@ fn redact_single_pass(
         if (two_byte_mask[k2 >> 6] & (1u64 << (k2 & 63))) != 0 {
             let k4 = u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
             if let Some(indices) = prefix4_buckets.get(&k4) {
-                let tail = &bytes[i..];
+                let tail = bytes.get(i..).unwrap_or_default();
                 let mut matched: Option<(usize, &str)> = None;
                 for &pat_idx in indices {
                     let (ref pat, ref marker) = patterns[pat_idx];
@@ -626,7 +625,7 @@ fn redact_single_pass(
                 }
                 if let Some((pat_len, marker)) = matched {
                     let buf = out.get_or_insert_with(|| String::with_capacity(len));
-                    buf.push_str(&input[last_copied..i]);
+                    buf.push_str(input.get(last_copied..i).unwrap_or_default());
                     buf.push_str(marker);
                     i += pat_len;
                     last_copied = i;
@@ -640,7 +639,7 @@ fn redact_single_pass(
 
     match out {
         Some(mut buf) => {
-            buf.push_str(&input[last_copied..]);
+            buf.push_str(input.get(last_copied..).unwrap_or_default());
             (buf, hits)
         }
         None => (input.to_string(), 0),

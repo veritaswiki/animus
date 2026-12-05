@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::Mutex; // ASYNC-SYNC-OK: brief in-memory lock in MockPrPublisher only, never held across await
 
 use animus_protocol::SelfPrRun;
 use async_trait::async_trait;

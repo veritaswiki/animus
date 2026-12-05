@@ -400,7 +400,7 @@ impl GeneStore {
             action: "rollback".to_string(),
             tree_hash: resolved_target.clone(),
             previous_hash: Some(current.tree_hash.clone()),
-            message: format!("atomic rollback to {}", &resolved_target[..12]),
+            message: format!("atomic rollback to {}", resolved_target.get(..12).unwrap_or(&resolved_target)),
             timestamp: restored_at,
         })?;
 
@@ -506,7 +506,7 @@ impl GeneStore {
     }
 
     fn blob_path(&self, sha256: &str) -> PathBuf {
-        self.root.join("objects").join(&sha256[..2]).join(sha256)
+        self.root.join("objects").join(sha256.get(..2).unwrap_or(sha256)).join(sha256)
     }
 
     fn manifest_path(&self, tree_hash: &str) -> PathBuf {
@@ -741,9 +741,7 @@ fn compute_tree_hash(
 fn has_hardcoded_home_prefix(text: &str) -> bool {
     for prefix in ["/home/", "/Users/"] {
         for (idx, _) in text.match_indices(prefix) {
-            let rest = &text[idx + prefix.len()..];
-            if let Some(slash_pos) = rest.find('/') {
-                let user_seg = &rest[..slash_pos];
+            if let Some((user_seg, _)) = text.get(idx + prefix.len()..).and_then(|r| r.split_once('/')) {
                 if !user_seg.is_empty()
                     && user_seg
                         .chars()

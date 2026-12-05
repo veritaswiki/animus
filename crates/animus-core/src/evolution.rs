@@ -181,7 +181,7 @@ impl RevertTelemetry {
     /// Evaluates current revert rate, trend uptick, and whether to step down `current_lane`.
     pub fn evaluate(&self, current_lane: ApprovalLane) -> RevertTelemetryReport {
         let start = self.outcomes.len().saturating_sub(self.window_size);
-        let slice = &self.outcomes[start..];
+        let slice = self.outcomes.get(start..).unwrap_or_default();
         let total_changes = slice.len();
         let reverted_changes = slice.iter().filter(|o| o.reverted).count();
         let revert_rate = if total_changes == 0 {
@@ -192,8 +192,7 @@ impl RevertTelemetry {
 
         let (first_half_rate, second_half_rate, trend_rising) = if total_changes >= 4 {
             let mid = total_changes / 2;
-            let first = &slice[..mid];
-            let second = &slice[mid..];
+            let (first, second) = slice.split_at(mid);
             let r1 = first.iter().filter(|o| o.reverted).count() as f64 / first.len() as f64;
             let r2 = second.iter().filter(|o| o.reverted).count() as f64 / second.len() as f64;
             (r1, r2, r2 > r1 + 0.05)

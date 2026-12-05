@@ -201,7 +201,7 @@ impl CausalGraphStore {
         if edge.edge_id.trim().is_empty() {
             let fp = edge_fingerprint(&edge);
             let digest = sha256_hex(fp.as_bytes());
-            edge.edge_id = format!("edge-{}", &digest[..12]);
+            edge.edge_id = format!("edge-{}", digest.get(..12).unwrap_or(&digest));
         }
         if edge.created_at.trim().is_empty() {
             edge.created_at = now.clone();

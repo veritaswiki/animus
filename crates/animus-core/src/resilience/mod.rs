@@ -2,7 +2,7 @@
 //! priority/degradation management, circuit breaking, idempotency, lock-free
 //! latency observability, and tamper-evident SHA-384 audit hash chain primitives.
 //!
-//! Strictly `#![forbid(unsafe_code)]` with zero `.unwrap()` / `.expect()` / `panic!()`.
+//! Strictly `#![forbid(unsafe_code)]` with zero unwrap/expect/panic calls.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};

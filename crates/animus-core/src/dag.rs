@@ -561,7 +561,7 @@ pub fn render_splitter_brief(edges: &[LearningEdge], max_edges: usize) -> String
     }
     let start = edges.len().saturating_sub(max_edges);
     let mut out = String::from("## Prior Learning Edges (Splitter Guardrails)\n");
-    for (idx, edge) in edges[start..].iter().enumerate() {
+    for (idx, edge) in edges.iter().skip(start).enumerate() {
         out.push_str(&format!(
             "{}. Pattern: {} | Root cause: {} | Rule update: {}\n",
             idx + 1,
