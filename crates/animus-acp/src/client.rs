@@ -325,9 +325,40 @@ impl AcpClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, AcpError> {
+        type PendingRpcMap =
+            Arc<Mutex<HashMap<i64, oneshot::Sender<Result<serde_json::Value, AcpError>>>>>;
+        struct PendingGuard {
+            pending: PendingRpcMap,
+            id: i64,
+            armed: bool,
+        }
+        impl Drop for PendingGuard {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                if let Ok(mut map) = self.pending.try_lock() {
+                    map.remove(&self.id);
+                } else {
+                    let pending = Arc::clone(&self.pending);
+                    let id = self.id;
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn(async move {
+                            pending.lock().await.remove(&id);
+                        });
+                    }
+                }
+            }
+        }
+
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
+        let mut guard = PendingGuard {
+            pending: Arc::clone(&self.pending),
+            id,
+            armed: true,
+        };
 
         let envelope = serde_json::json!({
             "jsonrpc": "2.0",
@@ -338,20 +369,29 @@ impl AcpClient {
 
         if let Err(err) = self.transport.send(&envelope).await {
             self.pending.lock().await.remove(&id);
+            guard.armed = false;
             return Err(err);
         }
 
-        match tokio::time::timeout(self.request_timeout, rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(AcpError::Closed),
+        let outcome = match tokio::time::timeout(self.request_timeout, rx).await {
+            Ok(Ok(result)) => {
+                guard.armed = false;
+                result
+            }
+            Ok(Err(_)) => {
+                guard.armed = false;
+                Err(AcpError::Closed)
+            }
             Err(_) => {
                 self.pending.lock().await.remove(&id);
+                guard.armed = false;
                 Err(AcpError::Timeout {
                     operation: method.to_string(),
                     timeout_ms: self.request_timeout.as_millis() as u64,
                 })
             }
-        }
+        };
+        outcome
     }
 
     /// Performs the ACP JSON-RPC 2.0 `initialize` handshake and caches negotiated capabilities.

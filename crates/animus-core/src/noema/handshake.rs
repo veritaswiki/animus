@@ -25,6 +25,49 @@ const HKDF_INFO_ROOT_R2I: &[u8] = b"noema-cipher/v1/root-resp-to-init";
 const HKDF_INFO_CHAIN_I2R: &[u8] = b"noema-cipher/v1/chain-init-to-resp";
 const HKDF_INFO_CHAIN_R2I: &[u8] = b"noema-cipher/v1/chain-resp-to-init";
 
+/// Post-quantum hybrid KEM provider abstraction (CNSA 2.0 transition slot).
+///
+/// Allows plugging ML-KEM-768 / ML-KEM-1024 alongside ephemeral X25519 without
+/// breaking the wire protocol or handshake state machine.
+pub trait HybridKemProvider: Send + Sync {
+    /// Canonical algorithm identifier placed in `hybrid_pq_kem_slot`.
+    fn algorithm_id(&self) -> &'static str;
+
+    /// Encapsulates a shared secret to the peer's PQ public payload, returning `(ciphertext, shared_secret)`.
+    fn encapsulate(&self, peer_pk: &[u8]) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), CoreError>;
+
+    /// Decapsulates a peer PQ ciphertext using the local secret key, returning `shared_secret`.
+    fn decapsulate(
+        &self,
+        secret_key: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, CoreError>;
+}
+
+/// Default v1 reserved-slot provider maintaining full backwards compatibility with `noema-cipher/v1`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ReservedSlotKem;
+
+impl HybridKemProvider for ReservedSlotKem {
+    fn algorithm_id(&self) -> &'static str {
+        "reserved-ml-kem-768-slot/v1"
+    }
+
+    fn encapsulate(&self, peer_pk: &[u8]) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), CoreError> {
+        let digest = Sha256::digest(peer_pk);
+        Ok((Vec::new(), Zeroizing::new(digest.to_vec())))
+    }
+
+    fn decapsulate(
+        &self,
+        _secret_key: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+        let digest = Sha256::digest(ciphertext);
+        Ok(Zeroizing::new(digest.to_vec()))
+    }
+}
+
 /// Computes the canonical NSRP handshake transcript digest shared between
 /// initiator and responder (`SHA-256(init.canonical_signing_string() || "\n" || resp_eph_pk_b64)`).
 pub fn compute_handshake_transcript_hash(

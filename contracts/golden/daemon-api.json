@@ -34,7 +34,7 @@
     "status": "ok",
     "udsSocketPath": "/tmp/animus-golden-home/.animus-dev/run/animus-daemon.sock",
     "uptimeSecs": 3600,
-    "version": "0.5.0"
+    "version": "0.6.0"
   },
   "opsStatusResponse": {
     "acpPoolReady": 1,
@@ -43,7 +43,7 @@
     "bindAddr": "127.0.0.1:17421",
     "channel": "dev",
     "daemonBinaryName": "animus-daemon-dev",
-    "daemonVersion": "0.5.0",
+    "daemonVersion": "0.6.0",
     "harnessId": "dev-golden-harness",
     "launchdPlist": "wiki.veritas.animus.dev.daemon.plist",
     "pendingApprovals": 1,

@@ -309,8 +309,21 @@ func (c *Client) doJSON(ctx context.Context, opts jsonRequestOpts, respOut any) 
 			return errors.New("daemon client is offline")
 		}
 		targetURL = baseURL + opts.path
+		token = c.effectiveBearerToken(mode, token)
+	} else {
+		// Never leak local daemon.token or route external fullURLs over the local UDS socket.
+		isSameBase := baseURL != "" && strings.HasPrefix(targetURL, baseURL)
+		if isSameBase {
+			token = c.effectiveBearerToken(mode, token)
+		} else {
+			if mode != ModeRelay {
+				token = ""
+			}
+			if mode == ModeUDS {
+				hc = &http.Client{Timeout: 10 * time.Second}
+			}
+		}
 	}
-	token = c.effectiveBearerToken(mode, token)
 	maxBytes := opts.maxBytes
 	if maxBytes <= 0 {
 		maxBytes = 4 << 20
@@ -412,14 +425,22 @@ func (c *Client) SendPrompt(ctx context.Context, sessionID, text string, mode pr
 
 // SetGenUiMode updates the active session's Always-On Generative UI mode.
 func (c *Client) SetGenUiMode(ctx context.Context, sessionID string, mode protocol.GenUiMode) error {
+	cleanID := strings.TrimSpace(sessionID)
+	if cleanID == "" {
+		return errors.New("session ID is required")
+	}
 	req := map[string]any{"genui_mode": mode}
-	return c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/sessions/" + sessionID + "/genui-mode", body: req}, nil)
+	return c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/sessions/" + url.PathEscape(cleanID) + "/genui-mode", body: req}, nil)
 }
 
 // TriggerRollover requests FreeHand-style Context Rollover on POST /api/v1/sessions/{sessionID}/rollover.
 func (c *Client) TriggerRollover(ctx context.Context, sessionID string) (*RolloverResponse, error) {
+	cleanID := strings.TrimSpace(sessionID)
+	if cleanID == "" {
+		return nil, errors.New("session ID is required")
+	}
 	var out RolloverResponse
-	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/sessions/" + sessionID + "/rollover", body: RolloverRequest{}}, &out); err != nil {
+	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/sessions/" + url.PathEscape(cleanID) + "/rollover", body: RolloverRequest{}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -443,7 +464,7 @@ func (c *Client) SubmitApproval(ctx context.Context, req ApprovalRequest) (*Appr
 		return nil, errors.New("approval ID is required")
 	}
 	var out ApprovalResponse
-	path := "/api/v1/approvals/" + approvalID + "/decide"
+	path := "/api/v1/approvals/" + url.PathEscape(approvalID) + "/decide"
 	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: path, body: req}, &out); err != nil {
 		return nil, err
 	}
@@ -453,6 +474,10 @@ func (c *Client) SubmitApproval(ctx context.Context, req ApprovalRequest) (*Appr
 // SubmitWidgetAction forwards a Tier 2 untrusted widget interaction back to the daemon
 // using the canonical camelCase `actionId` wire field matching contracts/golden/daemon-api.json.
 func (c *Client) SubmitWidgetAction(ctx context.Context, artifactID, actionID string, payload json.RawMessage) (*WidgetActionResponse, error) {
+	cleanArtifactID := strings.TrimSpace(artifactID)
+	if cleanArtifactID == "" {
+		return nil, errors.New("artifact ID is required")
+	}
 	if strings.TrimSpace(actionID) == "" {
 		actionID = extractWidgetActionID(payload)
 	}
@@ -461,7 +486,7 @@ func (c *Client) SubmitWidgetAction(ctx context.Context, artifactID, actionID st
 		Payload:  payload,
 	}
 	var out WidgetActionResponse
-	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/artifacts/" + artifactID + "/action", body: req}, &out); err != nil {
+	if err := c.doJSON(ctx, jsonRequestOpts{method: http.MethodPost, path: "/api/v1/artifacts/" + url.PathEscape(cleanArtifactID) + "/action", body: req}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -149,18 +149,38 @@ pub fn normalize_tool_status(raw: Option<&str>) -> &'static str {
     }
 }
 
-/// Compresses accumulated reasoning text into a single-line UTF-8-safe summary for Layer-1 UI cards.
+/// Compresses accumulated reasoning text into a single-line UTF-8-safe summary for Layer-1 UI cards
+/// without allocating an intermediate `Vec<&str>` over large reasoning buffers.
 pub fn summarize_thinking_text(raw: &str) -> String {
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
+    let mut out = String::with_capacity(MAX_THINKING_SUMMARY_BYTES + 4);
+    let mut truncated = false;
+    for word in raw.split_whitespace() {
+        let sep = if out.is_empty() { 0 } else { 1 };
+        if out.len() + sep + word.len() > MAX_THINKING_SUMMARY_BYTES {
+            if out.len() + sep < MAX_THINKING_SUMMARY_BYTES {
+                if sep == 1 {
+                    out.push(' ');
+                }
+                let rem = MAX_THINKING_SUMMARY_BYTES - out.len();
+                out.push_str(truncate_utf8_bytes(word, rem));
+            }
+            truncated = true;
+            break;
+        }
+        if sep == 1 {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    if out.is_empty() {
         return "Completed reasoning".to_string();
     }
-    let truncated = truncate_utf8_bytes(&collapsed, MAX_THINKING_SUMMARY_BYTES);
-    if truncated.len() < collapsed.len() {
-        format!("{}...", truncated.trim_end())
-    } else {
-        collapsed
+    if truncated {
+        let trimmed_len = out.trim_end().len();
+        out.truncate(trimmed_len);
+        out.push_str("...");
     }
+    out
 }
 
 /// Builds a concise semantic summary label describing a grouped set of tool steps.

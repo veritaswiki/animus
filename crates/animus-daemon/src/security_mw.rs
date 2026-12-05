@@ -52,17 +52,8 @@ pub fn is_local_auth_exempt_path(path: &str) -> bool {
     path == "/healthz" || path == "/.well-known/agent-card.json"
 }
 
-/// Constant-time equality comparison for equal-length secrets (zero `unsafe`).
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
+/// Constant-time equality comparison re-exported from `animus-protocol` SSOT.
+pub use animus_protocol::security::constant_time_eq;
 
 /// Verifies `Authorization: Bearer <token>` against `expected_token` in constant time.
 pub fn verify_bearer_token(headers: &HeaderMap, expected_token: &str) -> bool {
@@ -311,7 +302,15 @@ pub async fn security_and_trace_middleware(
         req.headers_mut().insert(HEADER_TRACEPARENT, val);
     }
 
-    let mut resp = next.run(req).await;
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let span = tracing::info_span!(
+        "http_req",
+        traceparent = %traceparent,
+        method = %method,
+        path = %path,
+    );
+    let mut resp = tracing::Instrument::instrument(next.run(req), span).await;
     attach_standard_headers(resp.headers_mut(), &traceparent);
     resp
 }

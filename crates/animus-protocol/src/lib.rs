@@ -30,6 +30,7 @@ pub mod channel;
 pub mod config;
 pub mod daemon_api;
 pub mod error;
+pub mod feature_flags;
 pub mod genui;
 pub mod harness;
 pub mod hook;
@@ -75,6 +76,7 @@ pub use daemon_api::{
     UiThemeMode, WidgetActionRequest, WidgetActionResponse, DEFAULT_GOAL_MAX_TURNS,
 };
 pub use error::ProtocolError;
+pub use feature_flags::{FeatureEvalContext, FeatureEvaluator, FeatureFlagRule, FeatureKey};
 pub use genui::{
     validate_tier2_html, ActionButton, ActionStyle, CardBlock, CardSchema, DagNodeView,
     DiffFileSummary, GenUiCard, GenUiMode, KpiItem, KpiTone, RenderUiPayload, Severity,
@@ -109,11 +111,12 @@ pub use noema::{
     NOEMA_SOVEREIGNTY_LEASE_DOMAIN,
 };
 pub use security::{
-    canonicalize_json_jcs, contains_forbidden_agent_flag_in_text, format_enroll_pop_transcript,
-    format_relay_auth_transcript, is_sensitive_env_key, scrub_env, sha256_hex, truncate_utf8_bytes,
-    validate_no_custom_agent_flag, ANIMUS_APPROVAL_ATTESTATION_DOMAIN, ANIMUS_ENROLL_DOMAIN,
-    ANIMUS_RELAY_AUTH_DOMAIN, DEFAULT_VARLOCK_PLACEHOLDER_PREFIX, ENV_SECRET_PREFIX,
-    SCRUB_ENV_ALLOWLIST, SCRUB_ENV_ALLOW_PREFIXES, SCRUB_ENV_FORBIDDEN_SUBSTRINGS,
+    canonicalize_json_jcs, constant_time_eq, contains_forbidden_agent_flag_in_text,
+    format_enroll_pop_transcript, format_relay_auth_transcript, is_sensitive_env_key, scrub_env,
+    sha256_hex, sha384_hex, truncate_utf8_bytes, validate_no_custom_agent_flag, RedactionPipeline,
+    ANIMUS_APPROVAL_ATTESTATION_DOMAIN, ANIMUS_ENROLL_DOMAIN, ANIMUS_RELAY_AUTH_DOMAIN,
+    DEFAULT_VARLOCK_PLACEHOLDER_PREFIX, ENV_SECRET_PREFIX, SCRUB_ENV_ALLOWLIST,
+    SCRUB_ENV_ALLOW_PREFIXES, SCRUB_ENV_FORBIDDEN_SUBSTRINGS,
 };
 pub use self_improve::{
     DefectSeverity, DefectSource, SelfCritiqueDefect, SelfImproveRequest, SelfPrRun, SelfPrStage,

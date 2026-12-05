@@ -13,8 +13,8 @@ android {
         applicationId = "wiki.veritas.animus"
         minSdk = 26
         targetSdk = 35
-        versionCode = 500
-        versionName = "0.5.0"
+        versionCode = 600
+        versionName = "0.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -61,7 +61,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            val releaseSigning = signingConfigs.findByName("release")
+            val allowDebugSign = (findProperty("allowDebugSign") as? String)?.equals("true", ignoreCase = true) == true
+            if (releaseSigning != null) {
+                signingConfig = releaseSigning
+            } else if (allowDebugSign) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false

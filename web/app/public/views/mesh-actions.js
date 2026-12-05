@@ -162,7 +162,10 @@ export function createMeshActions({
     maybeAutoTitleSession(activeSess, trimmedPrompt);
     const now = Date.now();
     const authorLabel = `${formatProviderLabel(provider)} · ${hostId}`;
-    const turnId = `live-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const suffix = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().slice(0, 8)
+      : now.toString(36);
+    const turnId = `live-${now.toString(36)}-${suffix}`;
 
     if (!opts.skipUserAppend) {
       appendMessage({ role: "ROLE_USER", authorLabel: t("chat.operator"), text: trimmedPrompt || `[${action}] ${formatProviderLabel(provider)}`, ts: now });

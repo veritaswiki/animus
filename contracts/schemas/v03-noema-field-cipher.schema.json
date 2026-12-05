@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://example.com/schemas/v03-noema-field-cipher.v1.json",
+  "$id": "https://animus.wiki/schemas/v03-noema-field-cipher.v1.json",
   "title": "Animus Polycentric Field, Living Mitosis & Animus Sovereign Cipher (noema-cipher/v1) Contracts",
   "description": "Authoritative JSON Schema (Draft 2020-12) mirroring crates/animus-protocol/src/noema.rs.",
   "type": "object",

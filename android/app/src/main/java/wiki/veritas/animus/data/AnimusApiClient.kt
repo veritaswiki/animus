@@ -3,6 +3,7 @@ package wiki.veritas.animus.data
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
@@ -166,6 +167,8 @@ class AnimusApiClient(
                     ApiResult.Failure("HTTP ${response.code}", response.code)
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (exc: Exception) {
             ApiResult.Failure(exc.message ?: "Network error")
         }
@@ -245,6 +248,8 @@ class AnimusApiClient(
         try {
             val request = newRequestBuilder(path).get().build()
             executeAndDecode(request, deserializer)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (exc: Exception) {
             ApiResult.Failure(exc.message ?: "Network error")
         }
@@ -266,6 +271,8 @@ class AnimusApiClient(
                 else -> builder.post(requestBody).build()
             }
             executeAndDecode(request, resSerializer)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (exc: Exception) {
             ApiResult.Failure(exc.message ?: "Network error")
         }

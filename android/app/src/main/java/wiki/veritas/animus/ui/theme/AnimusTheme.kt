@@ -132,21 +132,21 @@ val AnimusTypography = Typography(
         fontWeight = FontWeight.Medium,
         fontSize = 12.5.sp,
         lineHeight = 16.sp,
-        fontFeatureSettings = "tnum",
+        fontFeatureSettings = "tnum, zero",
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 11.5.sp,
         lineHeight = 15.sp,
-        fontFeatureSettings = "tnum",
+        fontFeatureSettings = "tnum, zero",
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Normal,
         fontSize = 11.sp,
         lineHeight = 15.sp,
-        fontFeatureSettings = "tnum",
+        fontFeatureSettings = "tnum, zero",
     ),
 )
 
@@ -155,7 +155,7 @@ val TabularMetricStyle = TextStyle(
     fontWeight = FontWeight.SemiBold,
     fontSize = 18.sp,
     lineHeight = 22.sp,
-    fontFeatureSettings = "tnum",
+    fontFeatureSettings = "tnum, zero",
 )
 
 val MonoCodeStyle = TextStyle(
@@ -163,7 +163,7 @@ val MonoCodeStyle = TextStyle(
     fontWeight = FontWeight.Normal,
     fontSize = 11.5.sp,
     lineHeight = 16.sp,
-    fontFeatureSettings = "tnum",
+    fontFeatureSettings = "tnum, zero",
 )
 
 @Composable

@@ -309,6 +309,22 @@ impl SelfImproveOrchestrator {
             .ok_or_else(|| CoreError::ProposalNotFound(format!("self-PR run '{run_id}'")))?
             .clone();
 
+        if !matches!(
+            run.stage,
+            SelfPrStage::AwaitingApproval
+                | SelfPrStage::PrOpened
+                | SelfPrStage::HotReloaded
+                | SelfPrStage::AutoReverted
+        ) {
+            return Err(CoreError::ProposalBlocked {
+                proposal_id: run.run_id.clone(),
+                reason: format!(
+                    "post-reload watchdog cannot evaluate run in stage {:?}",
+                    run.stage
+                ),
+            });
+        }
+
         run.revert_rate_after = Some(revert_rate_after);
         run.updated_at = Utc::now().to_rfc3339();
 
@@ -514,9 +530,8 @@ impl SelfImproveOrchestrator {
                 Ok(published) => {
                     run.pr_url = Some(published.pr_url);
                     run.pr_number = Some(published.pr_number);
-                    run.stage = SelfPrStage::PrOpened;
                     run.updated_at = Utc::now().to_rfc3339();
-                    // Transition from PrOpened into Guarded Diff AwaitingApproval.
+                    // Transition directly into Guarded Diff AwaitingApproval once PR is opened.
                     run.stage = SelfPrStage::AwaitingApproval;
                     run.summary = format!(
                         "All 4 gates passed; PR #{} opened and awaiting Guarded Diff approval ({})",

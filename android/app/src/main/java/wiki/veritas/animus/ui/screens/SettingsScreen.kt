@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,8 +78,8 @@ fun SettingsScreen(
     val visibleSections = state.matchingSettingsSections()
 
     var endpointDraft by rememberSaveable { mutableStateOf(state.settings.endpointUrl) }
-    var tokenDraft by rememberSaveable { mutableStateOf(state.settings.bearerToken) }
-    var cookieDraft by rememberSaveable { mutableStateOf(state.settings.cfAccessCookie) }
+    var tokenDraft by remember { mutableStateOf(state.settings.bearerToken) }
+    var cookieDraft by remember { mutableStateOf(state.settings.cfAccessCookie) }
 
     LaunchedEffect(state.settings.endpointUrl) {
         if (endpointDraft.isBlank()) endpointDraft = state.settings.endpointUrl
@@ -414,7 +415,7 @@ private fun SettingsSearchBar(
         if (query.isNotEmpty()) {
             IconButton(
                 onClick = { onQueryChange("") },
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,

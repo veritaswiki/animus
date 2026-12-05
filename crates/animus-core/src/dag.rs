@@ -4,7 +4,7 @@
 //! - Three-lane blast-radius classifier (`Open` / `Guarded` / `Closed`)
 //! - 3-field [`LearningEdge`] extraction & next Splitter Brief injection
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use animus_protocol::{
@@ -138,12 +138,14 @@ pub struct HeterogeneousDag {
 }
 
 impl HeterogeneousDag {
-    /// Validates dependency integrity and computes parallelizable topological waves using Kahn's
-    /// algorithm. Returns [`CoreError::DagCycleDetected`] if any cycle exists.
+    /// Validates dependency integrity and computes parallelizable topological waves using a
+    /// compact integer-indexed Kahn's algorithm (`O(V + E)` without `BTreeMap` string lookups).
+    /// Returns [`CoreError::DagCycleDetected`] if any cycle exists.
     pub fn topological_waves(&self) -> Result<Vec<Vec<String>>, CoreError> {
-        let mut node_map: BTreeMap<&str, &DagNodeSpec> = BTreeMap::new();
-        for node in &self.nodes {
-            if node_map.insert(node.id.as_str(), node).is_some() {
+        let n = self.nodes.len();
+        let mut id_to_idx: HashMap<&str, usize> = HashMap::with_capacity(n);
+        for (idx, node) in self.nodes.iter().enumerate() {
+            if id_to_idx.insert(node.id.as_str(), idx).is_some() {
                 return Err(CoreError::ValidationFailed(vec![format!(
                     "duplicate DAG node id '{}'",
                     node.id
@@ -151,58 +153,59 @@ impl HeterogeneousDag {
             }
         }
 
-        let mut indegree: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for node in &self.nodes {
-            indegree.entry(node.id.as_str()).or_insert(0);
+        let mut indegree = vec![0usize; n];
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (idx, node) in self.nodes.iter().enumerate() {
             for dep in &node.dependencies {
-                if !node_map.contains_key(dep.as_str()) {
+                let Some(&dep_idx) = id_to_idx.get(dep.as_str()) else {
                     return Err(CoreError::DagNodeNotFound(dep.clone()));
-                }
-                *indegree.entry(node.id.as_str()).or_insert(0) += 1;
-                dependents
-                    .entry(dep.as_str())
-                    .or_default()
-                    .push(node.id.as_str());
+                };
+                indegree[idx] += 1;
+                dependents[dep_idx].push(idx);
             }
         }
 
-        let mut ready: VecDeque<&str> = indegree
+        let mut current_wave: Vec<usize> = indegree
             .iter()
-            .filter_map(|(&id, &deg)| if deg == 0 { Some(id) } else { None })
+            .enumerate()
+            .filter_map(|(idx, &deg)| if deg == 0 { Some(idx) } else { None })
             .collect();
+        current_wave.sort_unstable_by(|&a, &b| self.nodes[a].id.cmp(&self.nodes[b].id));
 
         let mut waves = Vec::new();
         let mut visited = 0usize;
 
-        while !ready.is_empty() {
-            let mut wave: Vec<String> = ready.drain(..).map(ToOwned::to_owned).collect();
-            wave.sort();
-            visited += wave.len();
-
-            let mut next_ready = Vec::new();
-            for id in &wave {
-                if let Some(children) = dependents.get(id.as_str()) {
-                    for &child in children {
-                        if let Some(deg) = indegree.get_mut(child) {
-                            *deg -= 1;
-                            if *deg == 0 {
-                                next_ready.push(child);
-                            }
-                        }
+        while !current_wave.is_empty() {
+            visited += current_wave.len();
+            let mut next_wave = Vec::new();
+            let mut wave_ids = Vec::with_capacity(current_wave.len());
+            for &idx in &current_wave {
+                wave_ids.push(self.nodes[idx].id.clone());
+                for &child in &dependents[idx] {
+                    indegree[child] -= 1;
+                    if indegree[child] == 0 {
+                        next_wave.push(child);
                     }
                 }
             }
-            next_ready.sort_unstable();
-            ready.extend(next_ready);
-            waves.push(wave);
+            next_wave.sort_unstable_by(|&a, &b| self.nodes[a].id.cmp(&self.nodes[b].id));
+            waves.push(wave_ids);
+            current_wave = next_wave;
         }
 
-        if visited != self.nodes.len() {
-            let stuck: Vec<String> = indegree
+        if visited != n {
+            let mut stuck: Vec<String> = indegree
                 .into_iter()
-                .filter_map(|(id, deg)| if deg > 0 { Some(id.to_string()) } else { None })
+                .enumerate()
+                .filter_map(|(idx, deg)| {
+                    if deg > 0 {
+                        Some(self.nodes[idx].id.clone())
+                    } else {
+                        None
+                    }
+                })
                 .collect();
+            stuck.sort_unstable();
             return Err(CoreError::DagCycleDetected(stuck));
         }
 
@@ -849,6 +852,10 @@ mod tests {
 
         // Prior learning edges were injected into the AgentNode brief, and new edges were extracted.
         let briefs = runner.observed_briefs.lock().unwrap();
+        assert!(
+            !briefs.is_empty(),
+            "observed_briefs must not be empty (vacuous truth guard)"
+        );
         assert!(briefs
             .iter()
             .all(|b| b.contains("Always require serde roundtrip tests")));

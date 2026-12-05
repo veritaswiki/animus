@@ -152,10 +152,36 @@ pub struct CausalMemoryEdge {
     pub promoted_to_federated: bool,
 }
 
+/// Default minimum utility score for L4 federated memory promotion (SSOT across core & UI).
+pub const DEFAULT_FEDERATED_MIN_UTILITY: f64 = 0.50;
+
 impl CausalMemoryEdge {
     /// Only causally [`AttributionVerdict::Attributed`] edges may be promoted to federated memory.
     pub const fn is_eligible_for_federated_promotion(&self) -> bool {
         matches!(self.attribution_verdict, AttributionVerdict::Attributed)
+    }
+
+    /// Single source of truth for L2 decay-protection invariant predicate across `animus-core`
+    /// and `animus-ui-gpui` (short-circuits `prevented_failures >= 2` before any string checks).
+    pub fn is_protected_invariant(&self) -> bool {
+        if self.prevented_failures >= 2 {
+            return true;
+        }
+        if self.edge_id.len() >= 4 && self.edge_id.as_bytes()[..4].eq_ignore_ascii_case(b"inv-") {
+            return true;
+        }
+        let contains_ci = |hay: &str, needle: &[u8]| -> bool {
+            let hb = hay.as_bytes();
+            let nlen = needle.len();
+            if hb.len() < nlen {
+                return false;
+            }
+            hb.windows(nlen).any(|w| w.eq_ignore_ascii_case(needle))
+        };
+        contains_ci(&self.blast_radius, b"identity_invariant")
+            || contains_ci(&self.blast_radius, b"identity-invariant")
+            || contains_ci(&self.invariant, b"identity_invariant")
+            || contains_ci(&self.invariant, b"identity invariant")
     }
 }
 

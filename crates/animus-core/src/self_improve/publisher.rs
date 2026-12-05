@@ -126,12 +126,19 @@ impl PrPublisher for GhPrPublisher {
                 reason: "missing worktree branch for PR publication".to_string(),
             })?;
 
-        let push = Command::new("git")
+        let push_fut = Command::new("git")
             .args(["push", "-u", "origin", branch])
             .current_dir(worktree_path)
             .stdin(Stdio::null())
-            .output()
-            .await?;
+            .kill_on_drop(true)
+            .output();
+        let push = tokio::time::timeout(std::time::Duration::from_secs(60), push_fut)
+            .await
+            .map_err(|_| {
+                CoreError::MemoryError(format!(
+                    "git push timed out after 60s for branch '{branch}'"
+                ))
+            })??;
         if !push.status.success() {
             return Err(CoreError::MemoryError(format!(
                 "git push failed: {}",
@@ -148,7 +155,7 @@ impl PrPublisher for GhPrPublisher {
             "fix(evolve): {} [{}]",
             run.defect.title, run.defect.defect_id
         );
-        let pr_out = Command::new("gh")
+        let pr_fut = Command::new("gh")
             .args([
                 "pr",
                 "create",
@@ -163,8 +170,15 @@ impl PrPublisher for GhPrPublisher {
             ])
             .current_dir(worktree_path)
             .stdin(Stdio::null())
-            .output()
-            .await?;
+            .kill_on_drop(true)
+            .output();
+        let pr_out = tokio::time::timeout(std::time::Duration::from_secs(60), pr_fut)
+            .await
+            .map_err(|_| {
+                CoreError::MemoryError(format!(
+                    "gh pr create timed out after 60s for branch '{branch}'"
+                ))
+            })??;
 
         if !pr_out.status.success() {
             return Err(CoreError::MemoryError(format!(

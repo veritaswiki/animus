@@ -15,6 +15,7 @@ import {
 import { getRegistry, jsonResponse, respondWithEtag } from "../lib/http.ts";
 import { resolveHubSigner } from "../security/crypto.ts";
 import { normalizeEnvironment } from "../security/env.ts";
+import { logSecure } from "../security/logger.ts";
 import type { Env, HarnessRecord } from "../types.ts";
 
 export function handleHealthz(env: Env): Response {
@@ -54,8 +55,10 @@ export async function handleHubAgentCard(request: Request, env: Env, url: URL): 
           channel: h.channel,
         }));
     }
-  } catch {
-    // Graceful fallback if registry unavailable
+  } catch (err) {
+    logSecure("warn", "hub.agent_card.registry_unavailable", {
+      message: err instanceof Error ? err.message : String(err),
+    });
   }
 
   const card = buildHubAgentCard(url.origin, onlineHarnesses);

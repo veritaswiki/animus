@@ -194,11 +194,15 @@ func BuildWidgetHTML(w protocol.Tier2Widget) (string, error) {
 <meta charset="utf-8">
 <style>
 :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
-body { margin: 0; padding: 14px; background: transparent; color: light-dark(#0f172a, #e2e8f0); }
-.hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-.badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: light-dark(#e0f2fe, #164e63); color: light-dark(#0369a1, #67e8f9); }
-pre { margin: 0; padding: 10px; border-radius: 8px; font-size: 12px; overflow: auto; background: light-dark(#f1f5f9, #0f172a); border: 1px solid light-dark(#cbd5e1, #334155); }
-.btn { margin-top: 10px; padding: 6px 12px; border-radius: 6px; border: 1px solid light-dark(#0284c7, #38bdf8); background: light-dark(#0284c7, #0ea5e9); color: #fff; cursor: pointer; font-size: 12px; }
+html { scrollbar-gutter: stable; }
+body { margin: 0; padding: 14px; background: transparent; color: light-dark(#161615, #eeede8); font-variant-numeric: tabular-nums slashed-zero; }
+.hdr { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; min-width: 0; }
+.hdr strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge { flex-shrink: 0; max-width: 45%%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; padding: 2px 7px; border-radius: 6px; background: light-dark(#efece6, #22221f); color: light-dark(#62605a, #9b9991); border: 1px solid light-dark(#e2dfd7, #282824); }
+pre { margin: 0; padding: 10px; border-radius: 8px; font-size: 12px; overflow: auto; background: light-dark(#f1efe9, #151513); border: 1px solid light-dark(#e2dfd7, #282824); font-variant-numeric: tabular-nums slashed-zero; }
+.btn { margin-top: 10px; padding: 6px 12px; border-radius: 6px; border: 1px solid transparent; background: light-dark(#1d4ed8, #4f8cff); color: #fff; cursor: pointer; font-size: 12px; transition: transform 100ms cubic-bezier(0.23, 1, 0.32, 1); }
+.btn:active { transform: scale(0.97); }
+@media (prefers-reduced-motion: reduce) { .btn { transition: none; } .btn:active { transform: none; } }
 </style>
 </head>
 <body>

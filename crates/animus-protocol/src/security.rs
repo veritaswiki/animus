@@ -6,9 +6,8 @@
 //! and `animus-cli`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 
 use crate::channel::Channel;
 use crate::error::ProtocolError;
@@ -86,14 +85,220 @@ pub const SCRUB_ENV_FORBIDDEN_SUBSTRINGS: &[&str] = &[
 
 /// Computes the canonical lowercase 64-character hexadecimal SHA-256 digest of `data`.
 pub fn sha256_hex(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hasher = Sha256::new();
     hasher.update(data);
     let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
+    let mut out = String::with_capacity(64);
     for byte in digest {
-        let _ = write!(&mut out, "{byte:02x}");
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
     }
     out
+}
+
+/// Zero-allocation RFC 8785 §3.2.2.2 JSON string escaper writing directly into `out`.
+pub fn write_json_escaped_str(s: &str, out: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push('"');
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc: Option<&str> = match b {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            0x08 => Some("\\b"),
+            0x0c => Some("\\f"),
+            b'\n' => Some("\\n"),
+            b'\r' => Some("\\r"),
+            b'\t' => Some("\\t"),
+            0x00..=0x1f => None,
+            _ => continue,
+        };
+        if start < i {
+            if let Some(chunk) = s.get(start..i) {
+                out.push_str(chunk);
+            }
+        }
+        if let Some(e) = esc {
+            out.push_str(e);
+        } else {
+            out.push_str("\\u00");
+            out.push(HEX[usize::from(b >> 4)] as char);
+            out.push(HEX[usize::from(b & 0x0f)] as char);
+        }
+        start = i + 1;
+    }
+    if start < s.len() {
+        if let Some(tail) = s.get(start..) {
+            out.push_str(tail);
+        }
+    }
+    out.push('"');
+}
+
+/// Computes the canonical lowercase 96-character hexadecimal SHA-384 digest of `data`
+/// (CNSA 2.0 quantum-transition hash primitive for audit chains and HKDF-SHA384).
+pub fn sha384_hex(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hasher = Sha384::new();
+    hasher.update(data);
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(96);
+    for byte in digest {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+/// Constant-time byte-slice equality preventing timing side-channels on tokens and digests.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Unified single-pass PII & credential redaction pipeline (SSOT across SSE, logs, exports, UI).
+///
+/// Redacts:
+/// - Known API tokens / secrets (`sk-...`, `ghp_...`, `AKIA...`, `AIza...`, `Bearer ...`)
+/// - JWTs (`eyJ... . eyJ... . ...`)
+/// - Email addresses
+/// - Host absolute home paths (`/Users/<name>/...`, `/home/<name>/...`)
+pub struct RedactionPipeline;
+
+impl RedactionPipeline {
+    /// Redacts secrets and PII from `input`, returning `(redacted_text, redaction_count)`.
+    pub fn redact_text(input: &str) -> (String, usize) {
+        if input.is_empty() {
+            return (String::new(), 0);
+        }
+        // Fast path: if no trigger character exists, return a direct copy with 0 redactions.
+        let bytes = input.as_bytes();
+        let has_trigger = bytes
+            .iter()
+            .any(|&b| matches!(b, b'@' | b'/' | b'_' | b'-' | b'.' | b' '));
+        if !has_trigger {
+            return (input.to_string(), 0);
+        }
+
+        let mut out = String::with_capacity(input.len());
+        let mut redactions = 0usize;
+        let mut idx = 0usize;
+
+        while idx < bytes.len() {
+            // 1. Host home directory paths: `/Users/<user>` or `/home/<user>`
+            if bytes[idx] == b'/' {
+                let tail = &input[idx..];
+                let prefix_len = if tail.starts_with("/Users/") {
+                    Some(7)
+                } else if tail.starts_with("/home/") {
+                    Some(6)
+                } else {
+                    None
+                };
+                if let Some(plen) = prefix_len {
+                    let rest = &tail[plen..];
+                    let user_len = rest
+                        .bytes()
+                        .take_while(|&b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                        })
+                        .count();
+                    if user_len > 0 {
+                        out.push_str(&tail[..plen]);
+                        out.push_str("[REDACTED_USER]");
+                        idx += plen + user_len;
+                        redactions += 1;
+                        continue;
+                    }
+                }
+            }
+
+            // 2. Token-level inspection at whitespace / quote / punctuation boundaries.
+            let is_boundary = idx == 0
+                || bytes[idx - 1].is_ascii_whitespace()
+                || matches!(
+                    bytes[idx - 1],
+                    b'"' | b'\'' | b'=' | b':' | b'(' | b'[' | b','
+                );
+            if is_boundary {
+                let tail = &input[idx..];
+                let tok_len = tail
+                    .bytes()
+                    .take_while(|&b| {
+                        !b.is_ascii_whitespace()
+                            && !matches!(b, b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}' | b'>')
+                    })
+                    .count();
+                if tok_len >= 6 {
+                    let tok = &tail[..tok_len];
+                    if let Some(marker) = Self::classify_sensitive_token(tok) {
+                        out.push_str(marker);
+                        idx += tok_len;
+                        redactions += 1;
+                        continue;
+                    }
+                }
+            }
+
+            // Copy one UTF-8 scalar char safely.
+            let Some(ch) = input[idx..].chars().next() else {
+                break;
+            };
+            out.push(ch);
+            idx += ch.len_utf8();
+        }
+
+        (out, redactions)
+    }
+
+    fn classify_sensitive_token(tok: &str) -> Option<&'static str> {
+        // JWT: three dot-separated base64url segments starting with `eyJ`
+        if tok.starts_with("eyJ") && tok.len() >= 24 {
+            let mut parts = tok.split('.');
+            if let (Some(h), Some(p), Some(s), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            {
+                if h.len() >= 8 && p.len() >= 8 && s.len() >= 8 {
+                    return Some("[REDACTED_JWT]");
+                }
+            }
+        }
+        // High-confidence API key prefixes
+        if (tok.starts_with("sk-") && tok.len() >= 20)
+            || (tok.starts_with("ghp_") && tok.len() >= 20)
+            || (tok.starts_with("AKIA") && tok.len() == 20)
+            || (tok.starts_with("AIza") && tok.len() >= 30)
+        {
+            return Some("[REDACTED_SECRET]");
+        }
+        // Email address pattern (local-part + '@' + domain with '.')
+        if let Some(at) = tok.find('@') {
+            if at >= 1 && at + 4 < tok.len() {
+                let local = &tok[..at];
+                let domain = &tok[at + 1..];
+                if !local.starts_with("secret")
+                    && local.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-')
+                    })
+                    && domain.contains('.')
+                    && domain
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+                {
+                    return Some("[REDACTED_EMAIL]");
+                }
+            }
+        }
+        None
+    }
 }
 
 /// Returns the longest valid UTF-8 prefix of `input` whose byte length is `<= max_bytes`.

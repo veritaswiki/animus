@@ -19,7 +19,7 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 ed25519-dalek = { workspace = true }
-futures-util = "0.3"
+futures-util = { workspace = true }
 getrandom = "0.2"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }

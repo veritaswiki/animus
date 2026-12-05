@@ -1045,6 +1045,10 @@ fn golden_v03_noema_field_cipher_vectors_pass_end_to_end() {
 
     let invalid_envs: Vec<NoemaSealedEnvelope> =
         serde_json::from_value(doc["invalidSealedEnvelopes"].clone()).unwrap();
+    assert!(
+        !invalid_envs.is_empty(),
+        "invalidSealedEnvelopes fixture must not be empty (vacuous truth guard)"
+    );
     for bad in &invalid_envs {
         assert!(
             verify_and_decrypt_with_key(

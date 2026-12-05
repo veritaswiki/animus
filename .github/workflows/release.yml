@@ -168,28 +168,25 @@ jobs:
             dist/animus-*.tar.zst
 
   build-desktop-macos:
-    name: Build MyGo Desktop Animus.app (darwin-arm64)
+    name: Build GPUI Desktop Animus.app (darwin-arm64)
     needs: [verify-release-gate]
     runs-on: macos-15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          go-version-file: desktop/go.mod
-          cache-dependency-path: desktop/go.mod
+          toolchain: stable
+          targets: aarch64-apple-darwin
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          node-version: "22"
+          key: release-gpui-darwin-arm64
 
-      - name: Ensure zstd & MyGo CLI (v0.9.1) installed
-        run: |
-          command -v zstd >/dev/null 2>&1 || brew install zstd
-          go install github.com/egoist/mygo/cmd/mygo@v0.9.1
-          echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
+      - name: Ensure zstd installed
+        run: command -v zstd >/dev/null 2>&1 || brew install zstd
 
-      - name: Build, verify & bundle Animus.app via MyGo (darwin/arm64)
+      - name: Build, verify & bundle GPUI Animus.app (darwin/arm64)
         env:
           TAG: ${{ needs.verify-release-gate.outputs.tag }}
           VERSION: ${{ needs.verify-release-gate.outputs.version }}
@@ -197,20 +194,21 @@ jobs:
           ANIMUS_VERSION: ${{ needs.verify-release-gate.outputs.version }}
         run: |
           set -euo pipefail
-          (
-            cd desktop
-            mygo vet .
-            mygo build -platform darwin/arm64 -skip-dmg -sign - -o "../dist/mygo" .
-          )
-          APP_DIR="dist/mygo/darwin-arm64/Animus.app"
+          cargo build --release --locked --target aarch64-apple-darwin -p animus-ui-gpui
+          BIN_PATH="target/aarch64-apple-darwin/release/animus-ui-gpui"
+          test -x "${BIN_PATH}"
+          mkdir -p dist/gpui/darwin-arm64
+          bash scripts/bundle-gpui-macos-app.sh "${BIN_PATH}" dist/gpui/darwin-arm64 "${VERSION}" stable
+          APP_DIR="dist/gpui/darwin-arm64/Animus.app"
           test -d "${APP_DIR}"
           test -f "${APP_DIR}/Contents/Info.plist"
           test -n "$(find "${APP_DIR}/Contents/Resources" -maxdepth 2 -name '*.icns')"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${APP_DIR}/Contents/Info.plist" | grep -qx "wiki.veritas.animus"
           /usr/libexec/PlistBuddy -c "Print :AnimusChannel" "${APP_DIR}/Contents/Info.plist" | grep -qx "stable"
+          /usr/libexec/PlistBuddy -c "Print :AnimusUiEngine" "${APP_DIR}/Contents/Info.plist" | grep -qx "gpui"
           codesign --verify --deep --strict "${APP_DIR}"
-          COPYFILE_DISABLE=1 tar -C dist/mygo/darwin-arm64 -czf "dist/Animus-${TAG}-darwin-arm64.tar.gz" Animus.app
-          COPYFILE_DISABLE=1 tar -C dist/mygo/darwin-arm64 -cf - Animus.app | zstd -19 -T0 -o "dist/Animus-${TAG}-darwin-arm64.tar.zst"
+          COPYFILE_DISABLE=1 tar -C dist/gpui/darwin-arm64 -czf "dist/Animus-${TAG}-darwin-arm64.tar.gz" Animus.app
+          COPYFILE_DISABLE=1 tar -C dist/gpui/darwin-arm64 -cf - Animus.app | zstd -19 -T0 -o "dist/Animus-${TAG}-darwin-arm64.tar.zst"
           ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "dist/Animus-${TAG}-darwin-arm64.zip"
           ls -lh "dist/Animus-${TAG}-darwin-arm64.tar.gz" "dist/Animus-${TAG}-darwin-arm64.tar.zst" "dist/Animus-${TAG}-darwin-arm64.zip"
 

@@ -1,0 +1,45 @@
+[package]
+name = "animus-ui-gpui"
+description = "Native 120fps GPUI desktop command workbench for Animus (Field & Living Mitosis, 4-layer Cognitive Memory, Multi-ACP, DAG & Self-PR, Diff Approvals, Security & Observability)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[lib]
+name = "animus_ui_gpui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "animus-ui-gpui"
+path = "src/main.rs"
+
+[features]
+default = []
+# Enable Linux Wayland/X11 + font-kit backends when building on desktop hosts with
+# libxcb / libxkbcommon / libfreetype development headers installed.
+native-desktop = ["gpui/wayland", "gpui/x11", "gpui/font-kit"]
+
+[dependencies]
+animus-protocol = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+futures-util = { workspace = true }
+gpui = { version = "0.2.2", default-features = false }
+# Pin libc <= 0.2.189 because libc 0.2.190+ removed ENOATTR on Linux, which breaks
+# xattr 0.2.3 transitively required by gpui 0.2.2 -> gpui_http_client -> zed-async-tar.
+libc = ">=0.2.155, <=0.2.189"
+reqwest = { workspace = true, features = ["stream"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "net"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

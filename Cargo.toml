@@ -7,10 +7,11 @@ members = [
     "crates/animus-daemon",
     "crates/animus-hook",
     "crates/animus-cli",
+    "crates/animus-ui-gpui",
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT OR Apache-2.0"
@@ -31,6 +32,7 @@ chacha20poly1305 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
 ed25519-dalek = "2.1"
+futures-util = "0.3"
 hkdf = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -46,10 +48,10 @@ url = "2.5"
 x25519-dalek = { version = "2.0", features = ["static_secrets", "zeroize"] }
 zeroize = { version = "1.8", features = ["derive"] }
 
-# Release profile tuned for minimal footprint and maximum LTO optimization.
+# Release profile tuned for minimal footprint and fast ThinLTO optimization.
 [profile.release]
 opt-level = "z"
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 panic = "abort"
 strip = "symbols"

@@ -93,11 +93,28 @@ fn fixed_utc(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> 
         .expect("valid deterministic UTC timestamp")
 }
 
+fn sort_json_keys(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by_key(|(a, _)| *a);
+            let mut sorted = serde_json::Map::with_capacity(entries.len());
+            for (k, v) in entries {
+                sorted.insert(k.clone(), sort_json_keys(v));
+            }
+            Value::Object(sorted)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sort_json_keys).collect()),
+        other => other.clone(),
+    }
+}
+
 fn assert_or_update_golden(filename: &str, expected: &Value) -> Value {
     let path = golden_dir().join(filename);
+    let canonical = sort_json_keys(expected);
     let rendered = format!(
         "{}\n",
-        serde_json::to_string_pretty(expected).expect("serialize golden JSON")
+        serde_json::to_string_pretty(&canonical).expect("serialize golden JSON")
     );
 
     if std::env::var("ANIMUS_UPDATE_GOLDEN").as_deref() == Ok("1") {
@@ -303,7 +320,12 @@ fn golden_channel_specs() {
         parsed_stable.daemon_binary_name
     );
 
-    for case in loaded["crossChannelRejectCases"].as_array().unwrap() {
+    let cross_cases = loaded["crossChannelRejectCases"].as_array().unwrap();
+    assert!(
+        !cross_cases.is_empty(),
+        "vacuous truth guard: crossChannelRejectCases must be non-empty"
+    );
+    for case in cross_cases {
         let ch = Channel::parse(case["channel"].as_str().unwrap()).unwrap();
         let candidate = case["candidateProfileDir"].as_str().unwrap();
         assert!(
@@ -312,7 +334,12 @@ fn golden_channel_specs() {
         );
     }
 
-    for invalid in loaded["invalidChannelInputs"].as_array().unwrap() {
+    let invalid_inputs = loaded["invalidChannelInputs"].as_array().unwrap();
+    assert!(
+        !invalid_inputs.is_empty(),
+        "vacuous truth guard: invalidChannelInputs must be non-empty"
+    );
+    for invalid in invalid_inputs {
         assert!(Channel::parse(invalid.as_str().unwrap()).is_err());
     }
 }
@@ -442,6 +469,10 @@ fn golden_genui_cards() {
 
     let valid: Vec<Tier2Widget> =
         serde_json::from_value(loaded["tier2ValidWidgets"].clone()).expect("decode valid widgets");
+    assert!(
+        !valid.is_empty(),
+        "vacuous truth guard: tier2ValidWidgets must be non-empty"
+    );
     for widget in &valid {
         assert!(
             widget.validate(450).is_ok(),
@@ -449,7 +480,12 @@ fn golden_genui_cards() {
         );
     }
 
-    for case in loaded["tier2InvalidHtmlCases"].as_array().unwrap() {
+    let invalid_html = loaded["tier2InvalidHtmlCases"].as_array().unwrap();
+    assert!(
+        !invalid_html.is_empty(),
+        "vacuous truth guard: tier2InvalidHtmlCases must be non-empty"
+    );
+    for case in invalid_html {
         let html = case["html"].as_str().unwrap();
         assert!(
             validate_tier2_html(html).is_err(),
@@ -461,6 +497,10 @@ fn golden_genui_cards() {
 
     let invalid: Vec<Tier2Widget> = serde_json::from_value(loaded["tier2InvalidWidgets"].clone())
         .expect("decode invalid widgets");
+    assert!(
+        !invalid.is_empty(),
+        "vacuous truth guard: tier2InvalidWidgets must be non-empty"
+    );
     for widget in &invalid {
         assert!(
             widget.validate(450).is_err(),

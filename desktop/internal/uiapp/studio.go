@@ -297,6 +297,37 @@ func (s *Studio) RunOnUI(fn func()) {
 	}
 }
 
+// RunOnUISync marshals fn onto the main UI thread and waits until it finishes (or ctx/appCtx cancels).
+func (s *Studio) RunOnUISync(ctx context.Context, fn func()) bool {
+	if s.closed.Load() {
+		return false
+	}
+	if win := s.win.Load(); win != nil {
+		done := make(chan struct{})
+		win.Update(func() {
+			defer close(done)
+			if !s.closed.Load() {
+				fn()
+			}
+		})
+		select {
+		case <-done:
+			return true
+		case <-ctx.Done():
+			return false
+		case <-s.appCtx.Done():
+			return false
+		}
+	}
+	s.headlessMu.Lock()
+	defer s.headlessMu.Unlock()
+	if s.closed.Load() {
+		return false
+	}
+	fn()
+	return true
+}
+
 // Close releases active SSE loops, live ticker, in-flight turns, Ghostty terminals, and embedded WebViews.
 func (s *Studio) Close() {
 	s.closed.Store(true)
@@ -306,6 +337,15 @@ func (s *Studio) Close() {
 	s.cancelSSE()
 	if s.appCancel != nil {
 		s.appCancel()
+	}
+	waitDone := make(chan struct{})
+	go func() {
+		s.asyncWg.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(2 * time.Second):
 	}
 	s.term.close()
 	s.widgetHost.DestroyAll()

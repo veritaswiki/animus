@@ -202,14 +202,20 @@ impl RelayConnector {
             }
         }
 
-        let (ws_stream, _http_resp) = tokio_tungstenite::connect_async(ws_req)
-            .await
-            .map_err(|e| DaemonError::Internal(format!("relay websocket connect failed: {e}")))?;
+        let handshake_timeout = Duration::from_millis(self.config.handshake_timeout_ms);
+        let (ws_stream, _http_resp) =
+            tokio::time::timeout(handshake_timeout, tokio_tungstenite::connect_async(ws_req))
+                .await
+                .map_err(|_| {
+                    DaemonError::Internal("relay websocket connect timed out".to_string())
+                })?
+                .map_err(|e| {
+                    DaemonError::Internal(format!("relay websocket connect failed: {e}"))
+                })?;
 
         let (mut ws_sink, mut ws_source) = ws_stream.split();
 
         // Step 1: Receive `auth.challenge` within handshake timeout.
-        let handshake_timeout = Duration::from_millis(self.config.handshake_timeout_ms);
         let challenge_msg = tokio::time::timeout(handshake_timeout, ws_source.next())
             .await
             .map_err(|_| DaemonError::Internal("relay auth.challenge timed out".to_string()))?
@@ -371,6 +377,9 @@ impl RelayConnector {
             .attach_relay_sender(outbound_tx.clone())
             .await;
 
+        let mut last_inbound_at = tokio::time::Instant::now();
+        let pong_watchdog_limit = Duration::from_millis(effective_hb.saturating_mul(3).max(1_500));
+
         let disconnect_reason = loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -380,6 +389,13 @@ impl RelayConnector {
                     }
                 }
                 _ = heartbeat.tick() => {
+                    if last_inbound_at.elapsed() > pong_watchdog_limit {
+                        tracing::warn!(
+                            elapsed_ms = last_inbound_at.elapsed().as_millis() as u64,
+                            "relay pong watchdog expired; reconnecting half-open socket"
+                        );
+                        break Ok(DisconnectReason::RemoteClosed);
+                    }
                     // Cloudflare DO WebSocket Hibernation raw text `"ping"` -> `"pong"` (zero DO wakeup).
                     if ws_sink.send(WsMessage::Text("ping".into())).await.is_err() {
                         break Ok(DisconnectReason::RemoteClosed);
@@ -393,6 +409,7 @@ impl RelayConnector {
                 incoming = ws_source.next() => {
                     match incoming {
                         Some(Ok(WsMessage::Text(text))) => {
+                            last_inbound_at = tokio::time::Instant::now();
                             let s = text.as_str();
                             if s == "pong" {
                                 continue;

@@ -70,9 +70,24 @@ pub async fn get_or_create_session_binding(
         turn_lock: Arc::new(AsyncMutex::new(())),
     });
 
-    {
+    let existing_winner = {
         let mut bindings = state.acp_bindings.write().await;
-        bindings.insert(session_id.to_string(), Arc::clone(&binding));
+        if let Some(existing) = bindings.get(session_id) {
+            if existing.client.is_alive() {
+                Some(Arc::clone(existing))
+            } else {
+                bindings.insert(session_id.to_string(), Arc::clone(&binding));
+                None
+            }
+        } else {
+            bindings.insert(session_id.to_string(), Arc::clone(&binding));
+            None
+        }
+    };
+    if let Some(winner) = existing_winner {
+        // Another concurrent caller already established a live binding; close our duplicate cleanly.
+        let _ = binding.client.close().await;
+        return Ok(winner);
     }
     {
         let mut reverse = state.acp_to_animus_session.write().await;
@@ -163,6 +178,23 @@ pub async fn execute_live_acp_turn(
         response_text
     });
 
+    struct ForwardAbortGuard {
+        abort_handle: tokio::task::AbortHandle,
+        disarmed: bool,
+    }
+    impl Drop for ForwardAbortGuard {
+        fn drop(&mut self) {
+            if !self.disarmed {
+                self.abort_handle.abort();
+            }
+        }
+    }
+
+    let mut forward_guard = ForwardAbortGuard {
+        abort_handle: forward_handle.abort_handle(),
+        disarmed: false,
+    };
+
     let prompt_res = binding
         .client
         .session_prompt(
@@ -172,6 +204,7 @@ pub async fn execute_live_acp_turn(
         .await;
 
     let _ = stop_tx.send(());
+    forward_guard.disarmed = true;
     let response_text = match forward_handle.await {
         Ok(text) => text,
         Err(err) => {
