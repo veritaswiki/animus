@@ -22,7 +22,10 @@ fn bench_100x_skill_index_batch_and_match() {
         .map(|i| SkillIndexEntry {
             skill_id: format!("skill-{i:05}"),
             name: format!("domain-skill-{i:05}"),
-            l0_summary: format!("Handles deterministic workflow step {i} for cluster shard {}", i % 64),
+            l0_summary: format!(
+                "Handles deterministic workflow step {i} for cluster shard {}",
+                i % 64
+            ),
             triggers: vec![format!("trigger_{i:05}"), format!("shard_{:02}", i % 64)],
             l1_outline: None,
             l2_uri: Some(format!("file:///skills/{i}.md")),
@@ -53,7 +56,9 @@ fn bench_100x_skill_index_batch_and_match() {
     assert_eq!(inserted, n);
 
     // Measure naive full-table scan vs inverted-index match_skills_l1 (200 queries)
-    let queries: Vec<String> = (0..200).map(|q| format!("trigger_{:05}", (q * 19) % n)).collect();
+    let queries: Vec<String> = (0..200)
+        .map(|q| format!("trigger_{:05}", (q * 19) % n))
+        .collect();
     let t_q_naive = Instant::now();
     let mut naive_hits = 0usize;
     for q in &queries {
@@ -61,7 +66,9 @@ fn bench_100x_skill_index_batch_and_match() {
         for s in &naive_vec {
             if s.name.to_ascii_lowercase().contains(&ql)
                 || s.l0_summary.to_ascii_lowercase().contains(&ql)
-                || s.triggers.iter().any(|t| t.to_ascii_lowercase().contains(&ql))
+                || s.triggers
+                    .iter()
+                    .any(|t| t.to_ascii_lowercase().contains(&ql))
             {
                 naive_hits += 1;
             }
@@ -112,7 +119,9 @@ fn bench_100x_oob_trace_put_blob_dedup() {
     let t = Instant::now();
     for i in 0..n {
         let content = format!("blob-record-{i:04}-{payload_suffix}");
-        let _ = store.put_blob("bench-sess", "text/plain", &content).expect("put_blob");
+        let _ = store
+            .put_blob("bench-sess", "text/plain", &content)
+            .expect("put_blob");
     }
     let unique_us = t.elapsed().as_micros().max(1);
 
@@ -120,7 +129,9 @@ fn bench_100x_oob_trace_put_blob_dedup() {
     let t_dup = Instant::now();
     for i in 0..n {
         let content = format!("blob-record-{i:04}-{payload_suffix}");
-        let _ = store.put_blob("bench-sess", "text/plain", &content).expect("put_blob dup");
+        let _ = store
+            .put_blob("bench-sess", "text/plain", &content)
+            .expect("put_blob dup");
     }
     let dup_us = t_dup.elapsed().as_micros().max(1);
 
@@ -149,10 +160,17 @@ fn bench_100x_secret_proxy_single_pass_redaction() {
 
     // 48 injected secrets + 256 KiB response body
     let secrets: Vec<SecretValue> = (0..48)
-        .map(|i| SecretValue::new(format!("sec_{i:02}"), format!("fixture-bench-token-{i:02}-9f8e7d6c5b4a")))
+        .map(|i| {
+            SecretValue::new(
+                format!("sec_{i:02}"),
+                format!("fixture-bench-token-{i:02}-9f8e7d6c5b4a"),
+            )
+        })
         .collect();
     let mut body = "normal-log-line-without-secrets-0123456789abcdef\n".repeat(5_000);
-    body.push_str("leaked: fixture-bench-token-17-9f8e7d6c5b4a and fixture-bench-token-42-9f8e7d6c5b4a\n");
+    body.push_str(
+        "leaked: fixture-bench-token-17-9f8e7d6c5b4a and fixture-bench-token-42-9f8e7d6c5b4a\n",
+    );
 
     // Baseline naive multi-pass replace loop (48 secrets * 4 encodings * contains+matches+replace)
     let t_naive = Instant::now();

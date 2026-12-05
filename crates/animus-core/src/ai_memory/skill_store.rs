@@ -65,7 +65,11 @@ impl SkillIndexStore {
         }
     }
 
-    fn index_skill_tokens(meta: &SkillMeta, idx: usize, token_index: &mut HashMap<String, Vec<usize>>) {
+    fn index_skill_tokens(
+        meta: &SkillMeta,
+        idx: usize,
+        token_index: &mut HashMap<String, Vec<usize>>,
+    ) {
         let mut seen = HashSet::new();
         for tok in tokenize(&meta.name_l)
             .into_iter()
@@ -209,10 +213,7 @@ impl SkillIndexStore {
     }
 
     /// Inserts or updates a progressive skill entry (bounding L0 summary length) and saves (`0600`).
-    pub fn upsert_skill(
-        &mut self,
-        entry: SkillIndexEntry,
-    ) -> Result<SkillIndexEntry, CoreError> {
+    pub fn upsert_skill(&mut self, entry: SkillIndexEntry) -> Result<SkillIndexEntry, CoreError> {
         let idx = self.upsert_in_memory(entry)?;
         self.save()?;
         Ok(self.skills[idx].clone())
@@ -265,7 +266,12 @@ impl SkillIndexStore {
                 }
             }
             for idx in candidates {
-                let score = score_skill_meta(&q_lower, &tokens, &self.meta[idx], self.skills[idx].usage_count);
+                let score = score_skill_meta(
+                    &q_lower,
+                    &tokens,
+                    &self.meta[idx],
+                    self.skills[idx].usage_count,
+                );
                 if score > 0.0 {
                     ranked.push((score, idx));
                 }
@@ -325,11 +331,11 @@ impl SkillIndexStore {
 
     /// Promotes a specific skill to L2 (`tier_loaded = 2`) in O(1) lookup time.
     pub fn load_skill_l2(&mut self, skill_id: &str) -> Result<SkillIndexEntry, CoreError> {
-        let idx = self
-            .by_id
-            .get(skill_id)
-            .copied()
-            .or_else(|| self.by_name_lower.get(&skill_id.to_ascii_lowercase()).copied());
+        let idx = self.by_id.get(skill_id).copied().or_else(|| {
+            self.by_name_lower
+                .get(&skill_id.to_ascii_lowercase())
+                .copied()
+        });
         let Some(skill) = idx.and_then(|i| self.skills.get_mut(i)) else {
             return Err(CoreError::MemoryError(format!(
                 "skill '{skill_id}' not found in skill index"

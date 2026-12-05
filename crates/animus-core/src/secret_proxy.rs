@@ -428,7 +428,7 @@ impl VarlockProxy {
             return (raw_body.to_string(), 0);
         }
 
-        patterns.sort_unstable_by(|a, b| b.0.len().cmp(&a.0.len()));
+        patterns.sort_unstable_by_key(|a| std::cmp::Reverse(a.0.len()));
 
         // Build L1-cache-resident 65536-bit (8 KiB) 2-byte prefix bitmask + 4-byte prefix buckets.
         // Every pattern has len >= 4, so 99.99% of non-secret bytes skip in 1 bit-test.
