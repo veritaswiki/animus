@@ -95,20 +95,9 @@ fn index_edge_tokens(edge: &CausalMemoryEdge, idx: usize, token_index: &mut Hash
     }
 }
 
-/// Returns `true` if a [`CausalMemoryEdge`] is protected from decay pruning because it has
-/// prevented multiple failures (`prevented_failures >= 2`) or represents an `IdentityInvariant`.
+/// Returns `true` if a [`CausalMemoryEdge`] is protected from decay pruning (delegates to SSOT).
 pub fn is_protected_invariant(edge: &CausalMemoryEdge) -> bool {
-    if edge.prevented_failures >= 2 {
-        return true;
-    }
-    let blast = edge.blast_radius.to_ascii_lowercase();
-    let inv = edge.invariant.to_ascii_lowercase();
-    let id = edge.edge_id.to_ascii_lowercase();
-    blast.contains("identity_invariant")
-        || blast.contains("identity-invariant")
-        || inv.contains("identity_invariant")
-        || inv.contains("identity invariant")
-        || id.starts_with("inv-")
+    edge.is_protected_invariant()
 }
 
 /// Layer 2 — Persistent episodic causal memory graph (`<profile>/memory/causal-graph.json`).

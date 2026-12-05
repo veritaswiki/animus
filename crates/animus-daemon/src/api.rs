@@ -70,10 +70,12 @@ pub async fn get_readyz(
 /// `GET /api/v1/metrics` — structured runtime metrics snapshot for observability & anomaly detection.
 pub async fn get_metrics(State(state): State<Arc<DaemonState>>) -> Json<serde_json::Value> {
     let ops = build_ops_status(&state).await;
-    let relay = state.relay_status.read().await.clone();
+    let relay_reconnect_attempts = state.relay_status.read().await.reconnect_attempts;
     let audit_entries = state.ops_audit.read().await.len();
     let acp_bindings = state.acp_bindings.read().await.len();
     let approval_waiters = state.approval_waiters.read().await.len();
+    let (p50_us, p95_us, p99_us, latency_samples) = state.latency_histogram.quantiles_us();
+    let (inflight, adaptive_limit, rejected_total) = state.adaptive_limiter.snapshot();
     Json(serde_json::json!({
         "status": "ok",
         "version": ops.daemon_version,
@@ -86,8 +88,15 @@ pub async fn get_metrics(State(state): State<Arc<DaemonState>>) -> Json<serde_js
         "acpActiveBindings": acp_bindings,
         "relayConnected": ops.relay_connected,
         "relayEpoch": ops.relay_epoch,
-        "relayReconnectAttempts": relay.reconnect_attempts,
+        "relayReconnectAttempts": relay_reconnect_attempts,
         "opsAuditEntries": audit_entries,
+        "latencyP50Us": p50_us,
+        "latencyP95Us": p95_us,
+        "latencyP99Us": p99_us,
+        "latencySamples": latency_samples,
+        "adaptiveInflight": inflight,
+        "adaptiveLimit": adaptive_limit,
+        "adaptiveRejected": rejected_total,
     }))
 }
 

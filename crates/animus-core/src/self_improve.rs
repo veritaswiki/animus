@@ -530,9 +530,8 @@ impl SelfImproveOrchestrator {
                 Ok(published) => {
                     run.pr_url = Some(published.pr_url);
                     run.pr_number = Some(published.pr_number);
-                    run.stage = SelfPrStage::PrOpened;
                     run.updated_at = Utc::now().to_rfc3339();
-                    // Transition from PrOpened into Guarded Diff AwaitingApproval.
+                    // Transition directly into Guarded Diff AwaitingApproval once PR is opened.
                     run.stage = SelfPrStage::AwaitingApproval;
                     run.summary = format!(
                         "All 4 gates passed; PR #{} opened and awaiting Guarded Diff approval ({})",

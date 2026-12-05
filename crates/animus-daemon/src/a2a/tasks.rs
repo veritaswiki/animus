@@ -96,7 +96,8 @@ pub(crate) async fn execute_send_message(
     }
 
     let prompt_text = extract_message_text(&req.message);
-    let (stream_tx, _) = broadcast::channel(64);
+    const A2A_TASK_STREAM_CAPACITY: usize = 64;
+    let (stream_tx, _) = broadcast::channel(A2A_TASK_STREAM_CAPACITY);
     let now = Utc::now();
 
     let mut task = Task {

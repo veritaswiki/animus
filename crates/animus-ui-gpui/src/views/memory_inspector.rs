@@ -18,17 +18,9 @@ use crate::state::{MemoryLayerTab, WorkbenchState};
 use crate::text_util::{format_bytes, truncate_end, truncate_middle};
 use crate::theme::{meta_separator, status_dot, TabularNumsExt, Theme, RADIUS_SM};
 
-/// Mirrors `animus-core`'s invariant lock predicate for L2 decay protection.
+/// Delegates to `animus_protocol::CausalMemoryEdge::is_protected_invariant` (SSOT).
 pub fn is_protected_invariant(edge: &CausalMemoryEdge) -> bool {
-    let br = edge.blast_radius.to_lowercase();
-    let inv = edge.invariant.to_lowercase();
-    let id = edge.edge_id.to_lowercase();
-    edge.prevented_failures >= 2
-        || br.contains("identity_invariant")
-        || br.contains("identity-invariant")
-        || inv.contains("identity_invariant")
-        || inv.contains("identity invariant")
-        || id.starts_with("inv-")
+    edge.is_protected_invariant()
 }
 
 /// Evaluates L4 Writeback Gate eligibility and returns `(passed, reason, LearningEdge)`.
@@ -52,7 +44,9 @@ pub fn evaluate_writeback_audit(edge: &CausalMemoryEdge) -> (bool, &'static str,
     {
         return (false, "REJECTED · INCOMPLETE LEARNING_EDGE", le);
     }
-    if !is_protected_invariant(edge) && edge.utility_score < 0.50 {
+    if !is_protected_invariant(edge)
+        && edge.utility_score < animus_protocol::ai_memory::DEFAULT_FEDERATED_MIN_UTILITY
+    {
         return (false, "REJECTED · UTILITY < 0.50", le);
     }
     if edge.promoted_to_federated {
