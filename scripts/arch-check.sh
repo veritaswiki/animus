@@ -16,6 +16,7 @@
 #   [9] Rust Memory Safety (#![forbid(unsafe_code)] on all crates/bins, 0 unsafe blocks/fns)
 #  [10] OpenAPI 3.1 & JSON Schema Contract Validation (contracts/openapi & contracts/schemas)
 #  [11] GitHub Actions Supply-Chain 40-Hex Commit SHA Pinning (.github/workflows/*.yml)
+#  [12] Rust L1 Security Ratchet (scripts/check-rust-l1.sh crates: 0 error(s))
 #
 # Dependencies: bash, python3 (>=3.8), cargo (no external pip/npm packages).
 # ==============================================================================
@@ -25,7 +26,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
       echo "Usage: $0"
-      echo "Runs all 11 enforceable Animus architecture gates. Exits non-zero on any violation."
+      echo "Runs all 12 enforceable Animus architecture gates. Exits non-zero on any violation."
       exit 0
       ;;
     *)
@@ -1259,21 +1260,59 @@ def gate_11_workflows_sha_pinning() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Gate 12: Rust L1 Security Ratchet (self-contained scripts/check-rust-l1.sh)
+# ---------------------------------------------------------------------------
+
+def gate_12_rust_l1_security() -> list[str]:
+    violations: list[str] = []
+    script = REPO_ROOT / "scripts/check-rust-l1.sh"
+    if not script.is_file():
+        return ["scripts/check-rust-l1.sh:1: missing self-contained Rust L1 security ratchet script"]
+
+    proc = subprocess.run(
+        ["bash", str(script), "crates"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part)
+    if proc.returncode != 0:
+        fail_lines = [
+            line.strip()
+            for line in combined.splitlines()
+            if line.lstrip().startswith("[FAIL]")
+        ]
+        if fail_lines:
+            violations.extend(fail_lines)
+        else:
+            detail = combined.strip().splitlines()[-1] if combined.strip() else f"exit code {proc.returncode}"
+            violations.append(f"scripts/check-rust-l1.sh:1: exited {proc.returncode}: {detail}")
+    elif "0 error(s)" not in proc.stdout:
+        violations.append(
+            "scripts/check-rust-l1.sh:1: missing expected '0 error(s)' summary line"
+        )
+
+    return violations
+
+
+# ---------------------------------------------------------------------------
 # Main runner
 # ---------------------------------------------------------------------------
 
 GATES = [
-    ("1/11 Rust Crate DAG & animus-hook <2ms Red Line", gate_1_rust_dag),
-    ("2/11 Cargo Workspace Dependency Governance", gate_2_workspace_deps),
-    ("3/11 Rust Production Hygiene (.unwrap/.expect/--agent)", gate_3_rust_hygiene),
-    ("4/11 Desktop Go Architecture & Purity", gate_4_desktop_go),
-    ("5/11 Web & GenUI Security & Design Invariants", gate_5_web_security),
-    ("6/11 Cross-Language Golden Contract SSOT", gate_6_golden_contracts),
-    ("7/11 Product Version Single Source of Truth", gate_7_version_ssot),
-    ("8/11 Anti-God-File Production Line Ceiling", gate_8_god_file_limit),
-    ("9/11 Rust Memory Safety (#![forbid(unsafe_code)])", gate_9_rust_forbid_unsafe),
-    ("10/11 OpenAPI 3.1 & JSON Schema Contracts", gate_10_contracts_syntax),
-    ("11/11 GitHub Actions 40-Hex Commit SHA Pinning", gate_11_workflows_sha_pinning),
+    ("1/12 Rust Crate DAG & animus-hook <2ms Red Line", gate_1_rust_dag),
+    ("2/12 Cargo Workspace Dependency Governance", gate_2_workspace_deps),
+    ("3/12 Rust Production Hygiene (.unwrap/.expect/--agent)", gate_3_rust_hygiene),
+    ("4/12 Desktop Go Architecture & Purity", gate_4_desktop_go),
+    ("5/12 Web & GenUI Security & Design Invariants", gate_5_web_security),
+    ("6/12 Cross-Language Golden Contract SSOT", gate_6_golden_contracts),
+    ("7/12 Product Version Single Source of Truth", gate_7_version_ssot),
+    ("8/12 Anti-God-File Production Line Ceiling", gate_8_god_file_limit),
+    ("9/12 Rust Memory Safety (#![forbid(unsafe_code)])", gate_9_rust_forbid_unsafe),
+    ("10/12 OpenAPI 3.1 & JSON Schema Contracts", gate_10_contracts_syntax),
+    ("11/12 GitHub Actions 40-Hex Commit SHA Pinning", gate_11_workflows_sha_pinning),
+    ("12/12 Rust L1 Security Ratchet (scripts/check-rust-l1.sh)", gate_12_rust_l1_security),
 ]
 
 total_violations = 0
