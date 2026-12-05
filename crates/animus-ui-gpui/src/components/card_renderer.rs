@@ -12,7 +12,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled};
 
 use crate::text_util::{truncate_diff_line, truncate_end, MAX_DIFF_INLINE_CHARS};
-use crate::theme::{meta_separator, status_dot, TabularNumsExt, Theme, RADIUS_MD, RADIUS_SM};
+use crate::theme::{meta_divider, status_dot, TabularNumsExt, Theme, RADIUS_MD, RADIUS_SM};
 
 /// Returns a human-readable discriminant label for every `CardBlock` variant.
 pub fn block_kind_label(block: &CardBlock) -> &'static str {
@@ -92,14 +92,29 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                 Severity::Warning => theme.status_warn,
                 Severity::Error => theme.status_err,
             };
-            let meta_line = badges.join(" · ");
+            let mut badge_row = div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .flex_shrink_0();
+            for b in badges {
+                badge_row = badge_row.child(
+                    div()
+                        .text_xs()
+                        .tabular_nums()
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(b.clone())),
+                );
+            }
             div()
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .pl(px(10.0))
-                .border_l_2()
-                .border_color(dot_color)
+                .p(px(10.0))
+                .rounded(px(RADIUS_SM))
+                .bg(theme.bg_elevated)
+                .border_1()
+                .border_color(theme.border_subtle)
                 .min_w_0()
                 .child(
                     div()
@@ -124,15 +139,7 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                                         .child(SharedString::from(headline.clone())),
                                 ),
                         )
-                        .when(!meta_line.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.text_muted)
-                                    .flex_shrink_0()
-                                    .child(SharedString::from(meta_line)),
-                            )
-                        }),
+                        .when(!badges.is_empty(), |el| el.child(badge_row)),
                 )
                 .child(
                     div()
@@ -143,8 +150,14 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                 .into_any_element()
         }
         CardBlock::KpiRow { items } => {
-            let mut row = div().flex().flex_wrap().gap(px(12.0)).min_w_0();
-            for item in items {
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .border_t_1()
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .min_w_0();
+            for (idx, item) in items.iter().enumerate() {
                 let tone_color = match item.tone {
                     KpiTone::Neutral => theme.text_secondary,
                     KpiTone::Positive => theme.status_ok,
@@ -155,10 +168,11 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                     div()
                         .flex_1()
                         .min_w(px(110.0))
-                        .py(px(6.0))
+                        .py(px(8.0))
                         .px(px(10.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(theme.bg_elevated)
+                        .when(idx > 0, |el| {
+                            el.border_l_1().border_color(theme.border_subtle)
+                        })
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
@@ -275,10 +289,8 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .p(px(10.0))
-                .rounded(px(RADIUS_SM))
-                .bg(theme.bg_elevated)
-                .border_1()
+                .pt(px(8.0))
+                .border_t_1()
                 .border_color(theme.border_subtle)
                 .min_w_0()
                 .child(
@@ -296,7 +308,7 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                                 .truncate()
                                 .child(SharedString::from(title.clone())),
                         )
-                        .child(meta_separator(theme))
+                        .child(meta_divider(theme))
                         .child(
                             div()
                                 .text_xs()
@@ -367,8 +379,8 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                     DagNodeState::Pending | DagNodeState::Skipped => theme.text_muted,
                 };
                 let kind_tag = match node.kind {
-                    DagNodeKind::Code => "CODE",
-                    DagNodeKind::Agent => "AGENT",
+                    DagNodeKind::Code => "Code",
+                    DagNodeKind::Agent => "Agent",
                 };
                 row = row.child(
                     div()
@@ -377,8 +389,8 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                         .gap(px(6.0))
                         .px(px(8.0))
                         .py(px(4.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(theme.bg_elevated)
+                        .border_1()
+                        .border_color(theme.border_subtle)
                         .child(status_dot(color))
                         .child(
                             div()
@@ -386,7 +398,7 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                                 .text_color(theme.text_primary)
                                 .child(SharedString::from(node.label.clone())),
                         )
-                        .child(meta_separator(theme))
+                        .child(meta_divider(theme))
                         .child(div().text_xs().text_color(theme.text_muted).child(kind_tag)),
                 );
             }
@@ -400,9 +412,10 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                         .items_center()
                         .gap(px(6.0))
                         .text_xs()
+                        .tabular_nums()
                         .text_color(theme.text_muted)
                         .child(SharedString::from(format!("DAG {dag_id}")))
-                        .child(meta_separator(theme))
+                        .child(meta_divider(theme))
                         .child(format!("Rework rounds: {active_rework_rounds}")),
                 )
                 .child(row)

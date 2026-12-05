@@ -14,7 +14,7 @@ use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedSt
 
 use crate::state::WorkbenchState;
 use crate::text_util::{truncate_end, truncate_middle};
-use crate::theme::{meta_separator, status_dot, TabularNumsExt, Theme, RADIUS_SM};
+use crate::theme::{meta_divider, section_heading, status_dot, TabularNumsExt, Theme, RADIUS_SM};
 
 pub fn layer_label(layer: VerificationLayerKind) -> &'static str {
     match layer {
@@ -59,11 +59,17 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
             .gap(px(8.0))
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .tabular_nums()
-                    .text_color(theme.text_muted)
-                    .child(format!("WAVE {wave} · {} nodes", wave_nodes.len())),
+                    .child(section_heading(theme, format!("Wave {wave}")))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .child(format!("{} nodes", wave_nodes.len())),
+                    ),
             );
 
         for node in wave_nodes {
@@ -117,11 +123,15 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                         )
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
                                 .text_xs()
                                 .tabular_nums()
                                 .text_color(theme.text_muted)
                                 .flex_shrink_0()
-                                .child(format!("{kind_str} · {}/3", node.attempts)),
+                                .child(kind_str)
+                                .child(format!("{}/3", node.attempts)),
                         ),
                 )
                 .child(
@@ -132,7 +142,7 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                         .text_xs()
                         .text_color(theme.text_muted)
                         .child(SharedString::from(node.node_id.clone()))
-                        .child(meta_separator(theme))
+                        .child(meta_divider(theme))
                         .child(lane_str),
                 );
 
@@ -150,16 +160,23 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                 row = row.child(
                     div()
                         .ml(px(10.0))
-                        .pl(px(8.0))
-                        .border_l_2()
-                        .border_color(rail_color)
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(RADIUS_SM))
+                        .bg(theme.bg_surface)
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
                         .text_xs()
                         .text_color(theme.text_secondary)
+                        .child(status_dot(rail_color))
                         .child(SharedString::from(format!(
-                            "↳ Compensation: {} rework(s) on {first_gate}{}",
+                            "Compensation: {} rework(s) on {first_gate}{}",
                             node.rework_tickets.len(),
                             if node.learning_edge.is_some() {
-                                " -> LearningEdge extracted"
+                                " (LearningEdge extracted)"
                             } else {
                                 ""
                             }
@@ -213,23 +230,36 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                     )
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
                             .text_xs()
                             .tabular_nums()
-                            .text_color(if run.all_gates_passed() {
+                            .flex_shrink_0()
+                            .child(status_dot(if run.all_gates_passed() {
                                 theme.status_ok
                             } else {
                                 theme.status_warn
-                            })
-                            .flex_shrink_0()
-                            .child(format!(
-                                "{} · {:?}",
-                                if run.all_gates_passed() {
-                                    "4/4 GATES PASS"
-                                } else {
-                                    "GATES PENDING"
-                                },
-                                run.stage
-                            )),
+                            }))
+                            .child(
+                                div()
+                                    .text_color(if run.all_gates_passed() {
+                                        theme.status_ok
+                                    } else {
+                                        theme.status_warn
+                                    })
+                                    .child(if run.all_gates_passed() {
+                                        "4/4 gates passed"
+                                    } else {
+                                        "Gates pending"
+                                    }),
+                            )
+                            .child(meta_divider(theme))
+                            .child(
+                                div()
+                                    .text_color(theme.text_muted)
+                                    .child(format!("{:?}", run.stage)),
+                            ),
                     ),
             );
 
@@ -330,9 +360,9 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                 .tabular_nums()
                 .text_color(theme.text_muted)
                 .child(SharedString::from(format!("diffSha256 {diff_short}")))
-                .child(meta_separator(theme))
+                .child(meta_divider(theme))
                 .child(format!("Verdict {verdict_str}"))
-                .child(meta_separator(theme))
+                .child(meta_divider(theme))
                 .child(format!(
                     "Revert {:.1}% -> {:.1}%",
                     run.revert_rate_before * 100.0,
@@ -350,13 +380,7 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_muted)
-                    .child("UI VISUAL BLIND-AUDIT EVIDENCE"),
-            );
+            .child(section_heading(theme, "Visual Blind-Audit Evidence"));
 
         if let Some(va) = state.snapshot.visual_audits.get(&run.run_id) {
             audit_panel =
@@ -389,16 +413,19 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                             .text_color(theme.text_secondary)
                             .child(SharedString::from(format!(
                                 "Viewports: {}",
-                                va.viewports.join(" · ")
+                                va.viewports.join(", ")
                             ))),
                     )
-                    .child(div().text_xs().text_color(theme.text_secondary).child(
-                        SharedString::from(format!(
-                            "Themes: {} · Locales: {}",
-                            va.themes.join("/"),
-                            va.locales.join("/")
-                        )),
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .text_xs()
+                            .text_color(theme.text_secondary)
+                            .child(SharedString::from(format!("Themes: {}", va.themes.join("/"))))
+                            .child(SharedString::from(format!("Locales: {}", va.locales.join("/")))),
+                    )
                     .child(
                         div()
                             .px(px(10.0))
@@ -407,16 +434,20 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                             .bg(theme.bg_surface)
                             .border_1()
                             .border_color(theme.border_subtle)
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(10.0))
                             .text_xs()
                             .tabular_nums()
                             .text_color(theme.text_primary)
+                            .child(format!("P0 {}", va.p0_count))
+                            .child(format!("P1 {}", va.p1_count))
+                            .child(format!("P2 {}", va.p2_count))
+                            .child(format!("Round {}/3", va.iteration_round))
                             .child(format!(
-                                "P0: {} · P1: {} · P2: {} · Round {}/3 · break-ui: {}",
-                                va.p0_count,
-                                va.p1_count,
-                                va.p2_count,
-                                va.iteration_round,
-                                if va.break_ui_checked { "PASS" } else { "FAIL" }
+                                "break-ui: {}",
+                                if va.break_ui_checked { "Pass" } else { "Fail" }
                             )),
                     );
         } else {

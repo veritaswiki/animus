@@ -1,17 +1,17 @@
 //! Dual-theme Design System (`Obsidian Dark` + `Warm Ceramic Light`) for the
 //! Animus GPUI workbench.
 //!
-//! Enforces `know-suxi` v2 visual constitution:
+//! Enforces Swiss/Operate visual craft:
 //! - 90/10 neutral surface hierarchy (no pure `#000000` or glaring `#FFFFFF`).
 //! - WCAG AA >= 4.5:1 verified across all 86 foreground/surface pairs.
-//! - Zero-Pill metadata primitives (`·` separator, 6px/7px semantic dots).
-//! - Dual-layer optical shadows (key + ambient) and concentric radii.
+//! - Structured hairline dividers and 6px/7px semantic status dots (zero pill clouds, zero midpoint concatenation).
+//! - Subtle overlay elevation shadows and concentric radii.
 //! - Zero layout-shift selection (hover/selected never mutate `font_weight`).
 
 use animus_protocol::UiThemeMode;
 use gpui::{
     div, hsla, point, px, rgb, rgba, BoxShadow, Div, FontFeatures, FontWeight, Global, Hsla,
-    InteractiveElement, IntoElement, ParentElement, SharedString, Styled, WindowAppearance,
+    InteractiveElement, ParentElement, SharedString, Styled, WindowAppearance,
 };
 use std::sync::Arc;
 
@@ -49,29 +49,31 @@ pub struct PaletteHex {
     pub diff_add_fg: u32,
     pub diff_del_bg: u32,
     pub diff_del_fg: u32,
+    pub focus_ring: u32,
 }
 
 pub const OBSIDIAN_DARK_HEX: PaletteHex = PaletteHex {
-    bg_canvas: 0x0E1117,
-    bg_surface: 0x141923,
-    bg_elevated: 0x1B2230,
-    bg_hover: 0x222B3C,
-    bg_selected: 0x1D2E46,
-    border_subtle: 0x262F40,
-    border_strong: 0x3A465C,
-    text_primary: 0xF1F3F7,
-    text_secondary: 0xB4BECE,
-    text_muted: 0x8E99AC,
-    accent: 0x5C9BFF,
-    accent_muted: 0x1A2D4A,
+    bg_canvas: 0x0F172A,
+    bg_surface: 0x162032,
+    bg_elevated: 0x1E293B,
+    bg_hover: 0x263449,
+    bg_selected: 0x153129,
+    border_subtle: 0x263347,
+    border_strong: 0x3B4C66,
+    text_primary: 0xF8FAFC,
+    text_secondary: 0xCBD5E1,
+    text_muted: 0x94A3B8,
+    accent: 0x22C55E,
+    accent_muted: 0x112B20,
     status_ok: 0x4ADE80,
     status_warn: 0xFBBF24,
-    status_err: 0xFB7185,
+    status_err: 0xF87171,
     status_info: 0x38BDF8,
-    diff_add_bg: 0x12281E,
+    diff_add_bg: 0x112A20,
     diff_add_fg: 0x6EE7A0,
-    diff_del_bg: 0x2E161C,
-    diff_del_fg: 0xFDA4AF,
+    diff_del_bg: 0x32171D,
+    diff_del_fg: 0xFCA5A5,
+    focus_ring: 0x22C55E,
 };
 
 pub const WARM_CERAMIC_LIGHT_HEX: PaletteHex = PaletteHex {
@@ -79,22 +81,23 @@ pub const WARM_CERAMIC_LIGHT_HEX: PaletteHex = PaletteHex {
     bg_surface: 0xFCFBF8,
     bg_elevated: 0xEFECE5,
     bg_hover: 0xE7E3DA,
-    bg_selected: 0xE3ECF8,
+    bg_selected: 0xE4F2EA,
     border_subtle: 0xDFDBD1,
     border_strong: 0xC4BFB3,
-    text_primary: 0x16171A,
-    text_secondary: 0x484C56,
-    text_muted: 0x5B606B,
-    accent: 0x1D4ED8,
-    accent_muted: 0xE5EEFC,
+    text_primary: 0x0F172A,
+    text_secondary: 0x334155,
+    text_muted: 0x525B6B,
+    accent: 0x166534,
+    accent_muted: 0xE6F4EA,
     status_ok: 0x166534,
     status_warn: 0x92400E,
-    status_err: 0xBE123C,
+    status_err: 0xB91C1C,
     status_info: 0x0369A1,
     diff_add_bg: 0xE6F4EA,
     diff_add_fg: 0x14532D,
     diff_del_bg: 0xFCE8EC,
     diff_del_fg: 0x9F1239,
+    focus_ring: 0x166534,
 };
 
 /// Runtime GPUI theme tokens pre-converted to `Hsla` for zero per-frame conversion.
@@ -123,6 +126,7 @@ pub struct Theme {
     pub diff_add_fg: Hsla,
     pub diff_del_bg: Hsla,
     pub diff_del_fg: Hsla,
+    pub focus_ring: Hsla,
     pub shadow_sm: Arc<[BoxShadow]>,
     pub shadow_lg: Arc<[BoxShadow]>,
 }
@@ -244,6 +248,7 @@ impl Theme {
             diff_add_fg: Hsla::from(rgb(hex.diff_add_fg)),
             diff_del_bg: Hsla::from(rgb(hex.diff_del_bg)),
             diff_del_fg: Hsla::from(rgb(hex.diff_del_fg)),
+            focus_ring: Hsla::from(rgb(hex.focus_ring)),
             shadow_sm,
             shadow_lg,
         }
@@ -289,14 +294,53 @@ pub fn pulsing_dot(color: Hsla, alpha: f32) -> Div {
         .flex_shrink_0()
 }
 
-/// Quiet `·` metadata separator (Zero-Pill primitive).
-pub fn meta_separator(theme: &Theme) -> impl IntoElement {
+/// Subtle 1px vertical hairline divider for structured metadata columns.
+pub fn meta_divider(theme: &Theme) -> Div {
+    div()
+        .w(px(1.0))
+        .h(px(10.0))
+        .mx(px(4.0))
+        .bg(theme.border_strong)
+        .flex_shrink_0()
+}
+
+/// Clean sentence-case section heading without decorative uppercase kickers.
+pub fn section_heading(theme: &Theme, title: impl Into<SharedString>) -> Div {
     div()
         .text_xs()
-        .text_color(theme.text_muted)
-        .px(px(4.0))
-        .flex_shrink_0()
-        .child(SharedString::new_static("·"))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.text_secondary)
+        .child(title.into())
+}
+
+/// Actionable empty state guiding the operator to the next step.
+pub fn empty_state(
+    theme: &Theme,
+    title: impl Into<SharedString>,
+    action_hint: impl Into<SharedString>,
+) -> Div {
+    div()
+        .p(px(20.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .rounded(px(RADIUS_SM))
+        .bg(theme.bg_surface)
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_primary)
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.text_muted)
+                .child(action_hint.into()),
+        )
 }
 
 /// Zero layout-shift selectable row: keeps `font_weight` and `border_1`

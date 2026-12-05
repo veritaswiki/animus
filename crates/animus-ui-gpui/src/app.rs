@@ -19,7 +19,7 @@ use crate::state::{
     WorkbenchState,
 };
 use crate::text_util::truncate_middle;
-use crate::theme::{meta_separator, status_dot, zero_shift_row, TabularNumsExt, Theme, RADIUS_SM};
+use crate::theme::{meta_divider, status_dot, zero_shift_row, TabularNumsExt, Theme, RADIUS_SM};
 use crate::views::{
     acp_workbench::render_acp_workbench_view, approvals_diff::render_approvals_diff_view,
     dag_evolution::render_dag_evolution_view, field_topology::render_field_topology_view,
@@ -37,7 +37,7 @@ impl AnimusWorkbenchApp {
     pub fn new(channel: Channel, cx: &mut Context<Self>) -> Self {
         let state = WorkbenchState::offline_demo(
             channel,
-            "Daemon not detected locally — displaying live-schema demo snapshot",
+            "Local daemon offline; showing live-schema demo snapshot.",
         );
         let palette = CommandPaletteState::new();
         let focus_handle = cx.focus_handle();
@@ -240,7 +240,7 @@ impl AnimusWorkbenchApp {
         div()
             .w(px(216.0))
             .flex_shrink_0()
-            .bg(theme.bg_canvas)
+            .bg(theme.bg_surface)
             .border_r_1()
             .border_color(theme.border_subtle)
             .p(px(10.0))
@@ -270,12 +270,14 @@ impl AnimusWorkbenchApp {
                     )
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
                             .text_xs()
                             .text_color(theme.text_muted)
-                            .child(SharedString::from(format!(
-                                "{channel_label} · {}",
-                                self.state.connection.label()
-                            ))),
+                            .child(SharedString::from(channel_label.to_string()))
+                            .child(meta_divider(theme))
+                            .child(SharedString::from(self.state.connection.label())),
                     ),
             )
             .child(
@@ -284,7 +286,7 @@ impl AnimusWorkbenchApp {
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(RADIUS_SM))
-                    .bg(theme.bg_surface)
+                    .bg(theme.bg_elevated)
                     .border_1()
                     .border_color(theme.border_subtle)
                     .flex()
@@ -366,7 +368,7 @@ impl AnimusWorkbenchApp {
             div()
                 .w(px(320.0))
                 .flex_shrink_0()
-                .bg(theme.bg_canvas)
+                .bg(theme.bg_surface)
                 .border_l_1()
                 .border_color(theme.border_subtle)
                 .p(px(14.0))
@@ -375,10 +377,25 @@ impl AnimusWorkbenchApp {
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text_muted)
-                        .child("INSPECTOR · PROGRESSIVE DISCLOSURE"),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .pb(px(6.0))
+                        .border_b_1()
+                        .border_color(theme.border_subtle)
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_secondary)
+                                .child("Inspector"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.text_muted)
+                                .child("Esc"),
+                        ),
                 )
                 .child(
                     div()
@@ -459,6 +476,7 @@ impl Render for AnimusWorkbenchApp {
         let top_bar = div()
             .h(px(42.0))
             .px(px(16.0))
+            .bg(theme.bg_surface)
             .border_b_1()
             .border_color(theme.border_subtle)
             .flex()
@@ -476,24 +494,38 @@ impl Render for AnimusWorkbenchApp {
                             .text_color(theme.text_primary)
                             .child(self.state.active_view.title()),
                     )
-                    .child(meta_separator(&theme))
+                    .child(meta_divider(&theme))
                     .child(
                         div()
                             .text_xs()
                             .tabular_nums()
                             .text_color(theme.text_muted)
                             .child(SharedString::from(format!(
-                                "v{} · {}",
-                                self.state.snapshot.health.version,
-                                self.state.snapshot.health.bind_addr
+                                "v{}",
+                                self.state.snapshot.health.version
                             ))),
+                    )
+                    .child(meta_divider(&theme))
+                    .child(
+                        div()
+                            .text_xs()
+                            .tabular_nums()
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(
+                                self.state.snapshot.health.bind_addr.clone(),
+                            )),
                     ),
             )
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
                     .text_xs()
                     .text_color(theme.text_muted)
-                    .child("⌘1–⌘6 Switch · ⌘K Commands · ⌘⇧T Theme"),
+                    .child("⌘1–⌘6 Views")
+                    .child("⌘K Commands")
+                    .child("⌘⇧T Theme"),
             );
 
         let inspector = self.render_inspector_drawer(&theme);

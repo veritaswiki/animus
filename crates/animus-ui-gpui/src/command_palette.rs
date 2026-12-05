@@ -6,7 +6,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled};
 
 use crate::state::{ActiveView, WorkbenchState};
-use crate::theme::{meta_separator, zero_shift_row, Theme, RADIUS_LG, RADIUS_SM};
+use crate::theme::{zero_shift_row, Theme, RADIUS_LG, RADIUS_SM};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandCategory {
@@ -185,7 +185,7 @@ impl CommandPaletteState {
                 id: "field.mitosis".to_string(),
                 category: CommandCategory::FieldMitosis,
                 title: "Trigger Living Mitosis (7-Stage Hot Swap)".to_string(),
-                subtitle: Some("POST /api/v1/field/mitosis · droppedRequests == 0".to_string()),
+                subtitle: Some("POST /api/v1/field/mitosis (0 dropped requests)".to_string()),
                 shortcut_hint: None,
                 keywords: "mitosis upgrade hot swap 有丝分裂 热切 零停机".to_string(),
                 action: PaletteAction::TriggerMitosis,
@@ -398,12 +398,12 @@ pub fn render_command_palette(palette: &CommandPaletteState, theme: &Theme) -> A
                         .overflow_hidden()
                         .child(
                             div()
+                                .w(px(116.0))
                                 .text_xs()
                                 .text_color(theme.text_muted)
                                 .flex_shrink_0()
                                 .child(command.category.label()),
                         )
-                        .child(meta_separator(theme))
                         .child(
                             div()
                                 .text_sm()

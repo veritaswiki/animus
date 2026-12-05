@@ -14,27 +14,27 @@ use gpui::{
 
 use crate::state::{InlineConfirmAction, WorkbenchState};
 use crate::text_util::truncate_middle;
-use crate::theme::{meta_separator, pulsing_dot, status_dot, TabularNumsExt, Theme, RADIUS_SM};
+use crate::theme::{meta_divider, pulsing_dot, status_dot, TabularNumsExt, Theme, RADIUS_SM};
 
 pub const MITOSIS_PIPELINE_STAGES: [(MitosisStage, &str, &str); 7] = [
-    (MitosisStage::Preparing, "01", "PREPARE"),
-    (MitosisStage::ShadowSpawning, "02", "SHADOW"),
-    (MitosisStage::CheckpointStreaming, "03", "CKPT NSRP"),
-    (MitosisStage::ShadowVerifying, "04", "VERIFY"),
-    (MitosisStage::ShadowActingPrime, "05", "ACTING PRIME"),
-    (MitosisStage::PrimaryUpgrading, "06", "UPGRADE"),
-    (MitosisStage::PrimaryReclaimed, "07", "RECLAIM"),
+    (MitosisStage::Preparing, "1", "Prepare"),
+    (MitosisStage::ShadowSpawning, "2", "Shadow"),
+    (MitosisStage::CheckpointStreaming, "3", "Checkpoint"),
+    (MitosisStage::ShadowVerifying, "4", "Verify"),
+    (MitosisStage::ShadowActingPrime, "5", "Acting Prime"),
+    (MitosisStage::PrimaryUpgrading, "6", "Upgrade"),
+    (MitosisStage::PrimaryReclaimed, "7", "Reclaim"),
 ];
 
 pub fn role_label(role: LocusRole) -> &'static str {
     match role {
-        LocusRole::Prime => "PRIME",
-        LocusRole::ActingPrime => "ACTING PRIME",
-        LocusRole::Shadow => "SHADOW",
-        LocusRole::Fork => "FORK",
-        LocusRole::Draining => "DRAINING",
-        LocusRole::Standby => "STANDBY",
-        LocusRole::Retired => "RETIRED",
+        LocusRole::Prime => "Prime",
+        LocusRole::ActingPrime => "Acting Prime",
+        LocusRole::Shadow => "Shadow",
+        LocusRole::Fork => "Fork",
+        LocusRole::Draining => "Draining",
+        LocusRole::Standby => "Standby",
+        LocusRole::Retired => "Retired",
     }
 }
 
@@ -79,32 +79,32 @@ pub fn render_field_topology_view(state: &WorkbenchState, theme: &Theme) -> AnyE
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_primary)
                         .child(SharedString::from(format!(
-                            "ROOT {}",
+                            "Root {}",
                             truncate_middle(&topo.field_root_id, 10, 6)
                         ))),
                 )
-                .child(meta_separator(theme))
+                .child(meta_divider(theme))
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.accent)
-                        .child(format!("EPOCH E{}", topo.current_fencing_epoch)),
+                        .child(format!("Epoch E{}", topo.current_fencing_epoch)),
                 )
-                .child(meta_separator(theme))
+                .child(meta_divider(theme))
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.text_secondary)
-                        .child(format!("ACTIVE {}", topo.total_parallel_loci)),
+                        .child(format!("Active {}", topo.total_parallel_loci)),
                 )
-                .child(meta_separator(theme))
+                .child(meta_divider(theme))
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.text_secondary)
-                        .child(format!("DEPTH D{}", topo.max_lineage_depth)),
+                        .child(format!("Depth D{}", topo.max_lineage_depth)),
                 )
-                .child(meta_separator(theme))
+                .child(meta_divider(theme))
                 .child(
                     div()
                         .text_xs()
@@ -132,14 +132,14 @@ pub fn render_field_topology_view(state: &WorkbenchState, theme: &Theme) -> AnyE
                         } else {
                             theme.status_err
                         })
-                        .child(format!("DROP {dropped}")),
+                        .child(format!("Dropped {dropped}")),
                 )
-                .child(meta_separator(theme))
+                .child(meta_divider(theme))
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.text_secondary)
-                        .child(format!("HANDOVER {handover_ms}ms")),
+                        .child(format!("Handover {handover_ms}ms")),
                 ),
         );
 
@@ -162,8 +162,8 @@ pub fn render_field_topology_view(state: &WorkbenchState, theme: &Theme) -> AnyE
             theme.text_muted
         };
         let meta = match step_rec {
-            Some(s) => format!("E{} · {}ms", s.fencing_epoch, s.duration_ms),
-            None => "pending".to_string(),
+            Some(s) => format!("E{} ({}ms)", s.fencing_epoch, s.duration_ms),
+            None => "Pending".to_string(),
         };
         pipeline_row = pipeline_row.child(
             div()
@@ -245,8 +245,8 @@ pub fn render_field_topology_view(state: &WorkbenchState, theme: &Theme) -> AnyE
             )
     });
 
-    // Polycentric Loci topology list grouped by lineage depth (flat, no nested card walls)
-    let mut loci_section = div().flex().flex_col().gap(px(8.0)).p(px(16.0)).min_w_0();
+    // Polycentric Loci topology table (flat hairline rows, no card walls)
+    let mut loci_section = div().flex().flex_col().px(px(16.0)).py(px(8.0)).min_w_0();
 
     for locus in &topo.loci {
         loci_section = loci_section.child(render_locus_row(locus, theme));
@@ -289,37 +289,33 @@ fn render_locus_row(locus: &NoemaLocusDescriptor, theme: &Theme) -> AnyElement {
         .items_center()
         .justify_between()
         .gap(px(12.0))
-        .px(px(12.0))
+        .px(px(8.0))
         .py(px(10.0))
-        .rounded(px(RADIUS_SM))
-        .bg(theme.bg_surface)
-        .border_1()
+        .border_b_1()
         .border_color(theme.border_subtle)
-        .border_l_2()
-        .border_color(accent)
         .min_w_0()
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
+                .gap(px(4.0))
                 .min_w_0()
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .min_w_0()
                         .child(dot)
                         .child(
                             div()
+                                .w(px(88.0))
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(accent)
                                 .flex_shrink_0()
                                 .child(role_label(locus.role)),
                         )
-                        .child(meta_separator(theme))
                         .child(
                             div()
                                 .text_sm()
@@ -328,7 +324,7 @@ fn render_locus_row(locus: &NoemaLocusDescriptor, theme: &Theme) -> AnyElement {
                                 .truncate()
                                 .child(SharedString::from(truncate_middle(&locus.locus_id, 12, 8))),
                         )
-                        .child(meta_separator(theme))
+                        .child(meta_divider(theme))
                         .child(
                             div()
                                 .text_xs()
@@ -341,16 +337,14 @@ fn render_locus_row(locus: &NoemaLocusDescriptor, theme: &Theme) -> AnyElement {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(14.0))
+                        .pl(px(14.0))
                         .text_xs()
                         .tabular_nums()
                         .text_color(theme.text_muted)
-                        .child(format!("D{}", locus.lineage_depth))
-                        .child(meta_separator(theme))
+                        .child(format!("Depth D{}", locus.lineage_depth))
                         .child(format!("Sessions {}", locus.active_sessions))
-                        .child(meta_separator(theme))
                         .child(format!("Ratchet #{}", locus.ratchet_step))
-                        .child(meta_separator(theme))
                         .child(format!("Caps {caps_granted}/5")),
                 ),
         )

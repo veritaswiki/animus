@@ -122,7 +122,7 @@ impl DemoSnapshot {
             demo_cards,
             audit_rows,
             latency: LatencyPercentiles {
-                source_label: "Client Probe · N=64".to_string(),
+                source_label: "Client Probe (N=64)".to_string(),
                 sample_count: 64,
                 p50_ms: 4.2,
                 p95_ms: 11.8,
