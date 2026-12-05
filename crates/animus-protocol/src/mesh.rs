@@ -348,9 +348,7 @@ pub struct MeshDispatchResponse {
     pub latency_ms: u64,
 }
 
-const fn default_true() -> bool {
-    true
-}
+use crate::noema::default_true;
 
 /// Request payload for `POST /api/v1/hot-reload` to live-reload daemon configuration,
 /// Harness² genes/hooks, and cognitive memory indexes without restarting active sessions.

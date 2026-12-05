@@ -921,7 +921,6 @@ def gate_8_god_file_limit() -> list[str]:
     #   - Once a ratcheted file drops to <= 750 prod LOC, remove it here to lock in the reduction.
     RATCHET_CEILINGS = {
         "crates/animus-protocol/src/a2a.rs": 908,
-        "crates/animus-core/src/context.rs": 892,
         "crates/animus-core/src/gene_store.rs": 785,
         "crates/animus-core/src/evolution.rs": 772,
         "web/app/src/shared/a2a.ts": 764,

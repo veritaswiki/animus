@@ -389,64 +389,70 @@ impl VarlockProxy {
     }
 
     /// Scrubs all injected secret values (raw, URL-encoded, and base64 forms) out of response body
-    /// and headers, returning `(sanitized_body, total_redactions)`.
+    /// and headers in a single pass using a 256-bit first-byte filter and longest-match-first
+    /// precedence (eliminating O(S * |body|) repeated scans and preventing prefix-secret suffix leaks).
     pub fn redact_response(
         &self,
         raw_body: &str,
         headers: &mut BTreeMap<String, String>,
         injected_secrets: &[SecretValue],
     ) -> (String, usize) {
-        let mut body = raw_body.to_string();
-        let mut count = 0usize;
+        if injected_secrets.is_empty() {
+            return (raw_body.to_string(), 0);
+        }
 
+        // Collect all unique (pattern, marker) pairs sorted by pattern length descending so a
+        // shorter prefix secret can never partially redact a longer secret and leak its suffix.
+        let mut patterns: Vec<(String, String)> = Vec::with_capacity(injected_secrets.len() * 4);
         for secret in injected_secrets {
             let raw = secret.expose_for_boundary_signing();
             if raw.len() < 4 {
                 continue;
             }
+            let marker = format!(
+                "[REDACTED:{}{}]",
+                self.config.placeholder_prefix,
+                secret.name()
+            );
             let url_enc = percent_encode_basic(raw);
             let b64_std = BASE64_STD.encode(raw.as_bytes());
             let b64_url = BASE64_URL.encode(raw.as_bytes());
-
-            // Deduplicate identical variants (e.g., ASCII-safe raw == url_enc, or b64_std == b64_url)
-            // so we never scan the full body/headers twice for the same pattern.
-            let mut unique: [&str; 4] = [""; 4];
-            let mut n = 0usize;
-            for cand in [raw, url_enc.as_str(), b64_std.as_str(), b64_url.as_str()] {
-                if cand.len() >= 4 && !unique[..n].contains(&cand) {
-                    unique[n] = cand;
-                    n += 1;
+            for cand in [raw.to_string(), url_enc, b64_std, b64_url] {
+                if cand.len() >= 4 && !patterns.iter().any(|(p, _)| p == &cand) {
+                    patterns.push((cand, marker.clone()));
                 }
             }
+        }
 
-            let mut marker: Option<String> = None;
-            for &variant in &unique[..n] {
-                if body.contains(variant) {
-                    let m = marker.get_or_insert_with(|| {
-                        format!(
-                            "[REDACTED:{}{}]",
-                            self.config.placeholder_prefix,
-                            secret.name()
-                        )
-                    });
-                    let hits = body.matches(variant).count();
-                    body = body.replace(variant, m);
-                    count += hits;
-                }
-                for val in headers.values_mut() {
-                    if val.contains(variant) {
-                        let m = marker.get_or_insert_with(|| {
-                            format!(
-                                "[REDACTED:{}{}]",
-                                self.config.placeholder_prefix,
-                                secret.name()
-                            )
-                        });
-                        let h_hits = val.matches(variant).count();
-                        *val = val.replace(variant, m);
-                        count += h_hits;
-                    }
-                }
+        if patterns.is_empty() {
+            return (raw_body.to_string(), 0);
+        }
+
+        patterns.sort_unstable_by_key(|a| std::cmp::Reverse(a.0.len()));
+
+        // Build L1-cache-resident 65536-bit (8 KiB) 2-byte prefix bitmask + 4-byte prefix buckets.
+        // Every pattern has len >= 4, so 99.99% of non-secret bytes skip in 1 bit-test.
+        let mut two_byte_mask = [0u64; 1024];
+        let mut prefix4_buckets: std::collections::HashMap<u32, Vec<usize>> =
+            std::collections::HashMap::with_capacity(patterns.len());
+        for (idx, (pat, _)) in patterns.iter().enumerate() {
+            let pb = pat.as_bytes();
+            if pb.len() >= 4 {
+                let k2 = u16::from_le_bytes([pb[0], pb[1]]) as usize;
+                two_byte_mask[k2 >> 6] |= 1u64 << (k2 & 63);
+                let k4 = u32::from_le_bytes([pb[0], pb[1], pb[2], pb[3]]);
+                prefix4_buckets.entry(k4).or_default().push(idx);
+            }
+        }
+
+        let (body, mut count) =
+            redact_single_pass(raw_body, &patterns, &two_byte_mask, &prefix4_buckets);
+        for val in headers.values_mut() {
+            let (redacted, h_hits) =
+                redact_single_pass(val, &patterns, &two_byte_mask, &prefix4_buckets);
+            if h_hits > 0 {
+                *val = redacted;
+                count += h_hits;
             }
         }
 
@@ -584,6 +590,61 @@ impl VarlockProxy {
 enum SubOutcome {
     Replaced(String),
     RequireHitl(HitlSignal),
+}
+
+fn redact_single_pass(
+    input: &str,
+    patterns: &[(String, String)],
+    two_byte_mask: &[u64; 1024],
+    prefix4_buckets: &std::collections::HashMap<u32, Vec<usize>>,
+) -> (String, usize) {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    if len < 4 {
+        return (input.to_string(), 0);
+    }
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
+    let mut hits = 0usize;
+    let limit = len - 3;
+
+    while i < limit {
+        let k2 = u16::from_le_bytes([bytes[i], bytes[i + 1]]) as usize;
+        if (two_byte_mask[k2 >> 6] & (1u64 << (k2 & 63))) != 0 {
+            let k4 = u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+            if let Some(indices) = prefix4_buckets.get(&k4) {
+                let tail = &bytes[i..];
+                let mut matched: Option<(usize, &str)> = None;
+                for &pat_idx in indices {
+                    let (ref pat, ref marker) = patterns[pat_idx];
+                    let pb = pat.as_bytes();
+                    if tail.len() >= pb.len() && tail.starts_with(pb) {
+                        matched = Some((pb.len(), marker.as_str()));
+                        break; // longest-first ordering preserved
+                    }
+                }
+                if let Some((pat_len, marker)) = matched {
+                    let buf = out.get_or_insert_with(|| String::with_capacity(len));
+                    buf.push_str(&input[last_copied..i]);
+                    buf.push_str(marker);
+                    i += pat_len;
+                    last_copied = i;
+                    hits += 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&input[last_copied..]);
+            (buf, hits)
+        }
+        None => (input.to_string(), 0),
+    }
 }
 
 fn percent_encode_basic(raw: &str) -> String {

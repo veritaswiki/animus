@@ -99,9 +99,7 @@ pub enum SelfPrStage {
     DryRunComplete,
 }
 
-const fn default_true() -> bool {
-    true
-}
+use crate::noema::default_true;
 
 const fn default_max_defects() -> usize {
     DEFAULT_SELF_IMPROVE_MAX_DEFECTS
