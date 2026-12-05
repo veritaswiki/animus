@@ -78,9 +78,9 @@ export const messages = Object.freeze({
   "chat.previewArtifact": "预览",
   "chat.openInPanel": "在面板中预览",
 
-  "composer.placeholderPrompt": "输入指令或问题，按 ⌘K 呼出命令面板...",
-  "composer.placeholderPromptMobile": "输入指令或问题...",
-  "composer.placeholderSteer": "发送中途引导，实时调整当前运行方向...",
+  "composer.placeholderPrompt": "输入指令或问题，按 ⌘K 呼出命令面板…",
+  "composer.placeholderPromptMobile": "输入指令或问题…",
+  "composer.placeholderSteer": "发送中途引导，实时调整当前运行方向…",
   "composer.send": "发送",
   "composer.hostAria": "选择目标主机",
   "composer.agentAria": "选择助手运行时",
@@ -221,7 +221,7 @@ export const messages = Object.freeze({
 
   "approvals.heading": "待人工审批",
   "approvals.empty": "暂无待审批项。受控代码修改与发布审批将置顶显示在此处。",
-  "approvals.notePlaceholder": "可选审批备注或拒绝原因...",
+  "approvals.notePlaceholder": "可选审批备注或拒绝原因…",
   "approvals.approve": "批准",
   "approvals.reject": "拒绝",
   "approvals.hotReload": "应用热更新",
@@ -256,7 +256,7 @@ export const messages = Object.freeze({
   "artifact.close": "关闭",
 
   "settings.title": "设置",
-  "settings.searchPlaceholder": "搜索设置项...",
+  "settings.searchPlaceholder": "搜索设置项…",
   "settings.searchAria": "搜索设置项",
   "settings.noResults": "未找到与「{query}」匹配的设置项。",
   "settings.close": "完成",
@@ -304,10 +304,10 @@ export const messages = Object.freeze({
   "settings.federateSource": "发起主机",
   "settings.federateTarget": "目标主机",
   "settings.federatePrompt": "委托指令",
-  "settings.federatePlaceholder": "向另一台已连接主机委托任务...",
+  "settings.federatePlaceholder": "向另一台已连接主机委托任务…",
   "settings.federateRun": "发起跨机委托",
 
-  "cmd.placeholder": "输入命令，或搜索会话、主机、操作...",
+  "cmd.placeholder": "输入命令，或搜索会话、主机、操作…",
   "cmd.aria": "全局命令面板",
   "cmd.empty": "没有匹配的命令。",
   "cmd.groupSessions": "会话与并行单元",
@@ -360,7 +360,7 @@ export const messages = Object.freeze({
   "banner.actionFailed": "操作失败（HTTP {status}）",
 
   "demo.stressActive": "压测数据已启用",
-  "demo.streamStarted": "正在播放流式输出演示...",
+  "demo.streamStarted": "正在播放流式输出演示…",
   "demo.rolloverSummary": "上下文已完成接力交接，核心目标无损延续。",
   "demo.approvalRecorded": "已记录 {id} 的审批决定（{decision}）。",
   "demo.opsDispatched": "已向 {host} 下发 {op} 指令。",

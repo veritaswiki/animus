@@ -73,8 +73,7 @@ p code, li code, td code, th code, .callout code, .tb-block code {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: color-mix(in srgb, var(--surface) 90%, transparent);
-  backdrop-filter: blur(12px);
+  background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 .nav-inner {
@@ -566,7 +565,7 @@ p code, li code, td code, th code, .callout code, .tb-block code {
 .callout {
   padding: 14px 16px;
   border-radius: var(--radius-xs);
-  border-left: 3px solid var(--accent);
+  border: 1px solid var(--border-strong);
   background: var(--surface-2);
   margin: 18px 0;
   font-size: 14px;

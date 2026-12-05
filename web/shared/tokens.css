@@ -1,49 +1,53 @@
-/* Animus Shared Design Tokens: Obsidian Slate Dark + Warm Porcelain Light */
+/* Animus Shared Design Tokens: Swiss/Operate Obsidian Dark + Warm Ceramic Light */
 
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#f7f6f3, #0b0e14);
-  --bg-grid: light-dark(rgba(20, 21, 26, 0.045), rgba(241, 243, 246, 0.05));
+  --bg: light-dark(#f6f4ef, #0f172a);
+  --bg-grid: light-dark(rgba(15, 23, 42, 0.045), rgba(248, 250, 252, 0.05));
   --bg-aura: none;
-  --surface: light-dark(#fbfaf7, #11151e);
-  --surface-2: light-dark(#efeee9, #171c27);
-  --surface-3: light-dark(#e5e3dc, #1f2634);
-  --surface-glass: light-dark(rgba(251, 250, 247, 0.88), rgba(17, 21, 30, 0.88));
-  --border: light-dark(rgba(20, 21, 26, 0.09), rgba(241, 243, 246, 0.085));
-  --border-strong: light-dark(rgba(20, 21, 26, 0.18), rgba(241, 243, 246, 0.16));
+  --surface: light-dark(#fcfbf8, #162032);
+  --rail-bg: light-dark(#efece5, #1e293b);
+  --surface-2: light-dark(#efece5, #1e293b);
+  --surface-3: light-dark(#e5e1d8, #263449);
+  --surface-glass: light-dark(#fcfbf8, #162032);
+  --border: light-dark(#dfdbd1, #263347);
+  --border-strong: light-dark(#c4bfb3, #3b4c66);
   --specular: light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.04));
-  --text: light-dark(#14151a, #f1f3f6);
-  --text-muted: light-dark(#525763, #949eae);
-  --text-subtle: light-dark(#5e6472, #858fa0);
-  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Noto Sans CJK SC", "Segoe UI", system-ui, sans-serif;
-  --mono: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --accent: light-dark(#0369a1, #38bdf8);
-  --accent-strong: light-dark(#075985, #7dd3fc);
+  --text: light-dark(#0f172a, #f8fafc);
+  --text-muted: light-dark(#475569, #94a3b8);
+  --text-subtle: light-dark(#4e5968, #94a3b8);
+  --sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Noto Sans CJK SC", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --accent: light-dark(#166534, #22c55e);
+  --accent-strong: light-dark(#14532d, #4ade80);
   --accent-2: light-dark(#166534, #4ade80);
-  --accent-soft: light-dark(rgba(3, 105, 161, 0.09), rgba(56, 189, 248, 0.12));
-  --accent-ring: light-dark(rgba(3, 105, 161, 0.38), rgba(56, 189, 248, 0.44));
-  --on-accent: light-dark(#ffffff, #04101c);
-  --selected-row-bg: light-dark(#e8f1f7, #162733);
-  --seg-thumb: light-dark(#ffffff, #242938);
-  --seg-thumb-border: light-dark(rgba(20, 21, 26, 0.08), rgba(255, 255, 255, 0.09));
+  --accent-soft: light-dark(rgba(22, 101, 52, 0.10), rgba(34, 197, 94, 0.14));
+  --accent-ring: light-dark(rgba(22, 101, 52, 0.42), rgba(34, 197, 94, 0.52));
+  --on-accent: light-dark(#ffffff, #04150a);
+  --selected-row-bg: light-dark(#e4f2ea, #153129);
+  --seg-thumb: light-dark(#fcfbf8, #263449);
+  --seg-thumb-border: light-dark(#dfdbd1, #3b4c66);
   --dev-fg: light-dark(#92400e, #fbbf24);
   --dev-bg: light-dark(rgba(217, 119, 6, 0.11), rgba(251, 191, 36, 0.13));
   --stable-fg: light-dark(#166534, #4ade80);
   --stable-bg: light-dark(rgba(22, 101, 52, 0.10), rgba(74, 222, 128, 0.12));
-  --danger-fg: light-dark(#be123c, #fb7185);
-  --danger-bg: light-dark(rgba(190, 18, 60, 0.10), rgba(251, 113, 133, 0.13));
+  --danger-fg: light-dark(#b91c1c, #f87171);
+  --danger-bg: light-dark(rgba(185, 28, 28, 0.10), rgba(248, 113, 113, 0.13));
+  --danger-solid: #dc2626;
+  --danger-solid-hover: #b91c1c;
+  --on-danger-solid: #ffffff;
   --warn-fg: light-dark(#92400e, #fbbf24);
   --warn-bg: light-dark(rgba(217, 119, 6, 0.11), rgba(251, 191, 36, 0.13));
   --ok-fg: light-dark(#166534, #4ade80);
   --ok-bg: light-dark(rgba(22, 101, 52, 0.10), rgba(74, 222, 128, 0.12));
   --status-online: light-dark(#146c32, #4ade80);
   --status-online-ring: light-dark(rgba(21, 128, 61, 0.24), rgba(74, 222, 128, 0.26));
-  --status-offline: light-dark(#565d6a, #8a96aa);
-  --code-bg: light-dark(#f1f0eb, #06070a);
-  --code-fg: light-dark(#181a20, #e6ebf2);
-  --code-bar-fg: light-dark(#525763, #9aa4b5);
-  --code-bar-bg: light-dark(rgba(20, 21, 26, 0.035), rgba(255, 255, 255, 0.04));
-  --code-bar-border: light-dark(rgba(20, 21, 26, 0.08), rgba(255, 255, 255, 0.06));
+  --status-offline: light-dark(#4e5968, #94a3b8);
+  --code-bg: light-dark(#f1efe9, #0b1120);
+  --code-fg: light-dark(#0f172a, #e2e8f0);
+  --code-bar-fg: light-dark(#475569, #94a3b8);
+  --code-bar-bg: light-dark(#eae7df, #162032);
+  --code-bar-border: light-dark(#dfdbd1, #263347);
   --code-btn-border: light-dark(rgba(20, 21, 26, 0.16), rgba(148, 163, 184, 0.24));
   --code-btn-hover: light-dark(rgba(20, 21, 26, 0.07), rgba(255, 255, 255, 0.1));
   --backdrop: light-dark(rgba(20, 21, 26, 0.36), rgba(3, 4, 7, 0.64));
@@ -82,6 +86,24 @@ button, a, input, select, textarea, [role="button"] {
 :focus-visible {
   outline: 2px solid var(--accent-ring);
   outline-offset: 2px;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+input, textarea, [contenteditable] {
+  caret-color: var(--accent);
+}
+
+a {
+  text-underline-offset: 2px;
+}
+
+h1, h2, h3, h4 {
+  text-wrap: balance;
+  scroll-margin-top: 72px;
 }
 
 .tabular,

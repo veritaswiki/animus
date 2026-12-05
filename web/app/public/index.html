@@ -3,6 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)" />
     <title>Animus Workspace</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script src="/boot.js"></script>
@@ -24,7 +26,7 @@
           ></button>
           <div class="brand-mark">
             <img src="/favicon.svg" alt="Animus" />
-            <span class="brand-name" data-i18n="app.brand">Animus</span>
+            <span class="brand-name" translate="no" data-i18n="app.brand">Animus</span>
           </div>
           <span class="topbar-sep" aria-hidden="true">/</span>
           <div class="topbar-context">
@@ -54,7 +56,7 @@
           >
             <span id="cmd-open-icon" class="show-mobile-inline" aria-hidden="true"></span>
             <span class="hide-mobile" data-i18n="nav.commandPalette">Commands</span>
-            <span class="kbd-hint hide-mobile">⌘K</span>
+            <span class="kbd-hint hide-mobile" translate="no">⌘K</span>
           </button>
           <button
             id="workbench-toggle-btn"
@@ -74,7 +76,7 @@
         <aside id="sidebar-left" class="sidebar-left" data-i18n-aria="sidebar.sessionsHeading" aria-label="Sessions">
           <div class="sidebar-top">
             <button id="new-session-btn" type="button" class="btn sidebar-new-btn">
-              <span id="new-session-icon"></span>
+              <span id="new-session-icon" aria-hidden="true"></span>
               <span data-i18n="sidebar.newSession">New session</span>
             </button>
             <div class="sidebar-filter-bar">
@@ -89,7 +91,7 @@
           <div id="session-list" class="sidebar-scroll" role="list"></div>
           <div class="sidebar-footer">
             <button id="conn-status-btn" type="button" class="conn-indicator">
-              <span id="conn-dot" class="status-dot"></span>
+              <span id="conn-dot" class="status-dot" aria-hidden="true"></span>
               <span id="conn-label" class="truncate" data-i18n="conn.connecting">Connecting</span>
             </button>
             <button
@@ -117,8 +119,9 @@
               <textarea
                 id="chat-input"
                 rows="2"
+                aria-label="Message prompt"
                 data-i18n-placeholder="composer.placeholderPrompt"
-                placeholder="Ask anything, delegate a task, or press ⌘K for commands..."
+                placeholder="Ask anything, delegate a task, or press ⌘K for commands…"
               ></textarea>
               <div class="composer-dock">
                 <div class="composer-controls">
@@ -198,13 +201,13 @@
           <button id="settings-close-btn" type="button" class="btn btn-ghost btn-sm" data-i18n="settings.close">Done</button>
         </div>
         <div class="settings-search-wrap">
-          <span id="settings-search-icon"></span>
+          <span id="settings-search-icon" aria-hidden="true"></span>
           <input
             id="settings-search"
             type="search"
             data-i18n-placeholder="settings.searchPlaceholder"
             data-i18n-aria="settings.searchAria"
-            placeholder="Search settings..."
+            placeholder="Search settings…"
             aria-label="Search settings"
           />
         </div>
@@ -215,15 +218,16 @@
     <div id="cmd-modal" class="modal-backdrop" role="dialog" aria-modal="true" data-i18n-aria="cmd.aria" aria-label="Command palette" data-animus-modal="command-palette">
       <div class="modal-panel modal-cmd">
         <div class="cmd-input-row">
-          <span id="cmd-search-icon"></span>
+          <span id="cmd-search-icon" aria-hidden="true"></span>
           <input
             id="cmd-input"
             type="text"
             autocomplete="off"
+            aria-label="Search commands"
             data-i18n-placeholder="cmd.placeholder"
-            placeholder="Type a command or search sessions, hosts, actions..."
+            placeholder="Type a command or search sessions, hosts, actions…"
           />
-          <span class="kbd-hint">Esc</span>
+          <span class="kbd-hint" translate="no">Esc</span>
         </div>
         <div id="cmd-list" class="cmd-list" role="listbox"></div>
       </div>
@@ -240,8 +244,8 @@
           <div class="form-field">
             <label class="muted" for="pair-channel" data-i18n="pair.channelLabel">Isolation channel</label>
             <select id="pair-channel" class="select">
-              <option value="dev">dev (~/.animus-dev · 127.0.0.1:17421)</option>
-              <option value="stable">stable (~/.animus · 127.0.0.1:17420)</option>
+              <option value="dev">dev (~/.animus-dev, 127.0.0.1:17421)</option>
+              <option value="stable">stable (~/.animus, 127.0.0.1:17420)</option>
             </select>
           </div>
           <div class="form-field">

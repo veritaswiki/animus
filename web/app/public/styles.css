@@ -1,46 +1,6 @@
-/* Animus Core Shell, Architectural Palette, Left Rail & Empty Stage */
+/* Animus Core Shell, Left Rail & Empty Stage (inherits semantic palette from tokens.css) */
 
 :root {
-  --bg: light-dark(#f7f6f2, #111110);
-  --surface: light-dark(#fbfaf7, #181816);
-  --rail-bg: light-dark(#efece6, #181816);
-  --surface-2: light-dark(#efece6, #22221f);
-  --surface-3: light-dark(#e5e1d8, #2b2b27);
-  --surface-glass: light-dark(rgba(251, 250, 247, 0.92), rgba(24, 24, 22, 0.92));
-  --border: light-dark(#e2dfd7, #282824);
-  --border-strong: light-dark(#cfcbc0, #3a3a34);
-
-  --text: light-dark(#161615, #eeede8);
-  --text-muted: light-dark(#62605a, #9b9991);
-  --text-subtle: light-dark(#62605a, #9b9991);
-
-  --accent: light-dark(#1d4ed8, #4f8cff);
-  --accent-strong: light-dark(#1e40af, #78a7ff);
-  --accent-soft: light-dark(rgba(29, 78, 216, 0.08), rgba(79, 140, 255, 0.14));
-  --accent-ring: light-dark(rgba(29, 78, 216, 0.36), rgba(79, 140, 255, 0.44));
-  --on-accent: light-dark(#ffffff, #090d16);
-  --selected-row-bg: light-dark(#e5e1d7, #22221f);
-  --seg-thumb: light-dark(#fbfaf7, #2a2a26);
-  --seg-thumb-border: light-dark(#dcd8ce, #3a3a34);
-
-  --danger-fg: light-dark(#b91c1c, #f87171);
-  --danger-bg: light-dark(rgba(185, 28, 28, 0.08), rgba(248, 113, 113, 0.12));
-  --danger-solid: #dc2626;
-  --danger-solid-hover: #b91c1c;
-  --on-danger-solid: #ffffff;
-  --warn-fg: light-dark(#92400e, #fbbf24);
-  --warn-bg: light-dark(rgba(180, 83, 9, 0.09), rgba(251, 191, 36, 0.12));
-  --ok-fg: light-dark(#166534, #4ade80);
-  --ok-bg: light-dark(rgba(22, 101, 52, 0.09), rgba(74, 222, 128, 0.12));
-  --status-online: light-dark(#15803d, #4ade80);
-  --status-offline: light-dark(#5f6674, #7c889c);
-
-  --code-bg: light-dark(#f1efe9, #151513);
-  --code-fg: light-dark(#161615, #eeede8);
-  --code-bar-bg: light-dark(#eae7df, #1c1c19);
-  --code-bar-fg: light-dark(#62605a, #9b9991);
-  --code-bar-border: light-dark(#e2dfd7, #282824);
-
   --text-display: clamp(1.625rem, 2.5vw, 2rem);
   --text-heading: 1.0625rem;
   --text-body: 0.9375rem;
@@ -330,6 +290,7 @@ p, li { text-wrap: pretty; }
 .filter-tab.active { color: var(--text); background: var(--surface); }
 
 .sidebar-scroll {
+  overscroll-behavior: contain;
   flex: 1;
   min-height: 0;
   overflow-y: auto;

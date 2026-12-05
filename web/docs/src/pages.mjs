@@ -106,8 +106,8 @@ const HOME_PAGE = {
         <div class="grid-2">
           <article class="card platform-card">
             <div class="platform-eyebrow">
-              <span data-docs-i18n="plat.macos.kicker">01 · macOS APPLE SILICON</span>
-              <span class="platform-artifact">Animus.app</span>
+              <span data-docs-i18n="plat.macos.kicker">macOS Apple Silicon</span>
+              <span class="platform-artifact" translate="no">Animus.app</span>
             </div>
             <h3 data-docs-i18n="plat.macos.title">Native Metal GPU Desktop</h3>
             <p data-docs-i18n="plat.macos.desc">Zero-CGO <strong>MyGo</strong> Metal GPU shell with native Tier 1 declarative cards, sandboxed <code>Untrusted</code> Tier 2 widgets, and strict <code>codesign --verify --deep --strict</code> signing.</p>
@@ -115,13 +115,13 @@ const HOME_PAGE = {
               <li data-docs-i18n="plat.macos.s1">Dual channels: <code>wiki.veritas.animus</code> (stable) / <code>.dev</code></li>
               <li data-docs-i18n="plat.macos.s2">Atomic <code>/Applications/Animus.prev.app</code> N-1 rollback</li>
             </ul>
-            <div class="platform-foot"><a href="/docs/releases/#macos-install" data-docs-i18n="plat.macos.link">Install macOS Stable &rarr;</a></div>
+            <div class="platform-foot"><a href="/docs/releases/#macos-install" data-docs-i18n="plat.macos.link">Install macOS Stable</a></div>
           </article>
 
           <article class="card platform-card">
             <div class="platform-eyebrow">
-              <span data-docs-i18n="plat.android.kicker">02 · ANDROID NATIVE</span>
-              <span class="platform-artifact">Animus.apk</span>
+              <span data-docs-i18n="plat.android.kicker">Android Native</span>
+              <span class="platform-artifact" translate="no">Animus.apk</span>
             </div>
             <h3 data-docs-i18n="plat.android.title">Kotlin &amp; Jetpack Compose Client</h3>
             <p data-docs-i18n="plat.android.desc">Lightweight native <strong>Kotlin + Jetpack Compose Material 3</strong> mobile client (API 26–35) sharing cross-language Golden Contracts, dual <code>stable</code>/<code>dev</code> flavors, and full Animus Field controls.</p>
@@ -129,13 +129,13 @@ const HOME_PAGE = {
               <li data-docs-i18n="plat.android.s1">4 focused surfaces: Chat · Field · Context · Settings</li>
               <li data-docs-i18n="plat.android.s2">90/10 Obsidian/Porcelain theme + instant zh-CN / en switch</li>
             </ul>
-            <div class="platform-foot"><a href="/docs/releases/#android-install" data-docs-i18n="plat.android.link">Get Android APK &rarr;</a></div>
+            <div class="platform-foot"><a href="/docs/releases/#android-install" data-docs-i18n="plat.android.link">Get Android APK</a></div>
           </article>
 
           <article class="card platform-card">
             <div class="platform-eyebrow">
-              <span data-docs-i18n="plat.kernel.kicker">03 · LINUX &amp; macOS KERNEL</span>
-              <span class="platform-artifact">animus + animus-hook</span>
+              <span data-docs-i18n="plat.kernel.kicker">Linux &amp; macOS Kernel</span>
+              <span class="platform-artifact" translate="no">animus + animus-hook</span>
             </div>
             <h3 data-docs-i18n="plat.kernel.title">Route A Multicall Rust Runtime</h3>
             <p data-docs-i18n="plat.kernel.desc">Single-binary <strong>Route A Multicall</strong> (<code>animus</code> + <code>animus-daemon -&gt; animus</code>) paired with standalone zero-async <code>1.36 ms</code> <code>animus-hook</code>, packaged in <code>zstd -19</code> with CycloneDX 1.5 SBOM.</p>
@@ -143,13 +143,13 @@ const HOME_PAGE = {
               <li data-docs-i18n="plat.kernel.s1"><code>#![forbid(unsafe_code)]</code> + kernel <code>peer_cred()</code> UDS auth</li>
               <li data-docs-i18n="plat.kernel.s2">Multi-ACP 6-provider isolation &amp; Living Mitosis supervisor</li>
             </ul>
-            <div class="platform-foot"><a href="/docs/releases/#linux-install" data-docs-i18n="plat.kernel.link">Install Linux / CLI &rarr;</a></div>
+            <div class="platform-foot"><a href="/docs/releases/#linux-install" data-docs-i18n="plat.kernel.link">Install Linux / CLI</a></div>
           </article>
 
           <article class="card platform-card">
             <div class="platform-eyebrow">
-              <span data-docs-i18n="plat.edge.kicker">04 · GLOBAL EDGE CONTROL PLANE</span>
-              <span class="platform-artifact">app.animus.wiki</span>
+              <span data-docs-i18n="plat.edge.kicker">Global Edge Control Plane</span>
+              <span class="platform-artifact" translate="no">app.animus.wiki</span>
             </div>
             <h3 data-docs-i18n="plat.edge.title">Cloudflare Workers &amp; Relay-Blind Hub</h3>
             <p data-docs-i18n="plat.edge.desc">Zero-port NAT traversal via WebSocket Hibernation and SQLite Durable Objects. Routes opaque <strong>Animus Sovereign Cipher</strong> (<code>noema-cipher/v1</code>) frames with <code>relayBlind: true</code>.</p>
@@ -157,7 +157,7 @@ const HOME_PAGE = {
               <li data-docs-i18n="plat.edge.s1">74.94 KiB SPA + Google A2A v1.0.1 + Guarded HITL EdDSA</li>
               <li data-docs-i18n="plat.edge.s2">Zero personal IDs in repo; self-host via <code>deploy-cf.mjs</code></li>
             </ul>
-            <div class="platform-foot"><a href="https://app.animus.wiki" data-docs-i18n="plat.edge.link">Launch Control Plane &rarr;</a></div>
+            <div class="platform-foot"><a href="https://app.animus.wiki" data-docs-i18n="plat.edge.link">Launch Control Plane</a></div>
           </article>
         </div>
       </section>
