@@ -195,7 +195,7 @@ export function renderLayout({
 <html lang="en"${titleI18nAttr}${chunkAttr}>
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>${escapeHtml(title)}</title>
     <meta name="description" content="${escapeHtml(description)}" />
     <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />

@@ -421,7 +421,7 @@ p code, li code, td code, th code, .callout code, .tb-block code {
   border-radius: var(--radius);
   padding: 14px;
   box-shadow: var(--shadow);
-  max-height: calc(100vh - 96px);
+  max-height: calc(100dvh - 96px);
   overflow-y: auto;
 }
 .sidebar h4, .book-toc h4, .book-sidebar-refs h4 {
@@ -444,14 +444,20 @@ p code, li code, td code, th code, .callout code, .tb-block code {
   color: var(--text-muted);
   border-left: 2px solid transparent;
 }
-.sidebar a:hover, .sidebar a.active, .book-toc a:hover, .book-toc a.active {
+.sidebar a.active, .book-toc a.active {
   background: var(--accent-soft);
   color: var(--accent-strong);
   text-decoration: none;
 }
+@media (hover: hover) and (pointer: fine) {
+  .sidebar a:hover, .book-toc a:hover {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    text-decoration: none;
+  }
+}
 .sidebar a.toc-link.active, .book-toc a.toc-link.active {
   border-left-color: var(--accent);
-  font-weight: 600;
 }
 .sidebar code, .book-toc code, .mobile-toc code {
   background: none;
@@ -510,11 +516,11 @@ p code, li code, td code, th code, .callout code, .tb-block code {
 }
 
 .article {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 32px 34px;
-  box-shadow: var(--shadow);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 8px 0 32px;
+  box-shadow: none;
   min-width: 0;
 }
 .article h1 {

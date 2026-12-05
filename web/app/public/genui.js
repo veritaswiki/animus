@@ -307,10 +307,23 @@ function renderCardBlock(block, onAction) {
                 : "";
         const btn = el("button", `btn btn-sm ${styleClass}`.trim(), act.label);
         btn.type = "button";
+        let armedTimer = null;
         btn.addEventListener("click", () => {
-          if (act.confirm && !window.confirm(`${act.label}?`)) {
+          if (act.confirm && btn.dataset.confirmArmed !== "1") {
+            btn.dataset.confirmArmed = "1";
+            btn.textContent = `${act.label}?`;
+            btn.classList.add("btn-danger");
+            if (armedTimer) clearTimeout(armedTimer);
+            armedTimer = setTimeout(() => {
+              delete btn.dataset.confirmArmed;
+              btn.textContent = act.label;
+              if (act.style !== "danger") btn.classList.remove("btn-danger");
+            }, 3000);
             return;
           }
+          if (armedTimer) clearTimeout(armedTimer);
+          delete btn.dataset.confirmArmed;
+          btn.textContent = act.label;
           onAction?.({ actionId: act.id, payload: act.payload ?? null });
         });
         bar.appendChild(btn);
