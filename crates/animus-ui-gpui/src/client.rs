@@ -62,24 +62,19 @@ impl DaemonEndpoint {
     }
 
     pub fn read_bearer_token(&self) -> Option<String> {
-        std::fs::read_to_string(&self.token_path)
+        std::fs::read_to_string(&self.token_path) // ASYNC-SYNC-OK: sync helper for non-async callers; async paths use read_bearer_token_async
             .ok()
             .map(|raw| raw.trim().to_string())
             .filter(|s| !s.is_empty())
     }
 
-    /// Reads the daemon bearer token off the UI/async reactor thread via `spawn_blocking`.
+    /// Reads the daemon bearer token off the UI/async reactor thread via `tokio::fs`.
     pub async fn read_bearer_token_async(&self) -> Option<String> {
-        let path = self.token_path.clone();
-        tokio::task::spawn_blocking(move || {
-            std::fs::read_to_string(path)
-                .ok()
-                .map(|raw| raw.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .await
-        .ok()
-        .flatten()
+        tokio::fs::read_to_string(&self.token_path)
+            .await
+            .ok()
+            .map(|raw| raw.trim().to_string())
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -271,9 +266,13 @@ impl SseFrameParser {
         let mut results = Vec::new();
         let mut read_pos = 0usize;
 
-        while let Some(rel_pos) = self.buffer[read_pos..].find("\n\n") {
+        while let Some(rel_pos) = self.buffer.get(read_pos..).and_then(|s| s.find("\n\n")) {
             let block_end = read_pos + rel_pos;
-            if let Some(envelope) = Self::parse_block(&self.buffer[read_pos..block_end]) {
+            if let Some(envelope) = self
+                .buffer
+                .get(read_pos..block_end)
+                .and_then(Self::parse_block)
+            {
                 let seq_check = match (self.last_seq, envelope.seq) {
                     (Some(prev), Some(curr)) if curr > prev.saturating_add(1) => {
                         SseSequenceCheck::GapDetected {

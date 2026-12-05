@@ -297,7 +297,7 @@ impl CommandPaletteState {
             }
         }
         let tokens: &[&str] = if overflow_tokens.is_empty() {
-            &stack_tokens[..tok_count]
+            stack_tokens.get(..tok_count).unwrap_or(&[])
         } else {
             &overflow_tokens
         };
