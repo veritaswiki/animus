@@ -208,8 +208,8 @@ pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Resul
             } else {
                 println!(
                     "Gene store rolled back: {} -> {} ({} verified blobs)",
-                    &res.previous_hash[..12],
-                    &res.restored_hash[..12],
+                    super::safe_prefix(&res.previous_hash, 12),
+                    super::safe_prefix(&res.restored_hash, 12),
                     res.verified_blobs
                 );
             }

@@ -23,8 +23,8 @@ pub fn run(
         if let Some(g) = &report.gene_rollback {
             println!(
                 "  genes  : {} -> {} ({} verified blobs)",
-                &g.previous_hash[..12],
-                &g.restored_hash[..12],
+                super::safe_prefix(&g.previous_hash, 12),
+                super::safe_prefix(&g.restored_hash, 12),
                 g.verified_blobs
             );
         } else if let Some(msg) = &report.gene_skipped_reason {

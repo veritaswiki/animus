@@ -172,12 +172,12 @@ pub struct DaemonState {
     pub active_external_cancels: RwLock<HashMap<String, watch::Sender<bool>>>,
     pub acp_permission_wait_timeout_ms: AtomicU64,
     pub ops_audit: RwLock<VecDeque<OpsAuditEntry>>,
-    pub ops_audit_chain: std::sync::Mutex<AuditHashChain>,
+    pub ops_audit_chain: std::sync::Mutex<AuditHashChain>, // ASYNC-SYNC-OK: short lock, no .await
     pub admission: AdmissionController,
     pub adaptive_limiter: Arc<AdaptiveLimiter>,
     pub latency_histogram: Arc<LatencyHistogram>,
     pub feature_flags: StdRwLock<FeatureEvaluator>,
-    pub idempotency: std::sync::Mutex<IdempotencyStore>,
+    pub idempotency: std::sync::Mutex<IdempotencyStore>, // ASYNC-SYNC-OK: short lock, no .await
     pub mcp_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
     pub agent_card_cache: RwLock<HashMap<(String, bool), CachedAgentCard>>,
 }
@@ -284,15 +284,16 @@ impl DaemonState {
             active_external_cancels: RwLock::new(HashMap::new()),
             acp_permission_wait_timeout_ms: AtomicU64::new(DEFAULT_ACP_PERMISSION_WAIT_SECS * 1000),
             ops_audit: RwLock::new(VecDeque::new()),
-            ops_audit_chain: std::sync::Mutex::new(AuditHashChain::new()),
+            ops_audit_chain: std::sync::Mutex::new(AuditHashChain::new()), // ASYNC-SYNC-OK: sync
             admission: AdmissionController::with_defaults(),
             adaptive_limiter: AdaptiveLimiter::with_defaults(),
             latency_histogram: Arc::new(LatencyHistogram::new()),
             feature_flags: StdRwLock::new(FeatureEvaluator::with_defaults()),
-            idempotency: std::sync::Mutex::new(IdempotencyStore::new(
-                DEFAULT_IDEMPOTENCY_CAPACITY,
-                DEFAULT_IDEMPOTENCY_TTL,
-            )),
+            idempotency: {
+                let store =
+                    IdempotencyStore::new(DEFAULT_IDEMPOTENCY_CAPACITY, DEFAULT_IDEMPOTENCY_TTL);
+                std::sync::Mutex::new(store) // ASYNC-SYNC-OK: short lock, no .await
+            },
             mcp_sessions: RwLock::new(HashMap::new()),
             agent_card_cache: RwLock::new(HashMap::new()),
         });

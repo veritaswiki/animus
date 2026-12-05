@@ -244,13 +244,16 @@ fn extract_error_detail(body: &[u8]) -> String {
     String::from_utf8_lossy(body).trim().to_string()
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 fn parse_http1_response(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
     let sep = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .context("malformed HTTP response over UDS (missing header separator)")?;
-    let header_text = String::from_utf8_lossy(&raw[..sep]);
+    let header_bytes = raw
+        .get(..sep)
+        .context("malformed HTTP response over UDS (invalid header slice)")?;
+    let header_text = String::from_utf8_lossy(header_bytes);
     let status_line = header_text
         .lines()
         .next()
@@ -266,7 +269,9 @@ fn parse_http1_response(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
         lower.starts_with("transfer-encoding:") && lower.contains("chunked")
     });
 
-    let body_slice = &raw[sep + 4..];
+    let body_slice = raw
+        .get(sep + 4..)
+        .context("malformed HTTP response over UDS (missing body slice)")?;
     let body = if is_chunked {
         decode_chunked_body(body_slice)?
     } else {
@@ -275,37 +280,47 @@ fn parse_http1_response(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
     Ok((status_code, body))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     while let Some(crlf) = data.windows(2).position(|w| w == b"\r\n") {
-        let size_str = String::from_utf8_lossy(&data[..crlf]);
+        let size_bytes = data
+            .get(..crlf)
+            .context("malformed chunked HTTP body over UDS (invalid size slice)")?;
+        let size_str = String::from_utf8_lossy(size_bytes);
         let size_hex = size_str.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_hex, 16)
             .context("invalid chunk size in UDS HTTP response")?;
-        data = &data[crlf + 2..];
+        data = data
+            .get(crlf + 2..)
+            .context("truncated chunked HTTP body over UDS (missing chunk payload)")?;
         if size == 0 {
             break;
         }
-        if data.len() < size {
+        let Some(chunk) = data.get(..size) else {
             bail!("truncated chunked HTTP body over UDS");
-        }
-        out.extend_from_slice(&data[..size]);
-        data = &data[size..];
-        if data.starts_with(b"\r\n") {
-            data = &data[2..];
+        };
+        out.extend_from_slice(chunk);
+        data = data
+            .get(size..)
+            .context("truncated chunked HTTP body over UDS")?;
+        if let Some(rest) = data.strip_prefix(b"\r\n") {
+            data = rest;
         }
     }
     Ok(out)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[cfg(unix)]
     use tokio::net::UnixListener;
 
     use super::*;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn uds_client_handles_chunked_json_and_bearer_auth() {
         let tmp = tempfile::Builder::new()
@@ -341,5 +356,49 @@ mod tests {
         };
         let val: serde_json::Value = client.get_json("/api/v1/health").await.unwrap();
         assert_eq!(val["ok"], true);
+    }
+
+    #[test]
+    fn parse_http1_response_rejects_missing_header_separator() {
+        let err = parse_http1_response(b"HTTP/1.1 200 OK\r\nContent-Type: application/json")
+            .expect_err("response without CRLFCRLF separator must fail");
+        assert!(err.to_string().contains("missing header separator"));
+    }
+
+    #[test]
+    fn parse_http1_response_handles_multibyte_utf8_bodies() {
+        let body = r#"{"msg":"你好世界🦀🚀"}"#;
+        let raw = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
+        let (status, parsed) = parse_http1_response(raw.as_bytes()).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(std::str::from_utf8(&parsed).unwrap(), body);
+
+        // Also test chunked transfer encoding where a multi-byte UTF-8 sequence is split across chunks.
+        let bytes = body.as_bytes();
+        let split_at = bytes.len() / 2;
+        let part1 = &bytes[..split_at];
+        let part2 = &bytes[split_at..];
+        let mut chunked_resp = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        chunked_resp.extend_from_slice(format!("{:x}\r\n", part1.len()).as_bytes());
+        chunked_resp.extend_from_slice(part1);
+        chunked_resp.extend_from_slice(b"\r\n");
+        chunked_resp.extend_from_slice(format!("{:x}\r\n", part2.len()).as_bytes());
+        chunked_resp.extend_from_slice(part2);
+        chunked_resp.extend_from_slice(b"\r\n0\r\n\r\n");
+
+        let (chunked_status, chunked_body) = parse_http1_response(&chunked_resp).unwrap();
+        assert_eq!(chunked_status, 200);
+        assert_eq!(std::str::from_utf8(&chunked_body).unwrap(), body);
+    }
+
+    #[test]
+    fn decode_chunked_body_rejects_truncated_and_invalid_chunks() {
+        let err = decode_chunked_body(b"a\r\nshort")
+            .expect_err("truncated chunk payload must return an error");
+        assert!(err.to_string().contains("truncated chunked HTTP body"));
+
+        let bad_hex = decode_chunked_body(b"zz\r\nabc\r\n0\r\n\r\n")
+            .expect_err("non-hex chunk size must return an error");
+        assert!(bad_hex.to_string().contains("invalid chunk size"));
     }
 }

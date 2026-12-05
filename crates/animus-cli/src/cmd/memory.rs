@@ -80,7 +80,7 @@ pub fn run(spec: &ChannelSpec, action: MemoryCommand, json: bool) -> Result<()> 
                     frame.used_bytes,
                     frame.max_bytes,
                     frame.evicted_count,
-                    &frame.prefix_hash[..16.min(frame.prefix_hash.len())]
+                    super::safe_prefix(&frame.prefix_hash, 16)
                 );
                 for slot in &frame.slots {
                     let band = if slot.stable_prefix { "PREFIX" } else { "DYN" };
