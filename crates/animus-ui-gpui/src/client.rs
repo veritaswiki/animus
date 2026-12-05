@@ -243,15 +243,21 @@ impl SseFrameParser {
     }
 
     /// Feeds raw UTF-8 chunk bytes and returns decoded events plus any sequence gap.
+    ///
+    /// Uses a cursor-advancing single-compaction pass (`O(N)` instead of `O(K^2)` per-frame
+    /// `drain`) and a zero-allocation single-line `data:` fast path.
     pub fn push_chunk(&mut self, chunk: &str) -> Vec<(SseEventEnvelope, SseSequenceCheck)> {
-        self.buffer.push_str(&chunk.replace("\r\n", "\n"));
+        if chunk.as_bytes().contains(&b'\r') {
+            self.buffer.push_str(&chunk.replace("\r\n", "\n"));
+        } else {
+            self.buffer.push_str(chunk);
+        }
         let mut results = Vec::new();
+        let mut read_pos = 0usize;
 
-        while let Some(pos) = self.buffer.find("\n\n") {
-            let raw_block = self.buffer.get(..pos).unwrap_or_default().to_string();
-            self.buffer.drain(..pos + 2);
-
-            if let Some(envelope) = Self::parse_block(&raw_block) {
+        while let Some(rel_pos) = self.buffer[read_pos..].find("\n\n") {
+            let block_end = read_pos + rel_pos;
+            if let Some(envelope) = Self::parse_block(&self.buffer[read_pos..block_end]) {
                 let seq_check = match (self.last_seq, envelope.seq) {
                     (Some(prev), Some(curr)) if curr > prev.saturating_add(1) => {
                         SseSequenceCheck::GapDetected {
@@ -266,13 +272,23 @@ impl SseFrameParser {
                 }
                 results.push((envelope, seq_check));
             }
+            read_pos = block_end + 2;
+        }
+
+        if read_pos > 0 {
+            if read_pos >= self.buffer.len() {
+                self.buffer.clear();
+            } else {
+                self.buffer.drain(..read_pos);
+            }
         }
         results
     }
 
     fn parse_block(block: &str) -> Option<SseEventEnvelope> {
         let mut seq: Option<u64> = None;
-        let mut data_lines: Vec<&str> = Vec::new();
+        let mut first_data: Option<&str> = None;
+        let mut multi_data: Option<String> = None;
 
         for line in block.lines() {
             if line.is_empty() || line.starts_with(':') {
@@ -281,15 +297,28 @@ impl SseFrameParser {
             if let Some(rest) = line.strip_prefix("id:") {
                 seq = rest.trim().parse::<u64>().ok();
             } else if let Some(rest) = line.strip_prefix("data:") {
-                data_lines.push(rest.trim_start());
+                let trimmed = rest.trim_start();
+                if let Some(buf) = &mut multi_data {
+                    buf.push('\n');
+                    buf.push_str(trimmed);
+                } else if let Some(prev) = first_data {
+                    let mut buf = String::with_capacity(prev.len() + 1 + trimmed.len());
+                    buf.push_str(prev);
+                    buf.push('\n');
+                    buf.push_str(trimmed);
+                    multi_data = Some(buf);
+                } else {
+                    first_data = Some(trimmed);
+                }
             }
         }
 
-        if data_lines.is_empty() {
-            return None;
-        }
-        let payload = data_lines.join("\n");
-        let event = serde_json::from_str::<DaemonStreamEvent>(&payload).ok()?;
+        let payload = match (&multi_data, first_data) {
+            (Some(buf), _) => buf.as_str(),
+            (None, Some(single)) => single,
+            (None, None) => return None,
+        };
+        let event = serde_json::from_str::<DaemonStreamEvent>(payload).ok()?;
         Some(SseEventEnvelope { seq, event })
     }
 }

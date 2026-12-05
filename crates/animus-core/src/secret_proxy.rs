@@ -397,34 +397,50 @@ impl VarlockProxy {
         let mut count = 0usize;
 
         for secret in injected_secrets {
-            let marker = format!(
-                "[REDACTED:{}{}]",
-                self.config.placeholder_prefix,
-                secret.name()
-            );
             let raw = secret.expose_for_boundary_signing();
-            if raw.is_empty() {
+            if raw.len() < 4 {
                 continue;
             }
-            let variants = [
-                raw.to_string(),
-                percent_encode_basic(raw),
-                BASE64_STD.encode(raw.as_bytes()),
-                BASE64_URL.encode(raw.as_bytes()),
-            ];
-            for variant in variants {
-                if variant.len() < 4 {
-                    continue;
+            let url_enc = percent_encode_basic(raw);
+            let b64_std = BASE64_STD.encode(raw.as_bytes());
+            let b64_url = BASE64_URL.encode(raw.as_bytes());
+
+            // Deduplicate identical variants (e.g., ASCII-safe raw == url_enc, or b64_std == b64_url)
+            // so we never scan the full body/headers twice for the same pattern.
+            let mut unique: [&str; 4] = [""; 4];
+            let mut n = 0usize;
+            for cand in [raw, url_enc.as_str(), b64_std.as_str(), b64_url.as_str()] {
+                if cand.len() >= 4 && !unique[..n].contains(&cand) {
+                    unique[n] = cand;
+                    n += 1;
                 }
-                let hits = body.matches(&variant).count();
-                if hits > 0 {
-                    body = body.replace(&variant, &marker);
+            }
+
+            let mut marker: Option<String> = None;
+            for &variant in &unique[..n] {
+                if body.contains(variant) {
+                    let m = marker.get_or_insert_with(|| {
+                        format!(
+                            "[REDACTED:{}{}]",
+                            self.config.placeholder_prefix,
+                            secret.name()
+                        )
+                    });
+                    let hits = body.matches(variant).count();
+                    body = body.replace(variant, m);
                     count += hits;
                 }
                 for val in headers.values_mut() {
-                    let h_hits = val.matches(&variant).count();
-                    if h_hits > 0 {
-                        *val = val.replace(&variant, &marker);
+                    if val.contains(variant) {
+                        let m = marker.get_or_insert_with(|| {
+                            format!(
+                                "[REDACTED:{}{}]",
+                                self.config.placeholder_prefix,
+                                secret.name()
+                            )
+                        });
+                        let h_hits = val.matches(variant).count();
+                        *val = val.replace(variant, m);
                         count += h_hits;
                     }
                 }

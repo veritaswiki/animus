@@ -41,13 +41,26 @@ pub fn truncate_end(input: &str, max_chars: usize) -> String {
 
 /// Truncates a single diff or code line safely on a UTF-8 char boundary,
 /// returning `(display_slice, omitted_char_count)`.
+///
+/// Uses an `O(1)` byte-length fast path when `line.len() <= max_chars` (since UTF-8
+/// scalar count is always `<=` byte length) and avoids scanning the kept prefix twice.
 pub fn truncate_diff_line(line: &str, max_chars: usize) -> (String, usize) {
-    let total = line.chars().count();
-    if total <= max_chars {
+    if line.len() <= max_chars {
         return (line.to_string(), 0);
     }
-    let kept: String = line.chars().take(max_chars).collect();
-    (kept, total.saturating_sub(max_chars))
+    match line.char_indices().nth(max_chars) {
+        None => (line.to_string(), 0),
+        Some((cut_byte, _)) => {
+            let kept = line.get(..cut_byte).unwrap_or(line).to_string();
+            let rest = line.get(cut_byte..).unwrap_or("");
+            let omitted = if rest.is_ascii() {
+                rest.len()
+            } else {
+                rest.chars().count()
+            };
+            (kept, omitted)
+        }
+    }
 }
 
 /// Formats byte sizes compactly for tabular display.
@@ -86,6 +99,7 @@ pub enum ChainVerifyState {
 /// `animus-daemon`'s `ops-audit.jsonl` writer:
 /// `SHA-384(prev_seed | "|" | timestamp | "|" | op | "|" | detail)`.
 pub fn compute_audit_entry_hash(prev_seed: &str, timestamp: &str, op: &str, detail: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hasher = Sha384::new();
     hasher.update(prev_seed.as_bytes());
     hasher.update(b"|");
@@ -95,10 +109,10 @@ pub fn compute_audit_entry_hash(prev_seed: &str, timestamp: &str, op: &str, deta
     hasher.update(b"|");
     hasher.update(detail.as_bytes());
     let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
+    let mut out = String::with_capacity(96);
     for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{byte:02x}");
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
     }
     out
 }

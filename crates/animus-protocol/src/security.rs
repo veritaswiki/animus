@@ -6,7 +6,6 @@
 //! and `animus-cli`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256, Sha384};
 
@@ -86,14 +85,56 @@ pub const SCRUB_ENV_FORBIDDEN_SUBSTRINGS: &[&str] = &[
 
 /// Computes the canonical lowercase 64-character hexadecimal SHA-256 digest of `data`.
 pub fn sha256_hex(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hasher = Sha256::new();
     hasher.update(data);
     let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
+    let mut out = String::with_capacity(64);
     for byte in digest {
-        let _ = write!(&mut out, "{byte:02x}");
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
     }
     out
+}
+
+/// Zero-allocation RFC 8785 §3.2.2.2 JSON string escaper writing directly into `out`.
+pub fn write_json_escaped_str(s: &str, out: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push('"');
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc: Option<&str> = match b {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            0x08 => Some("\\b"),
+            0x0c => Some("\\f"),
+            b'\n' => Some("\\n"),
+            b'\r' => Some("\\r"),
+            b'\t' => Some("\\t"),
+            0x00..=0x1f => None,
+            _ => continue,
+        };
+        if start < i {
+            if let Some(chunk) = s.get(start..i) {
+                out.push_str(chunk);
+            }
+        }
+        if let Some(e) = esc {
+            out.push_str(e);
+        } else {
+            out.push_str("\\u00");
+            out.push(HEX[usize::from(b >> 4)] as char);
+            out.push(HEX[usize::from(b & 0x0f)] as char);
+        }
+        start = i + 1;
+    }
+    if start < s.len() {
+        if let Some(tail) = s.get(start..) {
+            out.push_str(tail);
+        }
+    }
+    out.push('"');
 }
 
 /// Computes the canonical lowercase 96-character hexadecimal SHA-384 digest of `data`

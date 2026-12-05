@@ -220,30 +220,64 @@ pub struct NoemaSealedEnvelope {
 }
 
 impl NoemaSealedEnvelope {
+    /// Writes the deterministic RFC 8785 JCS AAD string directly into `out` in
+    /// compile-time UTF-16 key order with zero `serde_json::Value` / `BTreeMap` allocations.
+    pub fn write_aad_canonical_into(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        use crate::security::write_json_escaped_str;
+
+        out.clear();
+        let cap = NOEMA_ENVELOPE_AAD_DOMAIN.len()
+            + 240
+            + self.cognitive_prefix_hash.len()
+            + self.dh_ratchet_pk_b64.as_ref().map_or(0, String::len)
+            + self.envelope_id.len()
+            + self.field_root_id.len()
+            + self.protocol.len()
+            + self.receiver_locus_id.len()
+            + self.sender_locus_id.len()
+            + self.sent_at.len()
+            + self.session_id.len()
+            + self.task_lineage_hash.len();
+        out.reserve(cap);
+
+        // Compile-time sorted ASCII/UTF-16 key order:
+        // cognitivePrefixHash, [dhRatchetPkB64], envelopeId, fencingEpoch,
+        // fieldRootId, protocol, ratchetStep, receiverLocusId,
+        // senderLocusId, sentAt, sessionId, taskLineageHash
+        out.push_str(NOEMA_ENVELOPE_AAD_DOMAIN);
+        out.push_str("\n{\"cognitivePrefixHash\":");
+        write_json_escaped_str(&self.cognitive_prefix_hash, out);
+        if let Some(dh_pk) = &self.dh_ratchet_pk_b64 {
+            out.push_str(",\"dhRatchetPkB64\":");
+            write_json_escaped_str(dh_pk, out);
+        }
+        out.push_str(",\"envelopeId\":");
+        write_json_escaped_str(&self.envelope_id, out);
+        let _ = write!(out, ",\"fencingEpoch\":{}", self.fencing_epoch);
+        out.push_str(",\"fieldRootId\":");
+        write_json_escaped_str(&self.field_root_id, out);
+        out.push_str(",\"protocol\":");
+        write_json_escaped_str(&self.protocol, out);
+        let _ = write!(out, ",\"ratchetStep\":{}", self.ratchet_step);
+        out.push_str(",\"receiverLocusId\":");
+        write_json_escaped_str(&self.receiver_locus_id, out);
+        out.push_str(",\"senderLocusId\":");
+        write_json_escaped_str(&self.sender_locus_id, out);
+        out.push_str(",\"sentAt\":");
+        write_json_escaped_str(&self.sent_at, out);
+        out.push_str(",\"sessionId\":");
+        write_json_escaped_str(&self.session_id, out);
+        out.push_str(",\"taskLineageHash\":");
+        write_json_escaped_str(&self.task_lineage_hash, out);
+        out.push('}');
+    }
+
     /// Deterministic canonical AAD string authenticated by ChaCha20-Poly1305.
     pub fn compute_aad_canonical(&self) -> String {
-        let mut obj = serde_json::Map::new();
-        obj.insert("protocol".to_string(), json!(self.protocol));
-        obj.insert("envelopeId".to_string(), json!(self.envelope_id));
-        obj.insert("fieldRootId".to_string(), json!(self.field_root_id));
-        obj.insert("sessionId".to_string(), json!(self.session_id));
-        obj.insert("senderLocusId".to_string(), json!(self.sender_locus_id));
-        obj.insert("receiverLocusId".to_string(), json!(self.receiver_locus_id));
-        obj.insert("fencingEpoch".to_string(), json!(self.fencing_epoch));
-        obj.insert("ratchetStep".to_string(), json!(self.ratchet_step));
-        if let Some(dh_pk) = &self.dh_ratchet_pk_b64 {
-            obj.insert("dhRatchetPkB64".to_string(), json!(dh_pk));
-        }
-        obj.insert(
-            "cognitivePrefixHash".to_string(),
-            json!(self.cognitive_prefix_hash),
-        );
-        obj.insert("taskLineageHash".to_string(), json!(self.task_lineage_hash));
-        obj.insert("sentAt".to_string(), json!(self.sent_at));
-        format!(
-            "{NOEMA_ENVELOPE_AAD_DOMAIN}\n{}",
-            canonicalize_json_jcs(&serde_json::Value::Object(obj))
-        )
+        let mut out = String::new();
+        self.write_aad_canonical_into(&mut out);
+        out
     }
 
     /// SHA-256 hex digest over [`Self::compute_aad_canonical`].

@@ -319,9 +319,43 @@ pub fn validate_tier2_html(html: &str) -> Result<(), ProtocolError> {
             html.len()
         )));
     }
-    let lower = html.to_ascii_lowercase();
+    // Case-independent SIMD pre-filters: every forbidden token contains one of
+    // `"100"`, `'-'`, or `"://"`. When absent, return Ok(()) with zero heap allocation.
+    let maybe_vh = html.contains("100");
+    let maybe_dash = html.contains('-');
+    let maybe_proto = html.contains("://");
+    if !maybe_vh && !maybe_dash && !maybe_proto {
+        return Ok(());
+    }
+
+    let bytes = html.as_bytes();
+    let check_ci = |needle: &[u8]| -> bool {
+        let nlen = needle.len();
+        if nlen == 0 || bytes.len() < nlen {
+            return false;
+        }
+        let first_lo = needle[0];
+        let first_hi = first_lo.to_ascii_uppercase();
+        let mut i = 0usize;
+        let limit = bytes.len() - nlen;
+        while i <= limit {
+            let b = bytes[i];
+            if (b == first_lo || b == first_hi) && bytes[i..i + nlen].eq_ignore_ascii_case(needle) {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    };
+
     for (token, reason) in TIER2_FORBIDDEN_PATTERNS {
-        if lower.contains(token) {
+        let relevant = match *token {
+            "100vh" => maybe_vh,
+            "h-screen" | "allow-same-origin" => maybe_dash,
+            "http://" | "https://" => maybe_proto,
+            _ => true,
+        };
+        if relevant && check_ci(token.as_bytes()) {
             return Err(ProtocolError::UnsafeGenUiPayload((*reason).to_string()));
         }
     }

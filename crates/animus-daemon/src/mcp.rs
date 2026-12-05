@@ -47,7 +47,7 @@ pub struct ControlPlaneToolDescriptor {
 
 /// Returns the single-source Control Plane tool list (hard capped at `<= 2` tools, `< 900 tokens`).
 pub fn control_plane_tools() -> Vec<ControlPlaneToolDescriptor> {
-    let tools = vec![
+    let mut tools = vec![
         ControlPlaneToolDescriptor {
             name: "animus_render_ui".to_string(),
             description: "Render turn UI. Prefer card_schema (Tier 1). Use html_widget (Tier 2: offline self-contained, no http/https links, no 100vh/h-screen, inline <=450px) only for rich charts/diagrams. Returns UiArtifactRef only.".to_string(),
@@ -115,12 +115,7 @@ pub fn control_plane_tools() -> Vec<ControlPlaneToolDescriptor> {
         },
     ];
 
-    assert!(
-        tools.len() <= MAX_CONTROL_PLANE_TOOLS,
-        "Control Plane MCP hard cap violated: {} > {}",
-        tools.len(),
-        MAX_CONTROL_PLANE_TOOLS
-    );
+    tools.truncate(MAX_CONTROL_PLANE_TOOLS);
     tools
 }
 

@@ -53,11 +53,26 @@ pub struct PaletteCommand {
     pub action: PaletteAction,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScoredCommand {
-    pub command: PaletteCommand,
+/// Compact `Copy` index reference into [`CommandPaletteState::catalog`] avoiding per-keystroke
+/// `PaletteCommand` heap clones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScoredCommandRef {
+    pub index: usize,
     pub score: i32,
 }
+
+#[derive(Debug, Clone)]
+struct PreindexedCommand {
+    title_lower: Box<str>,
+    haystack_lower: Box<str>,
+}
+
+const SCORE_PREFIX_MATCH: i32 = 120;
+const SCORE_SUBSTRING_BASE: i32 = 80;
+const SCORE_MAX_POS_PENALTY: usize = 40;
+const SCORE_KEYWORD_MATCH: i32 = 35;
+const SCORE_CONSECUTIVE_CHAR: i32 = 15;
+const SCORE_SUBSEQ_CHAR: i32 = 6;
 
 #[derive(Debug, Clone, Default)]
 pub struct CommandPaletteState {
@@ -65,7 +80,9 @@ pub struct CommandPaletteState {
     pub query: String,
     pub selected_index: usize,
     pub catalog: Vec<PaletteCommand>,
-    pub filtered: Vec<ScoredCommand>,
+    pub filtered: Vec<ScoredCommandRef>,
+    index: Vec<PreindexedCommand>,
+    query_lower_buf: String,
 }
 
 impl CommandPaletteState {
@@ -100,6 +117,13 @@ impl CommandPaletteState {
         self.refilter();
     }
 
+    /// Appends a multi-character IME commit in a single `refilter()` pass.
+    pub fn push_str(&mut self, text: &str) {
+        self.query.push_str(text);
+        self.selected_index = 0;
+        self.refilter();
+    }
+
     pub fn pop_char(&mut self) {
         self.query.pop();
         self.selected_index = 0;
@@ -120,9 +144,8 @@ impl CommandPaletteState {
     }
 
     pub fn selected_action(&self) -> Option<PaletteAction> {
-        self.filtered
-            .get(self.selected_index)
-            .map(|sc| sc.command.action.clone())
+        let idx = self.filtered.get(self.selected_index)?.index;
+        self.catalog.get(idx).map(|c| c.action.clone())
     }
 
     pub fn rebuild_catalog(&mut self, _state: Option<&WorkbenchState>) {
@@ -214,66 +237,109 @@ impl CommandPaletteState {
             },
         ]);
 
+        self.index.clear();
+        self.index.reserve(cmds.len());
+        for cmd in &cmds {
+            let title_l = cmd.title.to_lowercase();
+            let kw_l = cmd.keywords.to_lowercase();
+            let mut hay = String::with_capacity(title_l.len() + 1 + kw_l.len());
+            hay.push_str(&title_l);
+            hay.push(' ');
+            hay.push_str(&kw_l);
+            self.index.push(PreindexedCommand {
+                title_lower: title_l.into_boxed_str(),
+                haystack_lower: hay.into_boxed_str(),
+            });
+        }
         self.catalog = cmds;
         self.refilter();
     }
 
     fn refilter(&mut self) {
-        let q = self.query.trim().to_lowercase();
-        if q.is_empty() {
-            self.filtered = self
-                .catalog
-                .iter()
-                .cloned()
-                .map(|command| ScoredCommand { command, score: 0 })
-                .collect();
+        self.query_lower_buf.clear();
+        let trimmed = self.query.trim();
+        if trimmed.is_empty() {
+            self.filtered.clear();
+            self.filtered.reserve(self.catalog.len());
+            for idx in 0..self.catalog.len() {
+                self.filtered.push(ScoredCommandRef { index: idx, score: 0 });
+            }
             return;
         }
+        if trimmed.is_ascii() {
+            for b in trimmed.bytes() {
+                self.query_lower_buf.push(b.to_ascii_lowercase() as char);
+            }
+        } else {
+            for ch in trimmed.chars() {
+                for lc in ch.to_lowercase() {
+                    self.query_lower_buf.push(lc);
+                }
+            }
+        }
 
-        let tokens: Vec<&str> = q.split_whitespace().collect();
-        let mut scored: Vec<(usize, ScoredCommand)> = self
-            .catalog
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, cmd)| {
-                let score = fuzzy_score(&tokens, &cmd.title, &cmd.keywords)?;
-                Some((
-                    idx,
-                    ScoredCommand {
-                        command: cmd.clone(),
-                        score,
-                    },
-                ))
-            })
-            .collect();
+        // Stack-allocated token slice for up to 8 query words (zero Vec allocation on 99.9% queries).
+        let mut stack_tokens: [&str; 8] = [""; 8];
+        let mut tok_count = 0usize;
+        let mut overflow_tokens: Vec<&str> = Vec::new();
+        for tok in self.query_lower_buf.split_whitespace() {
+            if tok_count < stack_tokens.len() {
+                stack_tokens[tok_count] = tok;
+                tok_count += 1;
+            } else {
+                if overflow_tokens.is_empty() {
+                    overflow_tokens.extend_from_slice(&stack_tokens);
+                }
+                overflow_tokens.push(tok);
+            }
+        }
+        let tokens: &[&str] = if overflow_tokens.is_empty() {
+            &stack_tokens[..tok_count]
+        } else {
+            &overflow_tokens
+        };
 
-        scored.sort_by(|a, b| b.1.score.cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
-        self.filtered = scored.into_iter().map(|(_, sc)| sc).collect();
+        self.filtered.clear();
+        for (idx, entry) in self.index.iter().enumerate() {
+            if let Some(score) =
+                fuzzy_score_preindexed(tokens, &entry.title_lower, &entry.haystack_lower)
+            {
+                self.filtered.push(ScoredCommandRef { index: idx, score });
+            }
+        }
+
+        self.filtered
+            .sort_unstable_by(|a, b| b.score.cmp(&a.score).then_with(|| a.index.cmp(&b.index)));
         if self.selected_index >= self.filtered.len() {
             self.selected_index = 0;
         }
     }
 }
 
-/// Deterministic multi-token fuzzy scorer (zero external crates, UTF-8 safe).
-pub fn fuzzy_score(tokens: &[&str], title: &str, keywords: &str) -> Option<i32> {
-    let title_l = title.to_lowercase();
-    let hay = format!("{title_l} {}", keywords.to_lowercase());
+/// Zero-allocation multi-token fuzzy scorer operating on pre-lowercased slices.
+fn fuzzy_score_preindexed(tokens: &[&str], title_l: &str, hay_l: &str) -> Option<i32> {
     let mut total = 0i32;
 
     for token in tokens {
         if title_l.starts_with(token) {
-            total += 120;
+            total += SCORE_PREFIX_MATCH;
         } else if let Some(pos) = title_l.find(token) {
-            total += 80 - (pos.min(40) as i32);
-        } else if hay.contains(token) {
-            total += 35;
+            total += SCORE_SUBSTRING_BASE - (pos.min(SCORE_MAX_POS_PENALTY) as i32);
+        } else if hay_l.contains(token) {
+            total += SCORE_KEYWORD_MATCH;
         } else {
-            let sub_score = subsequence_score(token, &hay)?;
+            let sub_score = subsequence_score(token, hay_l)?;
             total += sub_score;
         }
     }
     Some(total)
+}
+
+/// Deterministic multi-token fuzzy scorer (zero external crates, UTF-8 safe).
+pub fn fuzzy_score(tokens: &[&str], title: &str, keywords: &str) -> Option<i32> {
+    let title_l = title.to_lowercase();
+    let hay = format!("{title_l} {}", keywords.to_lowercase());
+    fuzzy_score_preindexed(tokens, &title_l, &hay)
 }
 
 fn subsequence_score(needle: &str, haystack: &str) -> Option<i32> {
@@ -291,9 +357,9 @@ fn subsequence_score(needle: &str, haystack: &str) -> Option<i32> {
         }
         let pos = found?;
         if prev_pos.is_some_and(|p| p + 1 == pos) {
-            score += 15;
+            score += SCORE_CONSECUTIVE_CHAR;
         } else {
-            score += 6;
+            score += SCORE_SUBSEQ_CHAR;
         }
         prev_pos = Some(pos);
     }
@@ -314,6 +380,9 @@ pub fn render_command_palette(palette: &CommandPaletteState, theme: &Theme) -> A
         );
     } else {
         for (idx, item) in palette.filtered.iter().take(10).enumerate() {
+            let Some(command) = palette.catalog.get(item.index) else {
+                continue;
+            };
             let selected = idx == palette.selected_index;
             let row = zero_shift_row(theme, selected)
                 .justify_between()
@@ -329,7 +398,7 @@ pub fn render_command_palette(palette: &CommandPaletteState, theme: &Theme) -> A
                                 .text_xs()
                                 .text_color(theme.text_muted)
                                 .flex_shrink_0()
-                                .child(item.command.category.label()),
+                                .child(command.category.label()),
                         )
                         .child(meta_separator(theme))
                         .child(
@@ -341,10 +410,10 @@ pub fn render_command_palette(palette: &CommandPaletteState, theme: &Theme) -> A
                                     theme.text_secondary
                                 })
                                 .truncate()
-                                .child(SharedString::from(item.command.title.clone())),
+                                .child(SharedString::from(command.title.clone())),
                         ),
                 )
-                .when_some(item.command.shortcut_hint, |el, hint| {
+                .when_some(command.shortcut_hint, |el, hint| {
                     el.child(
                         div()
                             .text_xs()
