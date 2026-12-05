@@ -9,18 +9,23 @@ use gpui::{
     div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled,
 };
 
-use crate::state::WorkbenchState;
+use crate::state::{VerifiedAuditRow, WorkbenchState};
 use crate::text_util::{truncate_middle, ChainVerifyState};
 use crate::theme::{meta_separator, status_dot, TabularNumsExt, Theme, RADIUS_SM};
+
+/// Anti-vacuous SHA-384 audit chain verification: an empty log NEVER reports verified.
+pub fn is_audit_chain_verified(rows: &[VerifiedAuditRow]) -> bool {
+    !rows.is_empty()
+        && rows
+            .iter()
+            .all(|r| matches!(r.verify_state, ChainVerifyState::Genesis | ChainVerifyState::Verified))
+}
 
 pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme) -> AnyElement {
     let snap = &state.snapshot;
     let topo = &snap.field_topology;
     let m = &snap.metrics;
-    let chain_ok = snap
-        .audit_rows
-        .iter()
-        .all(|r| matches!(r.verify_state, ChainVerifyState::Genesis | ChainVerifyState::Verified));
+    let chain_ok = is_audit_chain_verified(&snap.audit_rows);
 
     // Top 4-column posture strip (Zero-Pill, fixed calm hierarchy)
     let posture_cards = [
@@ -335,7 +340,9 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_primary)
-                                .child(if chain_ok {
+                                .child(if snap.audit_rows.is_empty() {
+                                    "SHA-384 AUDIT CHAIN · NO AUDIT ENTRIES"
+                                } else if chain_ok {
                                     "SHA-384 TAMPER-EVIDENT AUDIT CHAIN · VERIFIED"
                                 } else {
                                     "SHA-384 AUDIT CHAIN · TAMPER ALERT"
@@ -416,4 +423,40 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
         .child(div().flex().min_w_0().child(auth_matrix).child(obs_col))
         .child(audit_sec)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use animus_protocol::Channel;
+
+    fn sample_row(seq: u64, verify_state: ChainVerifyState) -> VerifiedAuditRow {
+        VerifiedAuditRow {
+            seq,
+            timestamp: "2026-12-04T00:00:00Z".to_string(),
+            channel: Channel::Stable,
+            op: "ops.status".to_string(),
+            accepted: true,
+            detail: "ok".to_string(),
+            entry_hash_hex: "a".repeat(96),
+            verify_state,
+        }
+    }
+
+    #[test]
+    fn audit_chain_verification_blocks_vacuous_empty_and_tampered_rows() {
+        assert!(!is_audit_chain_verified(&[]));
+        assert!(is_audit_chain_verified(&[
+            sample_row(1, ChainVerifyState::Genesis),
+            sample_row(2, ChainVerifyState::Verified),
+        ]));
+        assert!(!is_audit_chain_verified(&[
+            sample_row(1, ChainVerifyState::Genesis),
+            sample_row(3, ChainVerifyState::SeqGap),
+        ]));
+        assert!(!is_audit_chain_verified(&[
+            sample_row(1, ChainVerifyState::Genesis),
+            sample_row(2, ChainVerifyState::Tampered),
+        ]));
+    }
 }

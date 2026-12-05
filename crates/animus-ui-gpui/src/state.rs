@@ -691,5 +691,36 @@ mod tests {
         let t3 = st.cycle_theme();
         assert_ne!(t1, t2);
         assert_ne!(t2, t3);
+        assert_ne!(t1, t3);
+
+        // ToastQueue FIFO eviction beyond MAX_VISIBLE_TOASTS + dismiss
+        let mut tq = ToastQueue::default();
+        let id1 = tq.push(ToastSeverity::Info, "m1");
+        let id2 = tq.push(ToastSeverity::Info, "m2");
+        let _id3 = tq.push(ToastSeverity::Info, "m3");
+        let _id4 = tq.push(ToastSeverity::Warn, "m4");
+        assert_eq!(tq.items().len(), MAX_VISIBLE_TOASTS);
+        assert!(tq.items().iter().all(|t| t.id != id1));
+        tq.dismiss(id2);
+        assert_eq!(tq.items().len(), MAX_VISIBLE_TOASTS - 1);
+
+        // Approval decision mutation & queue failure->re-enqueue + exact deadline boundary
+        let mut q = OptimisticDecisionQueue::new(3_000);
+        assert_eq!(q.undo("missing", 0), Err(QueueError::NotFound("missing".into())));
+        assert!(q
+            .enqueue("apr-x".into(), ApprovalActionKind::Approve, "h".into(), None, None, 1_000)
+            .is_ok());
+        assert_eq!(
+            q.undo("apr-x", 4_000),
+            Err(QueueError::WindowExpired("apr-x".into()))
+        );
+        q.mark_failed("apr-x", "network timeout".into());
+        assert!(q
+            .enqueue("apr-x".into(), ApprovalActionKind::Reject, "h".into(), None, None, 5_000)
+            .is_ok());
+
+        let pending_before = st.pending_approvals_count();
+        assert!(st.apply_approval_decision("apr-gpui-0001", ApprovalActionKind::Approve));
+        assert_eq!(st.pending_approvals_count(), pending_before.saturating_sub(1));
     }
 }

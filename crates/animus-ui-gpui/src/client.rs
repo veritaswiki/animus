@@ -248,7 +248,7 @@ impl SseFrameParser {
         let mut results = Vec::new();
 
         while let Some(pos) = self.buffer.find("\n\n") {
-            let raw_block = self.buffer[..pos].to_string();
+            let raw_block = self.buffer.get(..pos).unwrap_or_default().to_string();
             self.buffer.drain(..pos + 2);
 
             if let Some(envelope) = Self::parse_block(&raw_block) {
@@ -262,7 +262,7 @@ impl SseFrameParser {
                     _ => SseSequenceCheck::InOrder,
                 };
                 if let Some(curr) = envelope.seq {
-                    self.last_seq = Some(curr);
+                    self.last_seq = Some(self.last_seq.map_or(curr, |prev| prev.max(curr)));
                 }
                 results.push((envelope, seq_check));
             }
@@ -548,6 +548,13 @@ mod tests {
                 }
             );
         }
+        assert_eq!(parser.last_seq(), Some(4));
+
+        // Out-of-order / malformed / CRLF resilience
+        let crlf_and_bad = "id: 2\r\ndata: {\"event\":\"text_delta\",\"session_id\":\"s1\",\"turn\":1,\"delta\":\"old\"}\r\n\r\nid: 9\r\ndata: {not-json}\r\n\r\n";
+        let extra = parser.push_chunk(crlf_and_bad);
+        assert_eq!(extra.len(), 1);
+        // Out-of-order seq 2 must NOT regress last_seq below 4, and malformed id 9 must not advance it
         assert_eq!(parser.last_seq(), Some(4));
     }
 }

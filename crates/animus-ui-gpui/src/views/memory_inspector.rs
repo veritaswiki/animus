@@ -527,8 +527,9 @@ mod tests {
         let mut passed_count = 0usize;
         let mut rejected_count = 0usize;
         for edge in &snap.memory_graph.edges {
-            let (passed, _, le) = evaluate_writeback_audit(edge);
+            let (passed, reason, le) = evaluate_writeback_audit(edge);
             assert!(!le.failure_pattern.is_empty());
+            assert!(!reason.is_empty());
             if passed {
                 passed_count += 1;
             } else {
@@ -537,5 +538,37 @@ mod tests {
         }
         assert!(passed_count >= 1);
         assert!(rejected_count >= 1);
+
+        // Explicit boundary checks: NoEntry, incomplete LearningEdge, low utility, invariant lock exemption
+        let mut base = CausalMemoryEdge {
+            edge_id: "edge-test".to_string(),
+            symptom: "sym".to_string(),
+            root_cause: "rc".to_string(),
+            invariant: "inv".to_string(),
+            verification: "test".to_string(),
+            blast_radius: "ui".to_string(),
+            utility_score: 0.40,
+            surprise_weight: 0.5,
+            prevented_failures: 0,
+            hit_count: 1,
+            created_at: "2026-12-04T00:00:00Z".to_string(),
+            last_used_at: "2026-12-04T00:00:00Z".to_string(),
+            attribution_verdict: AttributionVerdict::NoEntry,
+            promoted_to_federated: false,
+        };
+        assert_eq!(evaluate_writeback_audit(&base).1, "REJECTED · NO_ENTRY");
+
+        base.attribution_verdict = AttributionVerdict::Attributed;
+        assert_eq!(evaluate_writeback_audit(&base).1, "REJECTED · UTILITY < 0.50");
+
+        base.edge_id = "inv-protected".to_string();
+        assert!(is_protected_invariant(&base));
+        assert_eq!(evaluate_writeback_audit(&base).1, "ATTRIBUTED · ELIGIBLE");
+
+        base.root_cause = "   ".to_string();
+        assert_eq!(
+            evaluate_writeback_audit(&base).1,
+            "REJECTED · INCOMPLETE LEARNING_EDGE"
+        );
     }
 }
