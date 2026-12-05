@@ -93,11 +93,28 @@ fn fixed_utc(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> 
         .expect("valid deterministic UTC timestamp")
 }
 
+fn sort_json_keys(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by_key(|(a, _)| *a);
+            let mut sorted = serde_json::Map::with_capacity(entries.len());
+            for (k, v) in entries {
+                sorted.insert(k.clone(), sort_json_keys(v));
+            }
+            Value::Object(sorted)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sort_json_keys).collect()),
+        other => other.clone(),
+    }
+}
+
 fn assert_or_update_golden(filename: &str, expected: &Value) -> Value {
     let path = golden_dir().join(filename);
+    let canonical = sort_json_keys(expected);
     let rendered = format!(
         "{}\n",
-        serde_json::to_string_pretty(expected).expect("serialize golden JSON")
+        serde_json::to_string_pretty(&canonical).expect("serialize golden JSON")
     );
 
     if std::env::var("ANIMUS_UPDATE_GOLDEN").as_deref() == Ok("1") {
