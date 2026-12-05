@@ -938,7 +938,12 @@ fn validate_topology_against_schema(topo: &serde_json::Value, schema: &serde_jso
         assert_required_keys(run, &defs["MitosisUpgradeRun"]["required"]);
         let stage = run["stage"].as_str().unwrap();
         assert!(stage_enum.contains(stage), "unknown mitosis stage {stage}");
-        for step in run["steps"].as_array().unwrap() {
+        let steps = run["steps"].as_array().unwrap();
+        assert!(
+            !steps.is_empty(),
+            "mitosis run steps must not be empty (vacuous truth guard)"
+        );
+        for step in steps {
             assert_required_keys(step, &defs["MitosisStepRecord"]["required"]);
             let s = step["stage"].as_str().unwrap();
             assert!(stage_enum.contains(s), "unknown step stage {s}");
@@ -948,7 +953,12 @@ fn validate_topology_against_schema(topo: &serde_json::Value, schema: &serde_jso
 
 fn assert_required_keys(obj: &serde_json::Value, required: &serde_json::Value) {
     let map = obj.as_object().expect("JSON value must be an object");
-    for key in required.as_array().expect("required array") {
+    let req_keys = required.as_array().expect("required array");
+    assert!(
+        !req_keys.is_empty(),
+        "schema required keys list must not be empty (vacuous truth guard)"
+    );
+    for key in req_keys {
         let k = key.as_str().unwrap();
         assert!(
             map.contains_key(k),

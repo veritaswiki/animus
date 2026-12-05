@@ -48,6 +48,49 @@ pub async fn get_healthz() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok" }))
 }
 
+/// `GET /readyz` — readiness probe verifying profile directory accessibility and runtime state.
+pub async fn get_readyz(
+    State(state): State<Arc<DaemonState>>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let profile_ok = state.spec.profile_dir.is_dir();
+    let status_code = if profile_ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status_code,
+        Json(serde_json::json!({
+            "status": if profile_ok { "ready" } else { "not_ready" },
+            "profileDirAccessible": profile_ok,
+        })),
+    )
+}
+
+/// `GET /api/v1/metrics` — structured runtime metrics snapshot for observability & anomaly detection.
+pub async fn get_metrics(State(state): State<Arc<DaemonState>>) -> Json<serde_json::Value> {
+    let ops = build_ops_status(&state).await;
+    let relay = state.relay_status.read().await.clone();
+    let audit_entries = state.ops_audit.read().await.len();
+    let acp_bindings = state.acp_bindings.read().await.len();
+    let approval_waiters = state.approval_waiters.read().await.len();
+    Json(serde_json::json!({
+        "status": "ok",
+        "version": ops.daemon_version,
+        "uptimeSecs": ops.uptime_secs,
+        "activeSessions": ops.active_sessions,
+        "activeTasks": ops.active_tasks,
+        "pendingApprovals": ops.pending_approvals,
+        "approvalWaiters": approval_waiters,
+        "acpPoolReady": ops.acp_pool_ready,
+        "acpActiveBindings": acp_bindings,
+        "relayConnected": ops.relay_connected,
+        "relayEpoch": ops.relay_epoch,
+        "relayReconnectAttempts": relay.reconnect_attempts,
+        "opsAuditEntries": audit_entries,
+    }))
+}
+
 /// `GET /api/v1/health`
 pub async fn get_health(State(state): State<Arc<DaemonState>>) -> Json<HealthResponse> {
     let ops = build_ops_status(&state).await;
@@ -330,12 +373,17 @@ pub async fn stream_events(
     State(state): State<Arc<DaemonState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = state.event_tx.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
+    let seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let stream = BroadcastStream::new(rx).filter_map(move |item| match item {
         Ok(event) => {
+            let id = seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let payload = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
-            Some(Ok(Event::default().data(payload)))
+            Some(Ok(Event::default().id(id.to_string()).data(payload)))
         }
-        Err(_) => None,
+        Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
+            tracing::warn!(skipped, "SSE subscriber lagged behind broadcast channel");
+            None
+        }
     });
 
     Sse::new(stream).keep_alive(

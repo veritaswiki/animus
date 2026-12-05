@@ -147,7 +147,12 @@ async fn end_to_end_core_engine_workflow() {
     let spec = resolve_channel_spec_with_env(&home, Some(Channel::Dev), None, None, None, None)
         .expect("resolve dev spec");
     init_profile(&spec, false).expect("init dev profile");
-    assert!(verify_profile_permissions(&spec).iter().all(|a| a.ok));
+    let perm_checks = verify_profile_permissions(&spec);
+    assert!(
+        !perm_checks.is_empty(),
+        "verify_profile_permissions must check at least one path (vacuous truth guard)"
+    );
+    assert!(perm_checks.iter().all(|a| a.ok));
 
     let loaded = load_profile(&spec).unwrap();
     let runtime = CoreRuntime::bootstrap(Channel::Dev, &home, loaded.config.clone()).unwrap();

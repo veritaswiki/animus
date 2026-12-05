@@ -327,7 +327,14 @@ async fn maybe_merge_prime_checkpoint(
         let prime_id = state.noema.prime_locus_id().await;
         if receiver_locus_id == prime_id {
             let _mem_guard = state.memory_store_lock.lock().await;
-            let _ = merge_checkpoint_into_runtime(&state.live_core_runtime(), &ckpt);
+            if let Err(err) = merge_checkpoint_into_runtime(&state.live_core_runtime(), &ckpt) {
+                tracing::warn!(
+                    receiver_locus_id = %receiver_locus_id,
+                    checkpoint_id = %ckpt.checkpoint_id,
+                    error = %err,
+                    "failed to merge prime cognitive checkpoint into runtime"
+                );
+            }
         }
     }
 }

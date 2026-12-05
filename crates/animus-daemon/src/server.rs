@@ -26,9 +26,9 @@ use crate::a2a::{
 };
 use crate::api::{
     cancel_session, create_approval, create_session, decide_approval, delete_session, get_artifact,
-    get_health, get_healthz, get_ops_status, get_preferences, get_session, handle_hook,
-    list_approvals, list_sessions, patch_preferences, post_artifact_action, post_ops_action,
-    prompt_session, rollover_session, set_session_genui_mode, stream_events,
+    get_health, get_healthz, get_metrics, get_ops_status, get_preferences, get_readyz, get_session,
+    handle_hook, list_approvals, list_sessions, patch_preferences, post_artifact_action,
+    post_ops_action, prompt_session, rollover_session, set_session_genui_mode, stream_events,
 };
 use crate::error::DaemonError;
 use crate::goal_loop::post_session_goal;
@@ -56,12 +56,14 @@ use crate::workspace_changes::get_workspace_changes;
 /// and Google A2A `v1.0.1` (JSON-RPC + HTTP+JSON+SSE).
 pub fn build_router(state: Arc<DaemonState>) -> Router {
     Router::new()
-        // Lightweight liveness probe (exempt from local TCP Bearer auth)
+        // Lightweight liveness & readiness probes
         .route("/healthz", get(get_healthz))
+        .route("/readyz", get(get_readyz))
         // Control Plane Streamable HTTP MCP (hard capped <= 2 tools)
         .route("/mcp", post(handle_mcp_post).delete(handle_mcp_delete))
         // Desktop / Web Control API
         .route("/api/v1/health", get(get_health))
+        .route("/api/v1/metrics", get(get_metrics))
         .route(
             "/api/v1/preferences",
             get(get_preferences).patch(patch_preferences),
@@ -369,6 +371,7 @@ pub async fn start_dual_server(
                         }
                         Err(err) => {
                             tracing::warn!(error = %err, "UDS accept error");
+                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                         }
                     }
                 }

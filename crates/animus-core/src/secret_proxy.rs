@@ -22,8 +22,9 @@ use crate::error::CoreError;
 use crate::fs_util::verify_private_file_mode;
 use crate::profile::ensure_outside_repo;
 
-/// Wrapper around resolved secret material whose [`Debug`] and [`Display`] always redact.
-#[derive(Clone, PartialEq, Eq)]
+/// Wrapper around resolved secret material whose [`Debug`] and [`Display`] always redact
+/// and whose raw bytes are zeroized on drop.
+#[derive(Clone, PartialEq, Eq, zeroize::ZeroizeOnDrop)]
 pub struct SecretValue {
     name: String,
     raw: String,
@@ -63,11 +64,22 @@ impl fmt::Display for SecretValue {
 
 /// Out-of-repo credential store resolving `@secret:<name>` from a `0600` vault TOML file and/or
 /// `ANIMUS_SECRET_<UPPER_NAME>` environment variables. NEVER reads in-repo `.env` files.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct SecretStore {
     vault_path: Option<PathBuf>,
     entries: BTreeMap<String, String>,
     allow_env_fallback: bool,
+}
+
+impl fmt::Debug for SecretStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys: Vec<&str> = self.entries.keys().map(String::as_str).collect();
+        f.debug_struct("SecretStore")
+            .field("vault_path", &self.vault_path)
+            .field("entry_keys", &keys)
+            .field("allow_env_fallback", &self.allow_env_fallback)
+            .finish()
+    }
 }
 
 impl SecretStore {
@@ -206,7 +218,7 @@ pub struct HitlSignal {
 }
 
 /// Wire-ready request after allowlist verification & in-memory placeholder substitution.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResolvedOutboundRequest {
     pub method: String,
     pub url: Url,
@@ -215,11 +227,33 @@ pub struct ResolvedOutboundRequest {
     pub injected_secrets: Vec<SecretValue>,
 }
 
+impl fmt::Debug for ResolvedOutboundRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let header_names: Vec<&str> = self.headers.keys().map(String::as_str).collect();
+        f.debug_struct("ResolvedOutboundRequest")
+            .field("method", &self.method)
+            .field("url", &self.url.as_str())
+            .field("header_names", &header_names)
+            .field("body", &self.body.as_ref().map(|_| "[REDACTED]"))
+            .field("injected_secrets", &self.injected_secrets)
+            .finish()
+    }
+}
+
 /// Result of inspecting an outbound request against Varlock `(domain, path_prefix, method)` policy.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum InterceptDecision {
     Forward(ResolvedOutboundRequest),
     RequireHitl(HitlSignal),
+}
+
+impl fmt::Debug for InterceptDecision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Forward(req) => f.debug_tuple("Forward").field(req).finish(),
+            Self::RequireHitl(sig) => f.debug_tuple("RequireHitl").field(sig).finish(),
+        }
+    }
 }
 
 /// HTTP response returned after automatic secret redaction across both headers and body.
@@ -233,7 +267,7 @@ pub struct SanitizedHttpResponse {
 
 /// Varlock outbound credential proxy enforcing `(domain, path_prefix, method)` allowlists,
 /// HITL escalation on high-risk methods or unapproved routes, and automatic response redaction.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VarlockProxy {
     config: VarlockProxyConfig,
     store: SecretStore,
@@ -242,6 +276,16 @@ pub struct VarlockProxy {
     /// If `true`, unapproved routes emit [`InterceptDecision::RequireHitl`] instead of hard error.
     escalate_unapproved_to_hitl: bool,
     http: reqwest::Client,
+}
+
+impl fmt::Debug for VarlockProxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VarlockProxy")
+            .field("store", &self.store)
+            .field("hitl_methods", &self.hitl_methods)
+            .field("escalate_unapproved_to_hitl", &self.escalate_unapproved_to_hitl)
+            .finish()
+    }
 }
 
 impl VarlockProxy {

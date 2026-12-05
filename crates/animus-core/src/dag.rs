@@ -849,6 +849,10 @@ mod tests {
 
         // Prior learning edges were injected into the AgentNode brief, and new edges were extracted.
         let briefs = runner.observed_briefs.lock().unwrap();
+        assert!(
+            !briefs.is_empty(),
+            "observed_briefs must not be empty (vacuous truth guard)"
+        );
         assert!(briefs
             .iter()
             .all(|b| b.contains("Always require serde roundtrip tests")));

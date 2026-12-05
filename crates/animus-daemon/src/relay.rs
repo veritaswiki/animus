@@ -202,14 +202,20 @@ impl RelayConnector {
             }
         }
 
-        let (ws_stream, _http_resp) = tokio_tungstenite::connect_async(ws_req)
-            .await
-            .map_err(|e| DaemonError::Internal(format!("relay websocket connect failed: {e}")))?;
+        let handshake_timeout = Duration::from_millis(self.config.handshake_timeout_ms);
+        let (ws_stream, _http_resp) =
+            tokio::time::timeout(handshake_timeout, tokio_tungstenite::connect_async(ws_req))
+                .await
+                .map_err(|_| {
+                    DaemonError::Internal("relay websocket connect timed out".to_string())
+                })?
+                .map_err(|e| {
+                    DaemonError::Internal(format!("relay websocket connect failed: {e}"))
+                })?;
 
         let (mut ws_sink, mut ws_source) = ws_stream.split();
 
         // Step 1: Receive `auth.challenge` within handshake timeout.
-        let handshake_timeout = Duration::from_millis(self.config.handshake_timeout_ms);
         let challenge_msg = tokio::time::timeout(handshake_timeout, ws_source.next())
             .await
             .map_err(|_| DaemonError::Internal("relay auth.challenge timed out".to_string()))?

@@ -169,7 +169,8 @@ impl MitosisHotUpgradeOrchestrator {
         state.noema.record_mitosis_run(run.clone()).await;
 
         // ------------------------------------------------------------------
-        // Stage 3: CheckpointStreaming — real HTTP NSRP handshake + sealed ckpt
+        // Stage 3 & Stage 4: CheckpointStreaming + ShadowVerifying (with automatic
+        // Shadow locus retirement compensation on any failure so no zombie locus leaks).
         // ------------------------------------------------------------------
         let s3 = Instant::now();
         let http = reqwest::Client::builder()
@@ -183,117 +184,136 @@ impl MitosisHotUpgradeOrchestrator {
             "nsrp-mitosis-{}",
             &Uuid::new_v4().simple().to_string()[..12]
         );
-        let now_handshake = Utc::now().to_rfc3339();
-        let (initiator, init_msg) = NoemaSessionInitiator::initiate_handshake(
-            &primary_node.keypair,
-            HandshakeInitConfig {
-                local_lineage_chain: primary_node.lineage_chain.clone(),
-                responder_locus_id: &shadow_locus_id,
-                session_id: Some(&session_id),
-                fencing_epoch: start_epoch,
-                cognitive_prefix_hash: &initial_prefix_hash,
-                hybrid_pq_kem_slot: Some("ml-kem-768-reserved-v1"),
-                root_ed25519_pk: state.noema.root_ed25519_public_key(),
-                min_revocation_epoch: 1,
-                now_rfc3339: &now_handshake,
-            },
-        )
-        .map_err(map_noema_auth_error)?;
-
-        let ack: NoemaHandshakeAck = post_json_checked(
-            &http,
-            &format!("http://{shadow_bind_addr}/noema/handshake"),
-            &init_msg,
-        )
-        .await?;
-        let now_complete = Utc::now().to_rfc3339();
-        let prime_session = initiator
-            .complete_handshake(&ack, &now_complete)
+        let stage34_result: Result<(), DaemonError> = async {
+            let now_handshake = Utc::now().to_rfc3339();
+            let (initiator, init_msg) = NoemaSessionInitiator::initiate_handshake(
+                &primary_node.keypair,
+                HandshakeInitConfig {
+                    local_lineage_chain: primary_node.lineage_chain.clone(),
+                    responder_locus_id: &shadow_locus_id,
+                    session_id: Some(&session_id),
+                    fencing_epoch: start_epoch,
+                    cognitive_prefix_hash: &initial_prefix_hash,
+                    hybrid_pq_kem_slot: Some("ml-kem-768-reserved-v1"),
+                    root_ed25519_pk: state.noema.root_ed25519_public_key(),
+                    min_revocation_epoch: 1,
+                    now_rfc3339: &now_handshake,
+                },
+            )
             .map_err(map_noema_auth_error)?;
-        primary_node.insert_session(prime_session).await;
 
-        let active_session_ids: Vec<String> = state.sessions.read().await.keys().cloned().collect();
-        let checkpoint = {
-            let _mem_guard = state.memory_store_lock.lock().await;
-            state.live_core_runtime().export_cognitive_checkpoint(
-                &primary_locus_id,
-                start_epoch,
-                active_session_ids,
-            )?
-        };
-        let ckpt_envelope = primary_node
-            .seal_checkpoint_on_session(&session_id, &checkpoint, false)
+            let ack: NoemaHandshakeAck = post_json_checked(
+                &http,
+                &format!("http://{shadow_bind_addr}/noema/handshake"),
+                &init_msg,
+            )
             .await?;
-        let ckpt_env_id = ckpt_envelope.envelope_id.clone();
+            let now_complete = Utc::now().to_rfc3339();
+            let prime_session = initiator
+                .complete_handshake(&ack, &now_complete)
+                .map_err(map_noema_auth_error)?;
+            primary_node.insert_session(prime_session).await;
 
-        let ckpt_ack: NoemaEnvelopeAck = post_json_checked(
-            &http,
-            &format!("http://{shadow_bind_addr}/noema/envelopes"),
-            &ckpt_envelope,
-        )
-        .await?;
-        if !ckpt_ack.accepted {
-            return Err(DaemonError::Internal(format!(
-                "Shadow locus '{shadow_locus_id}' rejected cognitive checkpoint envelope '{ckpt_env_id}'"
-            )));
-        }
+            let active_session_ids: Vec<String> =
+                state.sessions.read().await.keys().cloned().collect();
+            let checkpoint = {
+                let _mem_guard = state.memory_store_lock.lock().await;
+                state.live_core_runtime().export_cognitive_checkpoint(
+                    &primary_locus_id,
+                    start_epoch,
+                    active_session_ids,
+                )?
+            };
+            let ckpt_envelope = primary_node
+                .seal_checkpoint_on_session(&session_id, &checkpoint, false)
+                .await?;
+            let ckpt_env_id = ckpt_envelope.envelope_id.clone();
 
-        run.checkpoint_envelope_id = Some(ckpt_env_id.clone());
-        push_step(
-            &mut run,
-            MitosisStage::CheckpointStreaming,
-            start_epoch,
-            s3,
-            format!(
-                "Completed NSRP handshake '{session_id}' and delivered sealed checkpoint '{ckpt_env_id}' to '{shadow_locus_id}'"
-            ),
-        );
-        state.noema.record_mitosis_run(run.clone()).await;
+            let ckpt_ack: NoemaEnvelopeAck = post_json_checked(
+                &http,
+                &format!("http://{shadow_bind_addr}/noema/envelopes"),
+                &ckpt_envelope,
+            )
+            .await?;
+            if !ckpt_ack.accepted {
+                return Err(DaemonError::Internal(format!(
+                    "Shadow locus '{shadow_locus_id}' rejected cognitive checkpoint envelope '{ckpt_env_id}'"
+                )));
+            }
 
-        // ------------------------------------------------------------------
-        // Stage 4: ShadowVerifying — live HTTP /health + prefix hash parity
-        // ------------------------------------------------------------------
-        let s4 = Instant::now();
-        let health_resp = http
-            .get(format!("http://{shadow_bind_addr}/health"))
-            .send()
-            .await
-            .map_err(|e| {
-                DaemonError::ServiceUnavailable(format!(
-                    "Shadow locus '{shadow_locus_id}' health probe failed: {e}"
-                ))
+            run.checkpoint_envelope_id = Some(ckpt_env_id.clone());
+            push_step(
+                &mut run,
+                MitosisStage::CheckpointStreaming,
+                start_epoch,
+                s3,
+                format!(
+                    "Completed NSRP handshake '{session_id}' and delivered sealed checkpoint '{ckpt_env_id}' to '{shadow_locus_id}'"
+                ),
+            );
+            state.noema.record_mitosis_run(run.clone()).await;
+
+            // Stage 4: ShadowVerifying — live HTTP /health + prefix hash parity
+            let s4 = Instant::now();
+            let health_resp = http
+                .get(format!("http://{shadow_bind_addr}/health"))
+                .send()
+                .await
+                .map_err(|e| {
+                    DaemonError::ServiceUnavailable(format!(
+                        "Shadow locus '{shadow_locus_id}' health probe failed: {e}"
+                    ))
+                })?;
+            if !health_resp.status().is_success() {
+                return Err(DaemonError::ServiceUnavailable(format!(
+                    "Shadow locus '{shadow_locus_id}' returned unhealthy HTTP {}",
+                    health_resp.status()
+                )));
+            }
+            let shadow_health: LocusHealthSnapshot = health_resp.json().await.map_err(|e| {
+                DaemonError::Internal(format!("invalid Shadow health snapshot JSON: {e}"))
             })?;
-        if !health_resp.status().is_success() {
-            return Err(DaemonError::ServiceUnavailable(format!(
-                "Shadow locus '{shadow_locus_id}' returned unhealthy HTTP {}",
-                health_resp.status()
-            )));
-        }
-        let shadow_health: LocusHealthSnapshot = health_resp.json().await.map_err(|e| {
-            DaemonError::Internal(format!("invalid Shadow health snapshot JSON: {e}"))
-        })?;
-        if !shadow_health.healthy
-            || shadow_health.locus_id != shadow_locus_id
-            || shadow_health.cognitive_prefix_hash != checkpoint.cognitive_prefix_hash
-            || shadow_health.last_checkpoint_id.as_deref()
-                != Some(checkpoint.checkpoint_id.as_str())
-        {
-            return Err(DaemonError::Conflict(format!(
-                "Shadow locus '{shadow_locus_id}' failed cognitive prefix or checkpoint verification"
-            )));
-        }
+            if !shadow_health.healthy
+                || shadow_health.locus_id != shadow_locus_id
+                || shadow_health.cognitive_prefix_hash != checkpoint.cognitive_prefix_hash
+                || shadow_health.last_checkpoint_id.as_deref()
+                    != Some(checkpoint.checkpoint_id.as_str())
+            {
+                return Err(DaemonError::Conflict(format!(
+                    "Shadow locus '{shadow_locus_id}' failed cognitive prefix or checkpoint verification"
+                )));
+            }
 
-        push_step(
-            &mut run,
-            MitosisStage::ShadowVerifying,
-            start_epoch,
-            s4,
-            format!(
-                "Verified Shadow '{shadow_locus_id}' health=ok and checkpoint '{}' prefix parity",
-                checkpoint.checkpoint_id
-            ),
-        );
-        state.noema.record_mitosis_run(run.clone()).await;
+            push_step(
+                &mut run,
+                MitosisStage::ShadowVerifying,
+                start_epoch,
+                s4,
+                format!(
+                    "Verified Shadow '{shadow_locus_id}' health=ok and checkpoint '{}' prefix parity",
+                    checkpoint.checkpoint_id
+                ),
+            );
+            state.noema.record_mitosis_run(run.clone()).await;
+            Ok(())
+        }
+        .await;
+
+        if let Err(err) = stage34_result {
+            let _ = state
+                .noema
+                .retire_locus(
+                    &shadow_locus_id,
+                    LocusRetireRequest {
+                        reason: Some(format!(
+                            "Living Mitosis {run_id}: auto-retired shadow after Stage 3/4 failure"
+                        )),
+                        drain_active_sessions: false,
+                    },
+                )
+                .await;
+            return Err(err);
+        }
 
         // ------------------------------------------------------------------
         // Stage 5: ShadowActingPrime — atomic epoch = E + 1 sovereignty handover

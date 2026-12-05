@@ -390,13 +390,49 @@ impl DaemonState {
         }
     }
 
-    /// Appends an operational audit entry while enforcing [`MAX_OPS_AUDIT_ENTRIES`].
+    /// Appends an operational audit entry while enforcing [`MAX_OPS_AUDIT_ENTRIES`] and
+    /// persists a tamper-evident SHA-384 hash-chained record to `<profile>/audit/ops-audit.jsonl`.
     pub async fn record_ops_audit(&self, entry: OpsAuditEntry) {
-        let mut audit = self.ops_audit.write().await;
-        audit.push_back(entry);
-        while audit.len() > MAX_OPS_AUDIT_ENTRIES {
-            audit.pop_front();
-        }
+        let audit_path = self.spec.profile_dir.join("audit").join("ops-audit.jsonl");
+        let chained = {
+            let mut audit = self.ops_audit.write().await;
+            let seq = audit.len() as u64 + 1;
+            let prev_seed = audit
+                .back()
+                .map(|prev| format!("{}|{}|{}", prev.timestamp.to_rfc3339(), prev.op, prev.detail))
+                .unwrap_or_else(|| "genesis".to_string());
+            let mut hasher = <sha2::Sha384 as sha2::Digest>::new();
+            sha2::Digest::update(&mut hasher, prev_seed.as_bytes());
+            sha2::Digest::update(&mut hasher, b"|");
+            sha2::Digest::update(&mut hasher, entry.timestamp.to_rfc3339().as_bytes());
+            sha2::Digest::update(&mut hasher, b"|");
+            sha2::Digest::update(&mut hasher, entry.op.as_bytes());
+            sha2::Digest::update(&mut hasher, b"|");
+            sha2::Digest::update(&mut hasher, entry.detail.as_bytes());
+            let digest = sha2::Digest::finalize(hasher);
+            let mut entry_hash = String::with_capacity(digest.len() * 2);
+            for byte in digest {
+                let _ = write!(&mut entry_hash, "{byte:02x}");
+            }
+            let record = serde_json::json!({
+                "seq": seq,
+                "hashAlg": "sha-384",
+                "entryHash": entry_hash,
+                "entry": &entry,
+            });
+            audit.push_back(entry);
+            while audit.len() > MAX_OPS_AUDIT_ENTRIES {
+                audit.pop_front();
+            }
+            record
+        };
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(parent) = audit_path.parent() {
+                let _ = ensure_private_dir(parent);
+            }
+            let _ = animus_core::fs_util::append_jsonl_private(&audit_path, &chained);
+        })
+        .await;
     }
 
     /// Registers an MCP session ID, pruning expired sessions and enforcing [`MAX_MCP_SESSIONS`].

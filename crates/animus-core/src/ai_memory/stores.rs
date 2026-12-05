@@ -487,6 +487,41 @@ impl SkillIndexStore {
         Ok(stored)
     }
 
+    /// Batch-upserts multiple skill entries in memory and performs a single atomic disk write,
+    /// avoiding N+1 full-file rewrites during manifest synchronization.
+    pub fn upsert_skills_batch<I>(&mut self, entries: I) -> Result<usize, CoreError>
+    where
+        I: IntoIterator<Item = SkillIndexEntry>,
+    {
+        let mut count = 0usize;
+        for entry in entries {
+            if let Some(existing) = self
+                .skills
+                .iter_mut()
+                .find(|s| s.skill_id == entry.skill_id || s.name.eq_ignore_ascii_case(&entry.name))
+            {
+                existing.name = entry.name;
+                existing.l0_summary = entry.l0_summary;
+                existing.triggers = entry.triggers;
+                if entry.l1_outline.is_some() {
+                    existing.l1_outline = entry.l1_outline;
+                }
+                if entry.l2_uri.is_some() {
+                    existing.l2_uri = entry.l2_uri;
+                }
+                existing.tier_loaded = existing.tier_loaded.max(entry.tier_loaded);
+                existing.usage_count = existing.usage_count.max(entry.usage_count);
+            } else {
+                self.skills.push(entry);
+            }
+            count = count.saturating_add(1);
+        }
+        if count > 0 {
+            self.save()?;
+        }
+        Ok(count)
+    }
+
     /// Matches skills against `query` by trigger / name / L0 summary and progressively promotes
     /// matches from L0 -> L1 (`tier_loaded >= 1`), incrementing `usage_count`.
     pub fn match_skills_l1(

@@ -109,7 +109,12 @@ impl IntoResponse for DaemonError {
             ),
         };
 
-        let detail = self.to_string();
+        let detail = if status == StatusCode::INTERNAL_SERVER_ERROR {
+            tracing::error!(error_code = code, error = %self, "daemon internal error");
+            "internal server error".to_string()
+        } else {
+            self.to_string()
+        };
         // RFC 9457 Problem Details while preserving legacy `error.{code,message}` for full compat.
         let body = serde_json::json!({
             "type": format!("https://animus.wiki/problems/{code}"),

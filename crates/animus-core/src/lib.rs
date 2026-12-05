@@ -236,7 +236,7 @@ impl CoreRuntime {
         };
 
         let mut skills = self.open_skill_index()?;
-        let mut synced = 0usize;
+        let mut pending = Vec::new();
 
         for entry in manifest
             .entries
@@ -270,7 +270,7 @@ impl CoreRuntime {
                 continue;
             }
             let hash_prefix = &entry.blob_sha256[..12.min(entry.blob_sha256.len())];
-            skills.upsert_skill(SkillIndexEntry {
+            pending.push(SkillIndexEntry {
                 skill_id: format!("skill-{hash_prefix}"),
                 name,
                 l0_summary,
@@ -279,11 +279,10 @@ impl CoreRuntime {
                 l2_uri,
                 tier_loaded: 0,
                 usage_count: 0,
-            })?;
-            synced = synced.saturating_add(1);
+            });
         }
 
-        Ok(synced)
+        skills.upsert_skills_batch(pending)
     }
 
     /// Compiles a KV-cache-stable [`AiMemoryFrame`] bounded strictly by `max_bytes`

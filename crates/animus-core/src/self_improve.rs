@@ -309,6 +309,22 @@ impl SelfImproveOrchestrator {
             .ok_or_else(|| CoreError::ProposalNotFound(format!("self-PR run '{run_id}'")))?
             .clone();
 
+        if !matches!(
+            run.stage,
+            SelfPrStage::AwaitingApproval
+                | SelfPrStage::PrOpened
+                | SelfPrStage::HotReloaded
+                | SelfPrStage::AutoReverted
+        ) {
+            return Err(CoreError::ProposalBlocked {
+                proposal_id: run.run_id.clone(),
+                reason: format!(
+                    "post-reload watchdog cannot evaluate run in stage {:?}",
+                    run.stage
+                ),
+            });
+        }
+
         run.revert_rate_after = Some(revert_rate_after);
         run.updated_at = Utc::now().to_rfc3339();
 

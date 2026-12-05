@@ -311,7 +311,15 @@ pub async fn security_and_trace_middleware(
         req.headers_mut().insert(HEADER_TRACEPARENT, val);
     }
 
-    let mut resp = next.run(req).await;
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let span = tracing::info_span!(
+        "http_req",
+        traceparent = %traceparent,
+        method = %method,
+        path = %path,
+    );
+    let mut resp = tracing::Instrument::instrument(next.run(req), span).await;
     attach_standard_headers(resp.headers_mut(), &traceparent);
     resp
 }
