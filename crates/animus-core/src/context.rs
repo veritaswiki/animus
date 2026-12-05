@@ -231,6 +231,7 @@ pub struct SessionTraceSummary {
 #[derive(Debug, Clone)]
 pub struct OutOfBandTraceStore {
     traces_root: PathBuf,
+    blob_hashes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>>,
 }
 
 impl OutOfBandTraceStore {
@@ -255,7 +256,10 @@ impl OutOfBandTraceStore {
         }
         fs::create_dir_all(&traces_root)?;
         set_permissions_mode(&traces_root, DIR_MODE_PRIVATE)?;
-        Ok(Self { traces_root })
+        Ok(Self {
+            traces_root,
+            blob_hashes: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        })
     }
 
     /// Directory `<traces_root>/trace/<session_id>`.
@@ -265,7 +269,8 @@ impl OutOfBandTraceStore {
             .join(sanitize_identifier(session_id, "default"))
     }
 
-    /// Deduplicates and appends a blob to `trace/<sid>/blobs.jsonl`, returning its SHA-256 hash.
+    /// Deduplicates in O(1) via an in-memory per-session SHA-256 index and appends new blobs to
+    /// `trace/<sid>/blobs.jsonl`, returning its SHA-256 hash.
     pub fn put_blob(
         &self,
         session_id: &str,
@@ -275,11 +280,22 @@ impl OutOfBandTraceStore {
         let dir = self.ensure_session_dir(session_id)?;
         let blobs_path = dir.join("blobs.jsonl");
         let sha256 = sha256_hex(content.as_bytes());
+        let session_key = sanitize_identifier(session_id, "default");
 
-        // Check if already stored (content-addressed dedup).
-        if blobs_path.exists() {
-            let existing = self.read_blobs(session_id)?;
-            if existing.iter().any(|b| b.sha256 == sha256) {
+        // O(1) in-memory dedup (lazily seeded once from disk if blobs.jsonl already exists).
+        if let Ok(mut guard) = self.blob_hashes.lock() {
+            let entry = guard.entry(session_key.clone()).or_insert_with(|| {
+                let mut set = std::collections::HashSet::new();
+                if blobs_path.exists() {
+                    if let Ok(existing) = self.read_blobs(session_id) {
+                        for b in existing {
+                            set.insert(b.sha256);
+                        }
+                    }
+                }
+                set
+            });
+            if entry.contains(&sha256) {
                 return Ok(sha256);
             }
         }
@@ -292,6 +308,9 @@ impl OutOfBandTraceStore {
             recorded_at: Utc::now(),
         };
         append_jsonl_private(&blobs_path, &record)?;
+        if let Ok(mut guard) = self.blob_hashes.lock() {
+            guard.entry(session_key).or_default().insert(sha256.clone());
+        }
         Ok(sha256)
     }
 
