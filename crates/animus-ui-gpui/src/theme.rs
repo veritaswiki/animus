@@ -260,6 +260,16 @@ pub fn tabular_font_features() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1), ("zero".into(), 1)]))
 }
 
+/// Extension trait enabling `.tabular_nums()` on any GPUI [`Styled`] element.
+pub trait TabularNumsExt: Styled + Sized {
+    fn tabular_nums(mut self) -> Self {
+        self.style().text.get_or_insert_default().font_features = Some(tabular_font_features());
+        self
+    }
+}
+
+impl<T: Styled> TabularNumsExt for T {}
+
 /// Static 6px semantic status dot (Zero-Pill primitive).
 pub fn status_dot(color: Hsla) -> Div {
     div()

@@ -7,8 +7,12 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod app;
 pub mod client;
+pub mod command_palette;
+pub mod components;
 pub mod demo_snapshot;
 pub mod state;
 pub mod text_util;
 pub mod theme;
+pub mod views;
