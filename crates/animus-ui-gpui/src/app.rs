@@ -1,22 +1,29 @@
 //! Main GPUI desktop shell (`AnimusWorkbenchApp`):
-//! - Left minimalist navigation rail (6 live views + live/offline indicator +
-//!   theme switcher + `Cmd+K` trigger)
+//! - Left minimalist navigation rail (6 live views + live/connecting/disconnected
+//!   indicator + theme switcher + `Cmd+K` trigger)
 //! - Central active view stage (0ms instant switch)
 //! - Right progressive-disclosure inspector (shown on demand, no nested cards)
 //! - Bottom Toast / Coyote-Time overlay + `Cmd+K` command palette overlay
 
+use std::sync::Arc;
+
 use animus_protocol::{Channel, LocusRole, UiThemeMode};
+use futures_util::StreamExt;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, px, AnyElement, Context, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window,
+    Styled, Task, Window,
 };
+use tokio::sync::mpsc;
 
+use crate::client::{
+    DaemonClient, DaemonEndpoint, SseEventEnvelope, SseFrameParser, SseSequenceCheck,
+};
 use crate::command_palette::{render_command_palette, CommandPaletteState, PaletteAction};
 use crate::state::{
-    ActiveView, ConnectionState, InlineConfirmAction, InspectorTarget, ToastSeverity,
-    WorkbenchState,
+    ActiveTransportKind, ActiveView, ConnectionState, InlineConfirmAction, InspectorTarget,
+    ToastSeverity, WorkbenchState, WorkspaceSnapshot,
 };
 use crate::text_util::truncate_middle;
 use crate::theme::{meta_divider, status_dot, zero_shift_row, TabularNumsExt, Theme, RADIUS_SM};
@@ -27,28 +34,140 @@ use crate::views::{
     security_observability::render_security_observability_view,
 };
 
+enum DaemonUiUpdate {
+    SnapshotLoaded {
+        generation: u64,
+        snapshot: Box<WorkspaceSnapshot>,
+        transport: ActiveTransportKind,
+        daemon_version: String,
+        harness_id: String,
+    },
+    StreamEvent {
+        generation: u64,
+        envelope: SseEventEnvelope,
+    },
+    Disconnected {
+        generation: u64,
+        reason: String,
+    },
+}
+
 pub struct AnimusWorkbenchApp {
     pub state: WorkbenchState,
     pub palette: CommandPaletteState,
     pub focus_handle: FocusHandle,
+    endpoint: DaemonEndpoint,
+    tokio_rt: Option<Arc<tokio::runtime::Runtime>>,
+    connection_generation: u64,
+    active_worker: Option<tokio::task::JoinHandle<()>>,
+    _ui_stream_task: Option<Task<()>>,
+}
+
+impl Drop for AnimusWorkbenchApp {
+    fn drop(&mut self) {
+        if let Some(handle) = self.active_worker.take() {
+            handle.abort();
+        }
+    }
 }
 
 impl AnimusWorkbenchApp {
-    pub fn new(channel: Channel, cx: &mut Context<Self>) -> Self {
-        let state = WorkbenchState::offline_demo(
-            channel,
-            "Local daemon offline; showing live-schema demo snapshot.",
-        );
+    pub fn new(endpoint: DaemonEndpoint, cx: &mut Context<Self>) -> Self {
+        let channel = endpoint.spec.channel;
+        let state = WorkbenchState::new(channel, endpoint.http_base_url.clone());
         let palette = CommandPaletteState::new();
         let focus_handle = cx.focus_handle();
-        Self {
+        let tokio_rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .ok()
+            .map(Arc::new);
+
+        let mut app = Self {
             state,
             palette,
             focus_handle,
+            endpoint,
+            tokio_rt,
+            connection_generation: 0,
+            active_worker: None,
+            _ui_stream_task: None,
+        };
+        app.start_daemon_connection(cx);
+        app
+    }
+
+    pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+        self.state.begin_reconnect();
+        self.start_daemon_connection(cx);
+        cx.notify();
+    }
+
+    fn start_daemon_connection(&mut self, cx: &mut Context<Self>) {
+        self.connection_generation = self.connection_generation.saturating_add(1);
+        let generation = self.connection_generation;
+
+        if let Some(prev) = self.active_worker.take() {
+            prev.abort();
+        }
+
+        let Some(rt) = self.tokio_rt.clone() else {
+            self.state
+                .mark_disconnected("Failed to initialize background Tokio runtime");
+            return;
+        };
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<DaemonUiUpdate>();
+        let endpoint = self.endpoint.clone();
+        let channel = endpoint.spec.channel;
+
+        let worker = rt.spawn(async move {
+            run_daemon_session(endpoint, channel, generation, tx).await;
+        });
+        self.active_worker = Some(worker);
+
+        self._ui_stream_task = Some(cx.spawn(async move |this, cx| {
+            while let Some(update) = rx.recv().await {
+                let updated = this.update(cx, |app, cx| {
+                    app.apply_daemon_update(update);
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn apply_daemon_update(&mut self, update: DaemonUiUpdate) {
+        match update {
+            DaemonUiUpdate::SnapshotLoaded {
+                generation,
+                snapshot,
+                transport,
+                daemon_version,
+                harness_id,
+            } if generation == self.connection_generation => {
+                self.state
+                    .apply_live_snapshot(*snapshot, transport, daemon_version, harness_id);
+            }
+            DaemonUiUpdate::StreamEvent {
+                generation,
+                envelope,
+            } if generation == self.connection_generation => {
+                self.state.apply_stream_event(&envelope);
+            }
+            DaemonUiUpdate::Disconnected { generation, reason }
+                if generation == self.connection_generation =>
+            {
+                self.state.mark_disconnected(reason);
+            }
+            _ => {}
         }
     }
 
-    pub fn execute_palette_action(&mut self, action: PaletteAction) {
+    pub fn execute_palette_action(&mut self, action: PaletteAction, cx: &mut Context<Self>) {
         match action {
             PaletteAction::SwitchView(v) => self.state.switch_view(v),
             PaletteAction::SpawnLocus(role) => {
@@ -86,9 +205,10 @@ impl AnimusWorkbenchApp {
                 self.state.inspector_visible = !self.state.inspector_visible;
             }
             PaletteAction::RefreshSnapshot => {
+                self.reconnect(cx);
                 self.state
                     .toasts
-                    .push(ToastSeverity::Success, "Snapshot synchronized");
+                    .push(ToastSeverity::Info, "Reconnecting to animus-daemon…");
             }
         }
     }
@@ -121,7 +241,7 @@ impl AnimusWorkbenchApp {
                 "enter" => {
                     if let Some(action) = self.palette.selected_action() {
                         self.palette.close();
-                        self.execute_palette_action(action);
+                        self.execute_palette_action(action, cx);
                     }
                 }
                 _ => {
@@ -168,15 +288,85 @@ impl AnimusWorkbenchApp {
         }
     }
 
+    fn render_connection_banner(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (dot_color, border_color, summary_text) = match &self.state.connection {
+            ConnectionState::Connected { .. } => return None,
+            ConnectionState::Connecting {
+                endpoint_label,
+                attempt,
+                ..
+            } => (
+                theme.status_warn,
+                theme.status_warn,
+                format!("Connecting to animus-daemon ({endpoint_label}) — attempt #{attempt}"),
+            ),
+            ConnectionState::Disconnected {
+                endpoint_label,
+                reason,
+                ..
+            } => (
+                theme.status_err,
+                theme.status_err,
+                format!("Daemon disconnected ({endpoint_label}): {reason}"),
+            ),
+        };
+
+        Some(
+            div()
+                .px(px(16.0))
+                .py(px(8.0))
+                .bg(theme.bg_elevated)
+                .border_b_1()
+                .border_color(border_color)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .min_w_0()
+                        .child(status_dot(dot_color))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.text_primary)
+                                .truncate()
+                                .child(SharedString::from(summary_text)),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("reconnect-daemon-btn")
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(RADIUS_SM))
+                        .bg(theme.bg_surface)
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .flex_shrink_0()
+                        .hover(|s| s.bg(theme.bg_hover))
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.reconnect(cx);
+                        }))
+                        .child("Reconnect"),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_nav_rail(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let conn_color = match &self.state.connection {
             ConnectionState::Connected { .. } => theme.status_ok,
-            ConnectionState::Connecting { .. } | ConnectionState::Reconnecting { .. } => {
-                theme.status_warn
-            }
-            ConnectionState::OfflineDemo { .. } => theme.status_info,
+            ConnectionState::Connecting { .. } => theme.status_warn,
+            ConnectionState::Disconnected { .. } => theme.status_err,
         };
-        let channel_label = self.state.snapshot.health.channel.as_str();
+        let channel_label = self.state.connection.channel().as_str();
 
         let mut nav_items = div().flex().flex_col().gap(px(2.0)).flex_1();
         for view in ActiveView::ALL {
@@ -447,6 +637,116 @@ impl AnimusWorkbenchApp {
     }
 }
 
+async fn run_daemon_session(
+    endpoint: DaemonEndpoint,
+    channel: Channel,
+    generation: u64,
+    tx: mpsc::UnboundedSender<DaemonUiUpdate>,
+) {
+    let client = match DaemonClient::new(endpoint.clone()) {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = tx.send(DaemonUiUpdate::Disconnected {
+                generation,
+                reason: err.to_string(),
+            });
+            return;
+        }
+    };
+
+    let snapshot = match client.fetch_live_snapshot(channel).await {
+        Ok(snap) => snap,
+        Err(err) => {
+            let _ = tx.send(DaemonUiUpdate::Disconnected {
+                generation,
+                reason: err.to_string(),
+            });
+            return;
+        }
+    };
+
+    let daemon_version = snapshot.health.version.clone();
+    let harness_id = snapshot.health.harness_id.clone();
+    if tx
+        .send(DaemonUiUpdate::SnapshotLoaded {
+            generation,
+            snapshot: Box::new(snapshot),
+            transport: ActiveTransportKind::LoopbackHttp,
+            daemon_version,
+            harness_id,
+        })
+        .is_err()
+    {
+        return;
+    }
+
+    let resp = match client.subscribe_events().await {
+        Ok(r) => r,
+        Err(err) => {
+            let _ = tx.send(DaemonUiUpdate::Disconnected {
+                generation,
+                reason: format!("SSE stream unavailable: {err}"),
+            });
+            return;
+        }
+    };
+
+    let mut parser = SseFrameParser::new();
+    let mut byte_stream = resp.bytes_stream();
+    while let Some(chunk_res) = byte_stream.next().await {
+        let bytes = match chunk_res {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = tx.send(DaemonUiUpdate::Disconnected {
+                    generation,
+                    reason: format!("SSE stream error: {err}"),
+                });
+                return;
+            }
+        };
+        let chunk_text = String::from_utf8_lossy(&bytes);
+        let frames = parser.push_chunk(&chunk_text);
+        let mut needs_resync = false;
+        for (envelope, seq_check) in frames {
+            if matches!(seq_check, SseSequenceCheck::GapDetected { .. }) {
+                needs_resync = true;
+            }
+            if tx
+                .send(DaemonUiUpdate::StreamEvent {
+                    generation,
+                    envelope,
+                })
+                .is_err()
+            {
+                return;
+            }
+        }
+        if needs_resync {
+            if let Ok(fresh) = client.fetch_live_snapshot(channel).await {
+                let daemon_version = fresh.health.version.clone();
+                let harness_id = fresh.health.harness_id.clone();
+                if tx
+                    .send(DaemonUiUpdate::SnapshotLoaded {
+                        generation,
+                        snapshot: Box::new(fresh),
+                        transport: ActiveTransportKind::LoopbackHttp,
+                        daemon_version,
+                        harness_id,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    let _ = tx.send(DaemonUiUpdate::Disconnected {
+        generation,
+        reason: "Daemon SSE stream closed".to_string(),
+    });
+}
+
 impl Focusable for AnimusWorkbenchApp {
     fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
         self.focus_handle.clone()
@@ -465,6 +765,30 @@ impl Render for AnimusWorkbenchApp {
             ActiveView::ApprovalsDiff => render_approvals_diff_view(&self.state, &theme),
             ActiveView::SecurityObservability => {
                 render_security_observability_view(&self.state, &theme)
+            }
+        };
+
+        let (version_meta, endpoint_meta) = match &self.state.connection {
+            ConnectionState::Connected { daemon_version, .. } => {
+                let ver = if daemon_version.is_empty() {
+                    "connected".to_string()
+                } else {
+                    format!("v{daemon_version}")
+                };
+                let addr = if self.state.snapshot.health.bind_addr.is_empty() {
+                    self.state.endpoint_label.clone()
+                } else {
+                    self.state.snapshot.health.bind_addr.clone()
+                };
+                (ver, addr)
+            }
+            ConnectionState::Connecting {
+                endpoint_label,
+                attempt,
+                ..
+            } => (format!("connecting #{attempt}"), endpoint_label.clone()),
+            ConnectionState::Disconnected { endpoint_label, .. } => {
+                ("disconnected".to_string(), endpoint_label.clone())
             }
         };
 
@@ -495,10 +819,7 @@ impl Render for AnimusWorkbenchApp {
                             .text_xs()
                             .tabular_nums()
                             .text_color(theme.text_muted)
-                            .child(SharedString::from(format!(
-                                "v{}",
-                                self.state.snapshot.health.version
-                            ))),
+                            .child(SharedString::from(version_meta)),
                     )
                     .child(meta_divider(&theme))
                     .child(
@@ -506,9 +827,7 @@ impl Render for AnimusWorkbenchApp {
                             .text_xs()
                             .tabular_nums()
                             .text_color(theme.text_muted)
-                            .child(SharedString::from(
-                                self.state.snapshot.health.bind_addr.clone(),
-                            )),
+                            .child(SharedString::from(endpoint_meta)),
                     ),
             )
             .child(
@@ -523,6 +842,7 @@ impl Render for AnimusWorkbenchApp {
                     .child("⌘⇧T Theme"),
             );
 
+        let connection_banner = self.render_connection_banner(&theme, cx);
         let inspector = self.render_inspector_drawer(&theme);
         let toasts = self.render_toasts(&theme);
 
@@ -542,6 +862,7 @@ impl Render for AnimusWorkbenchApp {
                     .flex()
                     .flex_col()
                     .child(top_bar)
+                    .when_some(connection_banner, |el, banner| el.child(banner))
                     .child(div().flex_1().min_w_0().child(stage_view)),
             )
             .when_some(inspector, |el, drawer| el.child(drawer))

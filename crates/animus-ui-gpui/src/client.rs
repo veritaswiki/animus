@@ -23,6 +23,8 @@ use animus_protocol::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::state::WorkspaceSnapshot;
+
 /// Resolved daemon endpoint honoring `ANIMUS_CHANNEL` (`17420` stable / `17421` dev)
 /// and `<profile>/run/animus-daemon.sock` UDS isolation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +66,20 @@ impl DaemonEndpoint {
             .ok()
             .map(|raw| raw.trim().to_string())
             .filter(|s| !s.is_empty())
+    }
+
+    /// Reads the daemon bearer token off the UI/async reactor thread via `spawn_blocking`.
+    pub async fn read_bearer_token_async(&self) -> Option<String> {
+        let path = self.token_path.clone();
+        tokio::task::spawn_blocking(move || {
+            std::fs::read_to_string(path)
+                .ok()
+                .map(|raw| raw.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .await
+        .ok()
+        .flatten()
     }
 }
 
@@ -328,6 +344,7 @@ impl SseFrameParser {
 pub struct DaemonClient {
     endpoint: DaemonEndpoint,
     http: reqwest::Client,
+    stream_http: reqwest::Client,
 }
 
 impl DaemonClient {
@@ -336,17 +353,29 @@ impl DaemonClient {
             .connect_timeout(Duration::from_millis(800))
             .timeout(Duration::from_secs(10))
             .build()?;
-        Ok(Self { endpoint, http })
+        let stream_http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_millis(800))
+            .build()?;
+        Ok(Self {
+            endpoint,
+            http,
+            stream_http,
+        })
     }
 
     pub fn endpoint(&self) -> &DaemonEndpoint {
         &self.endpoint
     }
 
-    fn request_builder(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    async fn request_builder_async(
+        &self,
+        client: &reqwest::Client,
+        method: reqwest::Method,
+        path: &str,
+    ) -> reqwest::RequestBuilder {
         let url = format!("{}{}", self.endpoint.http_base_url, path);
-        let mut req = self.http.request(method, url);
-        if let Some(token) = self.endpoint.read_bearer_token() {
+        let mut req = client.request(method, url);
+        if let Some(token) = self.endpoint.read_bearer_token_async().await {
             req = req.bearer_auth(token);
         }
         req
@@ -354,7 +383,8 @@ impl DaemonClient {
 
     async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T, ClientError> {
         let resp = self
-            .request_builder(reqwest::Method::GET, path)
+            .request_builder_async(&self.http, reqwest::Method::GET, path)
+            .await
             .send()
             .await?;
         let status = resp.status();
@@ -374,7 +404,8 @@ impl DaemonClient {
         body: &B,
     ) -> Result<T, ClientError> {
         let resp = self
-            .request_builder(reqwest::Method::POST, path)
+            .request_builder_async(&self.http, reqwest::Method::POST, path)
+            .await
             .json(body)
             .send()
             .await?;
@@ -387,6 +418,125 @@ impl DaemonClient {
             });
         }
         Ok(resp.json::<T>().await?)
+    }
+
+    /// Fetches a real live [`WorkspaceSnapshot`] from `animus-daemon`.
+    ///
+    /// Fails cleanly if `/api/v1/health` is unreachable; optional sub-endpoints degrade
+    /// gracefully to empty defaults rather than injecting synthetic data.
+    pub async fn fetch_live_snapshot(
+        &self,
+        channel: Channel,
+    ) -> Result<WorkspaceSnapshot, ClientError> {
+        let health = self.health().await?;
+        let (
+            ops_res,
+            metrics_res,
+            prefs_res,
+            topology_res,
+            mem_frame_res,
+            mem_graph_res,
+            sessions_res,
+            mesh_res,
+            self_improve_res,
+            approvals_res,
+            changes_res,
+        ) = futures_util::join!(
+            self.ops_status(),
+            self.metrics(),
+            self.preferences(),
+            self.field_topology(),
+            self.memory_frame(),
+            self.memory_graph(),
+            self.sessions(),
+            self.mesh_hosts(),
+            self.self_improve_status(),
+            self.approvals(),
+            self.workspace_changes(),
+        );
+
+        let mut snapshot = WorkspaceSnapshot::empty(channel);
+        snapshot.health = health.clone();
+        if let Ok(ops) = ops_res {
+            snapshot.ops_status = ops;
+        } else {
+            snapshot.ops_status.channel = health.channel;
+            snapshot.ops_status.daemon_version = health.version.clone();
+            snapshot.ops_status.harness_id = health.harness_id.clone();
+            snapshot.ops_status.bind_addr = health.bind_addr.clone();
+            snapshot.ops_status.uds_socket_path = health.uds_socket_path.clone();
+            snapshot.ops_status.acp_pool_ready = health.acp_pool_ready;
+            snapshot.ops_status.active_sessions = health.active_sessions;
+            snapshot.ops_status.active_tasks = health.active_tasks;
+            snapshot.ops_status.pending_approvals = health.pending_approvals;
+            snapshot.ops_status.relay_connected = health.relay_connected;
+            snapshot.ops_status.relay_epoch = health.relay_epoch;
+            snapshot.ops_status.uptime_secs = health.uptime_secs;
+        }
+        if let Ok(metrics) = metrics_res {
+            snapshot.metrics = metrics;
+        } else {
+            snapshot.metrics = DaemonMetricsDto {
+                status: health.status,
+                version: health.version,
+                uptime_secs: health.uptime_secs,
+                active_sessions: health.active_sessions,
+                active_tasks: health.active_tasks,
+                pending_approvals: health.pending_approvals,
+                acp_pool_ready: health.acp_pool_ready,
+                relay_connected: health.relay_connected,
+                relay_epoch: health.relay_epoch,
+                ..DaemonMetricsDto::default()
+            };
+        }
+        if let Ok(prefs) = prefs_res {
+            snapshot.preferences = prefs;
+        }
+        if let Ok(topology) = topology_res {
+            snapshot.field_topology = topology;
+        }
+        if let Ok(frame) = mem_frame_res {
+            snapshot.memory_frame = frame;
+        }
+        if let Ok(graph) = mem_graph_res {
+            snapshot.memory_graph = graph;
+        }
+        if let Ok(sessions) = sessions_res {
+            snapshot.sessions = sessions;
+        }
+        if let Ok(mesh) = mesh_res {
+            snapshot.mesh_hosts = mesh;
+        }
+        if let Ok(self_improve) = self_improve_res {
+            snapshot.self_improve = self_improve;
+        }
+        if let Ok(approvals) = approvals_res {
+            snapshot.approvals = approvals;
+        }
+        if let Ok(changes) = changes_res {
+            snapshot.workspace_changes = changes;
+        }
+
+        Ok(snapshot)
+    }
+
+    /// Opens a long-lived SSE stream against `GET /api/v1/events`.
+    pub async fn subscribe_events(&self) -> Result<reqwest::Response, ClientError> {
+        let resp = self
+            .request_builder_async(&self.stream_http, reqwest::Method::GET, "/api/v1/events")
+            .await
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let detail = resp.text().await.unwrap_or_default();
+            return Err(ClientError::ApiProblem {
+                status: status.as_u16(),
+                detail,
+            });
+        }
+        Ok(resp)
     }
 
     pub async fn health(&self) -> Result<HealthResponse, ClientError> {
@@ -410,7 +560,8 @@ impl DaemonClient {
         patch: &UiPreferencesPatch,
     ) -> Result<UiPreferences, ClientError> {
         let resp = self
-            .request_builder(reqwest::Method::PATCH, "/api/v1/preferences")
+            .request_builder_async(&self.http, reqwest::Method::PATCH, "/api/v1/preferences")
+            .await
             .json(patch)
             .send()
             .await?;

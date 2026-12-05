@@ -402,7 +402,7 @@ pub fn render_approvals_diff_view(state: &WorkbenchState, theme: &Theme) -> AnyE
     }
 
     // Native GPUI Tier 1 CardSchema renderer preview
-    if let Some(card) = state.snapshot.demo_cards.first() {
+    if let Some(card) = state.snapshot.cards.first() {
         right = right.child(render_card_schema(card, theme));
     }
 

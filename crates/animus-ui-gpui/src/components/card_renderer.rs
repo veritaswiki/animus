@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn card_renderer_covers_all_7_tier1_block_variants() {
         let snap = DemoSnapshot::build(Channel::Stable);
-        let card = snap.demo_cards.first();
+        let card = snap.cards.first();
         assert!(card.is_some());
         if let Some(c) = card {
             let labels: Vec<&'static str> = c.blocks.iter().map(block_kind_label).collect();

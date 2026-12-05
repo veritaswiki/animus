@@ -21,7 +21,6 @@ fn main() -> Result<()> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let spec = ChannelSpec::resolve_isolated(&home, None, None)?;
-    let channel = spec.channel;
     let endpoint = DaemonEndpoint::from_spec(spec);
     tracing::info!(
         channel = %endpoint.spec.channel.as_str(),
@@ -32,12 +31,13 @@ fn main() -> Result<()> {
 
     Application::new().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+        let endpoint = endpoint.clone();
         let _ = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..WindowOptions::default()
             },
-            |_window, cx| cx.new(|cx| AnimusWorkbenchApp::new(channel, cx)),
+            |_window, cx| cx.new(|cx| AnimusWorkbenchApp::new(endpoint, cx)),
         );
     });
 

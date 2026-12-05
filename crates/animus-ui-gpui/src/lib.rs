@@ -11,6 +11,7 @@ pub mod app;
 pub mod client;
 pub mod command_palette;
 pub mod components;
+#[cfg(test)]
 pub mod demo_snapshot;
 pub mod state;
 pub mod text_util;

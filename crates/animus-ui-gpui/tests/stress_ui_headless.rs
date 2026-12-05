@@ -241,7 +241,7 @@ fn stress_command_palette_100k_bilingual_and_1k_loci() {
 
     // 1,024 optimistic loci in WorkbenchState
     let loci_n = stress_scale(1_024, 128);
-    let mut wb = WorkbenchState::offline_demo(Channel::Dev, "stress-test");
+    let mut wb = WorkbenchState::new(Channel::Dev, "http://127.0.0.1:17421");
     let initial_loci = wb.snapshot.field_topology.loci.len();
     let t_loci = Instant::now();
     for i in 0..loci_n {
