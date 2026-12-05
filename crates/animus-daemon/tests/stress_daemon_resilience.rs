@@ -66,14 +66,13 @@ async fn stress_daemon_backpressure_audit_chain_and_resilience(
             );
         }
         other => {
-            return Err(format!("expected RecvError::Lagged under 50k burst, got {other:?}").into());
+            return Err(
+                format!("expected RecvError::Lagged under 50k burst, got {other:?}").into(),
+            );
         }
     }
     let recovered = tokio::time::timeout(Duration::from_secs(2), slow_rx.recv()).await??;
-    assert!(matches!(
-        recovered,
-        DaemonStreamEvent::ThinkingDelta { .. }
-    ));
+    assert!(matches!(recovered, DaemonStreamEvent::ThinkingDelta { .. }));
 
     // 2. 50,000 true recursive SHA-384 AuditHashChain appends & full verification
     let audit_n = stress_scale(50_000, 5_000);
@@ -102,7 +101,9 @@ async fn stress_daemon_backpressure_audit_chain_and_resilience(
     let admission = AdmissionController::new(64, 4);
     admission.set_degradation_level(DegradationLevel::ShedBackground);
     assert!(admission.try_acquire_io(RequestPriority::Critical).is_ok());
-    assert!(admission.try_acquire_io(RequestPriority::Background).is_err());
+    assert!(admission
+        .try_acquire_io(RequestPriority::Background)
+        .is_err());
     assert!(admission.try_acquire_io(RequestPriority::Bulk).is_err());
 
     let limiter = AdaptiveLimiter::new(16, 4, 64);

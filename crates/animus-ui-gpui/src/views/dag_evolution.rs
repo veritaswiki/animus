@@ -10,9 +10,7 @@ use animus_protocol::{
     ApprovalLane, AttributionVerdict, DagNodeKind, DagNodeState, VerificationLayerKind,
     REQUIRED_VERIFICATION_LAYERS,
 };
-use gpui::{
-    div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled,
-};
+use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled};
 
 use crate::state::WorkbenchState;
 use crate::text_util::{truncate_end, truncate_middle};
@@ -177,7 +175,14 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
     let active_run = state
         .selected_run_id
         .as_deref()
-        .and_then(|id| state.snapshot.self_improve.runs.iter().find(|r| r.run_id == id))
+        .and_then(|id| {
+            state
+                .snapshot
+                .self_improve
+                .runs
+                .iter()
+                .find(|r| r.run_id == id)
+        })
         .or_else(|| state.snapshot.self_improve.runs.first());
 
     let mut bottom = div().flex().flex_1().min_w_0();
@@ -229,7 +234,10 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
             );
 
         for req_layer in REQUIRED_VERIFICATION_LAYERS {
-            let res = run.verification_layers.iter().find(|l| l.layer == req_layer);
+            let res = run
+                .verification_layers
+                .iter()
+                .find(|l| l.layer == req_layer);
             let (dot_c, status_txt, dur_txt, summary_txt) = match res {
                 Some(r) if r.passed => (
                     theme.status_ok,
@@ -351,68 +359,66 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
             );
 
         if let Some(va) = state.snapshot.visual_audits.get(&run.run_id) {
-            audit_panel = audit_panel
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .text_xs()
-                        .child(status_dot(if va.passed {
-                            theme.status_ok
-                        } else {
-                            theme.status_err
-                        }))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_primary)
-                                .child(SharedString::from(format!(
-                                    "{} @ {}",
-                                    va.reviewer_model, va.reasoning_level
-                                ))),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .tabular_nums()
-                        .text_color(theme.text_secondary)
-                        .child(SharedString::from(format!(
-                            "Viewports: {}",
-                            va.viewports.join(" · ")
-                        ))),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.text_secondary)
-                        .child(SharedString::from(format!(
+            audit_panel =
+                audit_panel
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_xs()
+                            .child(status_dot(if va.passed {
+                                theme.status_ok
+                            } else {
+                                theme.status_err
+                            }))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text_primary)
+                                    .child(SharedString::from(format!(
+                                        "{} @ {}",
+                                        va.reviewer_model, va.reasoning_level
+                                    ))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .tabular_nums()
+                            .text_color(theme.text_secondary)
+                            .child(SharedString::from(format!(
+                                "Viewports: {}",
+                                va.viewports.join(" · ")
+                            ))),
+                    )
+                    .child(div().text_xs().text_color(theme.text_secondary).child(
+                        SharedString::from(format!(
                             "Themes: {} · Locales: {}",
                             va.themes.join("/"),
                             va.locales.join("/")
-                        ))),
-                )
-                .child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(theme.bg_surface)
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .text_xs()
-                        .tabular_nums()
-                        .text_color(theme.text_primary)
-                        .child(format!(
-                            "P0: {} · P1: {} · P2: {} · Round {}/3 · break-ui: {}",
-                            va.p0_count,
-                            va.p1_count,
-                            va.p2_count,
-                            va.iteration_round,
-                            if va.break_ui_checked { "PASS" } else { "FAIL" }
                         )),
-                );
+                    ))
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(RADIUS_SM))
+                            .bg(theme.bg_surface)
+                            .border_1()
+                            .border_color(theme.border_subtle)
+                            .text_xs()
+                            .tabular_nums()
+                            .text_color(theme.text_primary)
+                            .child(format!(
+                                "P0: {} · P1: {} · P2: {} · Round {}/3 · break-ui: {}",
+                                va.p0_count,
+                                va.p1_count,
+                                va.p2_count,
+                                va.iteration_round,
+                                if va.break_ui_checked { "PASS" } else { "FAIL" }
+                            )),
+                    );
         } else {
             audit_panel = audit_panel.child(
                 div()

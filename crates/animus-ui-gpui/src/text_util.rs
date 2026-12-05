@@ -98,7 +98,12 @@ pub enum ChainVerifyState {
 /// Computes the canonical SHA-384 audit entry digest matching
 /// `animus-daemon`'s `ops-audit.jsonl` writer:
 /// `SHA-384(prev_seed | "|" | timestamp | "|" | op | "|" | detail)`.
-pub fn compute_audit_entry_hash(prev_seed: &str, timestamp: &str, op: &str, detail: &str) -> String {
+pub fn compute_audit_entry_hash(
+    prev_seed: &str,
+    timestamp: &str,
+    op: &str,
+    detail: &str,
+) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hasher = Sha384::new();
     hasher.update(prev_seed.as_bytes());
@@ -163,7 +168,8 @@ mod tests {
         let h1 = compute_audit_entry_hash("genesis", "2026-12-04T00:00:00Z", "ops.status", "ok");
         assert_eq!(h1.len(), 96);
         assert!(constant_time_str_eq(&h1, &h1));
-        let h2 = compute_audit_entry_hash("genesis", "2026-12-04T00:00:00Z", "ops.status", "tampered");
+        let h2 =
+            compute_audit_entry_hash("genesis", "2026-12-04T00:00:00Z", "ops.status", "tampered");
         assert!(!constant_time_str_eq(&h1, &h2));
     }
 }

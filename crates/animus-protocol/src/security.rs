@@ -224,7 +224,10 @@ impl RedactionPipeline {
             // 2. Token-level inspection at whitespace / quote / punctuation boundaries.
             let is_boundary = idx == 0
                 || bytes[idx - 1].is_ascii_whitespace()
-                || matches!(bytes[idx - 1], b'"' | b'\'' | b'=' | b':' | b'(' | b'[' | b',');
+                || matches!(
+                    bytes[idx - 1],
+                    b'"' | b'\'' | b'=' | b':' | b'(' | b'[' | b','
+                );
             if is_boundary {
                 let tail = &input[idx..];
                 let tok_len = tail
@@ -282,9 +285,9 @@ impl RedactionPipeline {
                 let local = &tok[..at];
                 let domain = &tok[at + 1..];
                 if !local.starts_with("secret")
-                    && local
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+                    && local.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-')
+                    })
                     && domain.contains('.')
                     && domain
                         .bytes()

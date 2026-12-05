@@ -13,11 +13,7 @@ use crate::client::{
 pub fn build_demo_approvals_and_cards(
     channel: Channel,
     now: DateTime<Utc>,
-) -> (
-    Vec<ApprovalRecordDto>,
-    WorkspaceChangesDto,
-    Vec<CardSchema>,
-) {
+) -> (Vec<ApprovalRecordDto>, WorkspaceChangesDto, Vec<CardSchema>) {
     let approvals = vec![
         ApprovalRecordDto {
             challenge: ApprovalChallenge {

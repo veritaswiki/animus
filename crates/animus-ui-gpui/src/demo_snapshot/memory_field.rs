@@ -71,7 +71,9 @@ pub fn build_demo_memory_graph(now: DateTime<Utc>, now_rfc: &str) -> MemoryGraph
             edge_id: "inv-channel-isolation".to_string(),
             symptom: "Dev daemon wrote to ~/.animus stable profile".to_string(),
             root_cause: "Skipped ChannelSpec::resolve_isolated lexical traversal check".to_string(),
-            invariant: "identity_invariant: always resolve profile via ChannelSpec::resolve_isolated".to_string(),
+            invariant:
+                "identity_invariant: always resolve profile via ChannelSpec::resolve_isolated"
+                    .to_string(),
             verification: "cargo test -p animus-protocol channel_isolation".to_string(),
             blast_radius: "identity_invariant".to_string(),
             utility_score: 0.97,

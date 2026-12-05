@@ -19,14 +19,10 @@ use crate::state::{
     WorkbenchState,
 };
 use crate::text_util::truncate_middle;
-use crate::theme::{
-    meta_separator, status_dot, zero_shift_row, TabularNumsExt, Theme, RADIUS_SM,
-};
+use crate::theme::{meta_separator, status_dot, zero_shift_row, TabularNumsExt, Theme, RADIUS_SM};
 use crate::views::{
-    acp_workbench::render_acp_workbench_view,
-    approvals_diff::render_approvals_diff_view,
-    dag_evolution::render_dag_evolution_view,
-    field_topology::render_field_topology_view,
+    acp_workbench::render_acp_workbench_view, approvals_diff::render_approvals_diff_view,
+    dag_evolution::render_dag_evolution_view, field_topology::render_field_topology_view,
     memory_inspector::render_memory_inspector_view,
     security_observability::render_security_observability_view,
 };
@@ -197,9 +193,7 @@ impl AnimusWorkbenchApp {
                     let n = self.state.pending_approvals_count();
                     (n > 0).then(|| n.to_string())
                 }
-                ActiveView::AcpWorkbench => {
-                    Some(self.state.snapshot.sessions.len().to_string())
-                }
+                ActiveView::AcpWorkbench => Some(self.state.snapshot.sessions.len().to_string()),
                 _ => None,
             };
 
@@ -217,23 +211,12 @@ impl AnimusWorkbenchApp {
                             .items_center()
                             .gap(px(8.0))
                             .min_w_0()
-                            .child(
-                                div()
-                                    .w(px(2.0))
-                                    .h(px(14.0))
-                                    .rounded(px(1.0))
-                                    .bg(if active {
-                                        theme.accent
-                                    } else {
-                                        gpui::hsla(0.0, 0.0, 0.0, 0.0)
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .truncate()
-                                    .child(view.title()),
-                            ),
+                            .child(div().w(px(2.0)).h(px(14.0)).rounded(px(1.0)).bg(if active {
+                                theme.accent
+                            } else {
+                                gpui::hsla(0.0, 0.0, 0.0, 0.0)
+                            }))
+                            .child(div().text_xs().truncate().child(view.title())),
                     )
                     .child(
                         div()
@@ -365,7 +348,9 @@ impl AnimusWorkbenchApp {
         }
         let target_summary = match &self.state.inspector_target {
             InspectorTarget::None => return None,
-            InspectorTarget::FieldLocus { locus_id } => format!("Locus {}", truncate_middle(locus_id, 10, 6)),
+            InspectorTarget::FieldLocus { locus_id } => {
+                format!("Locus {}", truncate_middle(locus_id, 10, 6))
+            }
             InspectorTarget::MitosisRun { run_id } => format!("Mitosis {run_id}"),
             InspectorTarget::MemorySlot { slot_id } => format!("L1 Slot {slot_id}"),
             InspectorTarget::MemoryEdge { edge_id } => format!("L2 Edge {edge_id}"),

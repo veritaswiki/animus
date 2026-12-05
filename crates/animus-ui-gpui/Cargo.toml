@@ -26,7 +26,7 @@ native-desktop = ["gpui/wayland", "gpui/x11", "gpui/font-kit"]
 animus-protocol = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
-futures-util = "0.3"
+futures-util = { workspace = true }
 gpui = { version = "0.2.2", default-features = false }
 # Pin libc <= 0.2.189 because libc 0.2.190+ removed ENOATTR on Linux, which breaks
 # xattr 0.2.3 transitively required by gpui 0.2.2 -> gpui_http_client -> zed-async-tar.

@@ -229,8 +229,9 @@ impl GatedMemoryRouter {
 
         let mut ordered: Vec<Option<Vec<MemoryRecord>>> = vec![None; self.providers.len()];
         while let Some(joined) = join_set.join_next().await {
-            let (idx, recs) = joined
-                .map_err(|err| CoreError::MemoryError(format!("memory recall join error: {err}")))??;
+            let (idx, recs) = joined.map_err(|err| {
+                CoreError::MemoryError(format!("memory recall join error: {err}"))
+            })??;
             if let Some(slot) = ordered.get_mut(idx) {
                 *slot = Some(recs);
             }

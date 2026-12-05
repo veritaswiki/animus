@@ -8,6 +8,7 @@
 //!   `AttributionVerdict::Attributed` + 3-field [`LearningEdge`] with zero hardcoded endpoints.
 
 mod compiler;
+mod skill_store;
 mod stores;
 
 use animus_protocol::{

@@ -14,9 +14,7 @@ use gpui::{
 
 use crate::state::{InlineConfirmAction, WorkbenchState};
 use crate::text_util::truncate_middle;
-use crate::theme::{
-    meta_separator, pulsing_dot, status_dot, TabularNumsExt, Theme, RADIUS_SM,
-};
+use crate::theme::{meta_separator, pulsing_dot, status_dot, TabularNumsExt, Theme, RADIUS_SM};
 
 pub const MITOSIS_PIPELINE_STAGES: [(MitosisStage, &str, &str); 7] = [
     (MitosisStage::Preparing, "01", "PREPARE"),
@@ -248,12 +246,7 @@ pub fn render_field_topology_view(state: &WorkbenchState, theme: &Theme) -> AnyE
     });
 
     // Polycentric Loci topology list grouped by lineage depth (flat, no nested card walls)
-    let mut loci_section = div()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .p(px(16.0))
-        .min_w_0();
+    let mut loci_section = div().flex().flex_col().gap(px(8.0)).p(px(16.0)).min_w_0();
 
     for locus in &topo.loci {
         loci_section = loci_section.child(render_locus_row(locus, theme));

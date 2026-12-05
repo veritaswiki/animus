@@ -223,8 +223,8 @@ impl NoemaSealedEnvelope {
     /// Writes the deterministic RFC 8785 JCS AAD string directly into `out` in
     /// compile-time UTF-16 key order with zero `serde_json::Value` / `BTreeMap` allocations.
     pub fn write_aad_canonical_into(&self, out: &mut String) {
-        use std::fmt::Write as _;
         use crate::security::write_json_escaped_str;
+        use std::fmt::Write as _;
 
         out.clear();
         let cap = NOEMA_ENVELOPE_AAD_DOMAIN.len()

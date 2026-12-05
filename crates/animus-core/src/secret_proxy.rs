@@ -283,7 +283,10 @@ impl fmt::Debug for VarlockProxy {
         f.debug_struct("VarlockProxy")
             .field("store", &self.store)
             .field("hitl_methods", &self.hitl_methods)
-            .field("escalate_unapproved_to_hitl", &self.escalate_unapproved_to_hitl)
+            .field(
+                "escalate_unapproved_to_hitl",
+                &self.escalate_unapproved_to_hitl,
+            )
             .finish()
     }
 }

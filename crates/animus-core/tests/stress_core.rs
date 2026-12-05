@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use animus_core::ai_memory::{is_protected_invariant, CausalGraphStore};
 use animus_core::dag::{
-    BlastRadiusSpec, DagExecutionOptions, DagExecutor, DagNodeRunner, DagNodeSpec,
-    GateCheckResult, HeterogeneousDag, NodeRunOutcome,
+    BlastRadiusSpec, DagExecutionOptions, DagExecutor, DagNodeRunner, DagNodeSpec, GateCheckResult,
+    HeterogeneousDag, NodeRunOutcome,
 };
 use animus_core::noema::{
     delegate_child_locus, verify_lineage_chain, ChildDelegationRequest, HandshakeAcceptConfig,
@@ -290,8 +290,7 @@ async fn stress_dag_1k_topological_and_concurrent_loci() -> Result<(), Box<dyn s
     let now = Utc::now();
     let issued_at = now.to_rfc3339();
     let expires_at = (now + ChronoDuration::hours(24)).to_rfc3339();
-    let root_cert =
-        root_kp.issue_root_cert("locus-root-stress", 1, 1, &issued_at, &expires_at)?;
+    let root_cert = root_kp.issue_root_cert("locus-root-stress", 1, 1, &issued_at, &expires_at)?;
     let root_pk = root_kp.ed25519_public_key_bytes();
     let field_root_id = root_kp.field_root_id();
 
@@ -369,9 +368,9 @@ async fn stress_dag_1k_topological_and_concurrent_loci() -> Result<(), Box<dyn s
 #[test]
 fn stress_varlock_pii_redaction_and_protocol_hotpaths() -> Result<(), Box<dyn std::error::Error>> {
     let iters = stress_scale(100_000, 2_000);
-    let fake_openai = [ "sk", "-live-secret-token-9876543210abcdef" ].concat();
-    let fake_gh = [ "ghp", "_0123456789abcdef0123456789abcdef" ].concat();
-    let fake_home = [ "/Us", "ers/alice/project" ].concat();
+    let fake_openai = ["sk", "-live-secret-token-9876543210abcdef"].concat();
+    let fake_gh = ["ghp", "_0123456789abcdef0123456789abcdef"].concat();
+    let fake_home = ["/Us", "ers/alice/project"].concat();
     let mut secrets_map = BTreeMap::new();
     secrets_map.insert("OPENAI_KEY".to_string(), fake_openai.clone());
     secrets_map.insert("GH_TOKEN".to_string(), fake_gh.clone());
@@ -382,9 +381,8 @@ fn stress_varlock_pii_redaction_and_protocol_hotpaths() -> Result<(), Box<dyn st
         SecretValue::new("GH_TOKEN".to_string(), fake_gh.clone()),
     ];
 
-    let sample_body = format!(
-        "user alice@example.com at {fake_home} leaked {fake_openai} and {fake_gh}"
-    );
+    let sample_body =
+        format!("user alice@example.com at {fake_home} leaked {fake_openai} and {fake_gh}");
     let mut headers = BTreeMap::new();
     headers.insert("x-debug".to_string(), format!("token={fake_openai}"));
 

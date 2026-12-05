@@ -262,7 +262,10 @@ impl CommandPaletteState {
             self.filtered.clear();
             self.filtered.reserve(self.catalog.len());
             for idx in 0..self.catalog.len() {
-                self.filtered.push(ScoredCommandRef { index: idx, score: 0 });
+                self.filtered.push(ScoredCommandRef {
+                    index: idx,
+                    score: 0,
+                });
             }
             return;
         }
@@ -501,10 +504,7 @@ mod tests {
         assert!(pal.filtered.len() >= 14);
 
         pal.set_query("trigger mitosis");
-        assert_eq!(
-            pal.selected_action(),
-            Some(PaletteAction::TriggerMitosis)
-        );
+        assert_eq!(pal.selected_action(), Some(PaletteAction::TriggerMitosis));
         pal.set_query("field mitosis");
         assert_eq!(
             pal.selected_action(),
@@ -515,10 +515,7 @@ mod tests {
         assert_eq!(pal.selected_action(), Some(PaletteAction::MemoryDecay));
 
         pal.set_query("有丝分裂");
-        assert_eq!(
-            pal.selected_action(),
-            Some(PaletteAction::TriggerMitosis)
-        );
+        assert_eq!(pal.selected_action(), Some(PaletteAction::TriggerMitosis));
 
         pal.set_query("");
         pal.move_prev();

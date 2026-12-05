@@ -7,9 +7,7 @@
 //! - Embedded native GPUI preview for all 7 Tier 1 [`CardSchema`] blocks.
 
 use animus_protocol::ApprovalLane;
-use gpui::{
-    div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled,
-};
+use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled};
 
 use crate::client::ApprovalStatusDto;
 use crate::components::card_renderer::render_card_schema;
@@ -96,12 +94,15 @@ pub fn render_approvals_diff_view(state: &WorkbenchState, theme: &Theme) -> AnyE
             .font_weight(FontWeight::SEMIBOLD)
             .tabular_nums()
             .text_color(theme.text_muted)
-            .child(format!("HITL APPROVALS ({})", state.pending_approvals_count())),
+            .child(format!(
+                "HITL APPROVALS ({})",
+                state.pending_approvals_count()
+            )),
     );
 
     for rec in &state.snapshot.approvals {
-        let selected = active_approval
-            .is_some_and(|a| a.challenge.approval_id == rec.challenge.approval_id);
+        let selected =
+            active_approval.is_some_and(|a| a.challenge.approval_id == rec.challenge.approval_id);
         let dot_c = match rec.status {
             ApprovalStatusDto::Pending => match rec.challenge.lane {
                 ApprovalLane::Open => theme.status_ok,
@@ -332,15 +333,12 @@ pub fn render_approvals_diff_view(state: &WorkbenchState, theme: &Theme) -> AnyE
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(pulsing_dot(theme.status_warn, 0.9))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.text_primary)
-                                        .child(format!(
-                                            "{verb} {} (Coyote-Time window active)",
-                                            ch.approval_id
-                                        )),
-                                ),
+                                .child(div().text_xs().text_color(theme.text_primary).child(
+                                    format!(
+                                        "{verb} {} (Coyote-Time window active)",
+                                        ch.approval_id
+                                    ),
+                                )),
                         )
                         .child(
                             div()
@@ -417,7 +415,10 @@ mod tests {
         let sample = format!("diff --git a/x b/x\n@@ -1,1 +1,2 @@\n-old\n{huge_add}\n ctx");
         let lines = parse_diff_lines(&sample);
         assert_eq!(lines.len(), 5);
-        assert_eq!(lines.first().map(|l| l.kind), Some(DiffLineKind::FileHeader));
+        assert_eq!(
+            lines.first().map(|l| l.kind),
+            Some(DiffLineKind::FileHeader)
+        );
         assert_eq!(lines.get(1).map(|l| l.kind), Some(DiffLineKind::HunkHeader));
         assert_eq!(lines.get(2).map(|l| l.kind), Some(DiffLineKind::Deletion));
         if let Some(added) = lines.get(3) {

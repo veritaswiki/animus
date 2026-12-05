@@ -9,9 +9,7 @@ use animus_protocol::{
     ActionStyle, ApprovalLane, CardBlock, CardSchema, DagNodeKind, DagNodeState, KpiTone, Severity,
 };
 use gpui::prelude::FluentBuilder;
-use gpui::{
-    div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled,
-};
+use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled};
 
 use crate::text_util::{truncate_diff_line, truncate_end, MAX_DIFF_INLINE_CHARS};
 use crate::theme::{meta_separator, status_dot, TabularNumsExt, Theme, RADIUS_MD, RADIUS_SM};
@@ -354,7 +352,12 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
             nodes,
             active_rework_rounds,
         } => {
-            let mut row = div().flex().flex_wrap().items_center().gap(px(8.0)).min_w_0();
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .min_w_0();
             for node in nodes {
                 let color = match node.state {
                     DagNodeState::Succeeded => theme.status_ok,
@@ -384,12 +387,7 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                                 .child(SharedString::from(node.label.clone())),
                         )
                         .child(meta_separator(theme))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.text_muted)
-                                .child(kind_tag),
-                        ),
+                        .child(div().text_xs().text_color(theme.text_muted).child(kind_tag)),
                 );
             }
             div()
@@ -471,7 +469,9 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                         (theme.bg_elevated, theme.text_primary, theme.border_strong)
                     }
                     ActionStyle::Danger => (theme.diff_del_bg, theme.status_err, theme.status_err),
-                    ActionStyle::Ghost => (theme.bg_surface, theme.text_secondary, theme.border_subtle),
+                    ActionStyle::Ghost => {
+                        (theme.bg_surface, theme.text_secondary, theme.border_subtle)
+                    }
                 };
                 bar = bar.child(
                     div()

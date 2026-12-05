@@ -5,9 +5,7 @@
 //! secret redaction posture, `noema-cipher/v1` double-ratchet & CNSA 2.0
 //! readiness posture, and backpressure / admission / latency percentile bars.
 
-use gpui::{
-    div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled,
-};
+use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled};
 
 use crate::state::{VerifiedAuditRow, WorkbenchState};
 use crate::text_util::{truncate_middle, ChainVerifyState};
@@ -16,9 +14,12 @@ use crate::theme::{meta_separator, status_dot, TabularNumsExt, Theme, RADIUS_SM}
 /// Anti-vacuous SHA-384 audit chain verification: an empty log NEVER reports verified.
 pub fn is_audit_chain_verified(rows: &[VerifiedAuditRow]) -> bool {
     !rows.is_empty()
-        && rows
-            .iter()
-            .all(|r| matches!(r.verify_state, ChainVerifyState::Genesis | ChainVerifyState::Verified))
+        && rows.iter().all(|r| {
+            matches!(
+                r.verify_state,
+                ChainVerifyState::Genesis | ChainVerifyState::Verified
+            )
+        })
 }
 
 pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme) -> AnyElement {
@@ -141,9 +142,24 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
                 "OFFLINE"
             },
         ),
-        ("ACP Tool Gate", "Session Binding", "No --agent · ApprovalReq", "GUARDED"),
-        ("HITL Approvals", "diffSha256 + Nonce", "300s fail-closed", "ENFORCED"),
-        ("Field Loci", "LocusLineageCert", "Monotonic Cap Mask", "VERIFIED"),
+        (
+            "ACP Tool Gate",
+            "Session Binding",
+            "ACP Flag Guard · ApprovalReq",
+            "GUARDED",
+        ),
+        (
+            "HITL Approvals",
+            "diffSha256 + Nonce",
+            "300s fail-closed",
+            "ENFORCED",
+        ),
+        (
+            "Field Loci",
+            "LocusLineageCert",
+            "Monotonic Cap Mask",
+            "VERIFIED",
+        ),
     ];
 
     let mut auth_matrix = div()
@@ -250,7 +266,12 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
                 .gap(px(8.0))
                 .text_xs()
                 .tabular_nums()
-                .child(div().w(px(74.0)).text_color(theme.text_secondary).child(label))
+                .child(
+                    div()
+                        .w(px(74.0))
+                        .text_color(theme.text_secondary)
+                        .child(label),
+                )
                 .child(
                     div()
                         .w(px(160.0))
@@ -383,7 +404,11 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
                         .items_center()
                         .gap(px(6.0))
                         .min_w_0()
-                        .child(div().text_color(theme.text_muted).child(format!("#{}", row.seq)))
+                        .child(
+                            div()
+                                .text_color(theme.text_muted)
+                                .child(format!("#{}", row.seq)),
+                        )
                         .child(
                             div()
                                 .font_weight(FontWeight::MEDIUM)
@@ -404,11 +429,9 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
                         .items_center()
                         .gap(px(6.0))
                         .flex_shrink_0()
-                        .child(
-                            div()
-                                .text_color(theme.text_muted)
-                                .child(SharedString::from(truncate_middle(&row.entry_hash_hex, 8, 6))),
-                        )
+                        .child(div().text_color(theme.text_muted).child(SharedString::from(
+                            truncate_middle(&row.entry_hash_hex, 8, 6),
+                        )))
                         .child(div().text_color(badge.1).child(badge.0)),
                 ),
         );

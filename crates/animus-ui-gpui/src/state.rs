@@ -115,16 +115,36 @@ impl ActiveView {
 pub enum InspectorTarget {
     #[default]
     None,
-    FieldLocus { locus_id: String },
-    MitosisRun { run_id: String },
-    MemorySlot { slot_id: String },
-    MemoryEdge { edge_id: String },
-    MemorySkill { skill_id: String },
-    Session { session_id: String },
-    DagNode { node_id: String },
-    SelfPrRun { run_id: String },
-    Approval { approval_id: String },
-    AuditEntry { seq: u64 },
+    FieldLocus {
+        locus_id: String,
+    },
+    MitosisRun {
+        run_id: String,
+    },
+    MemorySlot {
+        slot_id: String,
+    },
+    MemoryEdge {
+        edge_id: String,
+    },
+    MemorySkill {
+        skill_id: String,
+    },
+    Session {
+        session_id: String,
+    },
+    DagNode {
+        node_id: String,
+    },
+    SelfPrRun {
+        run_id: String,
+    },
+    Approval {
+        approval_id: String,
+    },
+    AuditEntry {
+        seq: u64,
+    },
 }
 
 /// Inline confirmation state for destructive or high-impact operations.
@@ -513,11 +533,7 @@ impl WorkbenchState {
             .approvals
             .first()
             .map(|a| a.challenge.approval_id.clone());
-        let selected_run_id = snapshot
-            .self_improve
-            .runs
-            .first()
-            .map(|r| r.run_id.clone());
+        let selected_run_id = snapshot.self_improve.runs.first().map(|r| r.run_id.clone());
         let theme_mode = snapshot.preferences.theme;
         let inspector_visible = snapshot.preferences.inspector_visible;
 
@@ -747,9 +763,19 @@ mod tests {
 
         // Approval decision mutation & queue failure->re-enqueue + exact deadline boundary
         let mut q = OptimisticDecisionQueue::new(3_000);
-        assert_eq!(q.undo("missing", 0), Err(QueueError::NotFound("missing".into())));
+        assert_eq!(
+            q.undo("missing", 0),
+            Err(QueueError::NotFound("missing".into()))
+        );
         assert!(q
-            .enqueue("apr-x".into(), ApprovalActionKind::Approve, "h".into(), None, None, 1_000)
+            .enqueue(
+                "apr-x".into(),
+                ApprovalActionKind::Approve,
+                "h".into(),
+                None,
+                None,
+                1_000
+            )
             .is_ok());
         assert_eq!(
             q.undo("apr-x", 4_000),
@@ -757,11 +783,21 @@ mod tests {
         );
         q.mark_failed("apr-x", "network timeout".into());
         assert!(q
-            .enqueue("apr-x".into(), ApprovalActionKind::Reject, "h".into(), None, None, 5_000)
+            .enqueue(
+                "apr-x".into(),
+                ApprovalActionKind::Reject,
+                "h".into(),
+                None,
+                None,
+                5_000
+            )
             .is_ok());
 
         let pending_before = st.pending_approvals_count();
         assert!(st.apply_approval_decision("apr-gpui-0001", ApprovalActionKind::Approve));
-        assert_eq!(st.pending_approvals_count(), pending_before.saturating_sub(1));
+        assert_eq!(
+            st.pending_approvals_count(),
+            pending_before.saturating_sub(1)
+        );
     }
 }

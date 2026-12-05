@@ -10,15 +10,11 @@ use animus_protocol::{
     AcpProviderKind, MeshAgentStatus, MeshTransportKind, DEFAULT_ROLLOVER_UTILIZATION_THRESHOLD,
 };
 use gpui::prelude::FluentBuilder;
-use gpui::{
-    div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled,
-};
+use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled};
 
 use crate::state::WorkbenchState;
 use crate::text_util::{format_compact_count, truncate_end};
-use crate::theme::{
-    meta_separator, status_dot, zero_shift_row, TabularNumsExt, Theme, RADIUS_SM,
-};
+use crate::theme::{meta_separator, status_dot, zero_shift_row, TabularNumsExt, Theme, RADIUS_SM};
 
 pub fn provider_short_label(provider: AcpProviderKind) -> &'static str {
     match provider {
@@ -61,15 +57,14 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
     for sess in &state.snapshot.sessions {
         let selected = active_session.is_some_and(|a| a.session_id == sess.session_id);
         let util = sess.meter.utilization_ratio();
-        let dot_c = if sess.meter.rollover_recommended
-            || util >= DEFAULT_ROLLOVER_UTILIZATION_THRESHOLD
-        {
-            theme.status_err
-        } else if util >= 0.70 {
-            theme.status_warn
-        } else {
-            theme.status_ok
-        };
+        let dot_c =
+            if sess.meter.rollover_recommended || util >= DEFAULT_ROLLOVER_UTILIZATION_THRESHOLD {
+                theme.status_err
+            } else if util >= 0.70 {
+                theme.status_warn
+            } else {
+                theme.status_ok
+            };
         let title = sess.title.as_deref().unwrap_or(&sess.session_id);
         session_list = session_list.child(
             zero_shift_row(theme, selected)
@@ -177,7 +172,13 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
         );
 
         // Stream content: collapsible Thinking + Tool timeline + messages
-        let mut timeline = div().flex_1().p(px(16.0)).flex().flex_col().gap(px(10.0)).min_w_0();
+        let mut timeline = div()
+            .flex_1()
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .min_w_0();
 
         if let Some(stream) = state.snapshot.session_streams.get(&sess.session_id) {
             if let Some(summary) = &stream.thinking_summary {
@@ -393,28 +394,22 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                                     .rounded(px(3.0))
                                     .bg(theme.bg_elevated)
                                     .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .w(px(bar_w))
-                                            .h_full()
-                                            .bg(if sess.meter.rollover_recommended {
-                                                theme.status_err
-                                            } else {
-                                                theme.accent
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.text_secondary)
-                                    .child(format!(
-                                        "in {} · out {} · cache {:.0}%",
-                                        format_compact_count(sess.meter.input_tokens),
-                                        format_compact_count(sess.meter.output_tokens),
-                                        cache_pct
+                                    .child(div().w(px(bar_w)).h_full().bg(
+                                        if sess.meter.rollover_recommended {
+                                            theme.status_err
+                                        } else {
+                                            theme.accent
+                                        },
                                     )),
-                            ),
+                            )
+                            .child(div().text_xs().text_color(theme.text_secondary).child(
+                                format!(
+                                    "in {} · out {} · cache {:.0}%",
+                                    format_compact_count(sess.meter.input_tokens),
+                                    format_compact_count(sess.meter.output_tokens),
+                                    cache_pct
+                                ),
+                            )),
                     )
                     .child(
                         div()
@@ -432,12 +427,10 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .children(["Prompt", "Steer", "Interrupt", "Cancel", "Rollover"].into_iter().map(
-                        |label| {
+                div().flex().items_center().gap(px(8.0)).children(
+                    ["Prompt", "Steer", "Interrupt", "Cancel", "Rollover"]
+                        .into_iter()
+                        .map(|label| {
                             div()
                                 .px(px(10.0))
                                 .py(px(4.0))
@@ -449,8 +442,8 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text_primary)
                                 .child(label)
-                        },
-                    )),
+                        }),
+                ),
             );
 
         center = center.child(timeline).child(meter_dock);

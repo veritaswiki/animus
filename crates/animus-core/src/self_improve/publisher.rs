@@ -135,7 +135,9 @@ impl PrPublisher for GhPrPublisher {
         let push = tokio::time::timeout(std::time::Duration::from_secs(60), push_fut)
             .await
             .map_err(|_| {
-                CoreError::MemoryError(format!("git push timed out after 60s for branch '{branch}'"))
+                CoreError::MemoryError(format!(
+                    "git push timed out after 60s for branch '{branch}'"
+                ))
             })??;
         if !push.status.success() {
             return Err(CoreError::MemoryError(format!(

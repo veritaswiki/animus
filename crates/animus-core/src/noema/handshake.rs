@@ -37,7 +37,11 @@ pub trait HybridKemProvider: Send + Sync {
     fn encapsulate(&self, peer_pk: &[u8]) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), CoreError>;
 
     /// Decapsulates a peer PQ ciphertext using the local secret key, returning `shared_secret`.
-    fn decapsulate(&self, secret_key: &[u8], ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CoreError>;
+    fn decapsulate(
+        &self,
+        secret_key: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, CoreError>;
 }
 
 /// Default v1 reserved-slot provider maintaining full backwards compatibility with `noema-cipher/v1`.
