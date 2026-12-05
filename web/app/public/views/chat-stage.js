@@ -105,7 +105,7 @@ export function renderEmptyStage(col, onGenUiAction) {
     const prompt = t(key);
     const btn = el("button", "starter-item");
     btn.type = "button";
-    btn.append(el("span", "", prompt), el("span", "starter-item-arrow", "→"));
+    btn.append(el("span", "", prompt));
     btn.addEventListener("click", () => onGenUiAction?.({ actionId: "chat.starter", payload: { prompt } }));
     starterList.appendChild(btn);
   }

@@ -9,7 +9,7 @@ use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedSt
 
 use crate::state::{VerifiedAuditRow, WorkbenchState};
 use crate::text_util::{truncate_middle, ChainVerifyState};
-use crate::theme::{meta_separator, status_dot, TabularNumsExt, Theme, RADIUS_SM};
+use crate::theme::{meta_divider, section_heading, status_dot, TabularNumsExt, Theme};
 
 /// Anti-vacuous SHA-384 audit chain verification: an empty log NEVER reports verified.
 pub fn is_audit_chain_verified(rows: &[VerifiedAuditRow]) -> bool {
@@ -28,24 +28,24 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
     let m = &snap.metrics;
     let chain_ok = is_audit_chain_verified(&snap.audit_rows);
 
-    // Top 4-column posture strip (Zero-Pill, fixed calm hierarchy)
+    // Top 4-column Swiss hairline posture grid (flat surface, no card walls)
     let posture_cards = [
         (
             "Sovereign Cipher",
-            format!("{} · E{}", topo.protocol, topo.current_fencing_epoch),
-            "DH Ratchet /16 · Skip <= 64",
+            format!("{} (E{})", topo.protocol, topo.current_fencing_epoch),
+            "DH Ratchet /16, Skip <= 64",
             theme.status_ok,
         ),
         (
             "CNSA 2.0 Posture",
-            "PQ-READY (Hybrid Slot)".to_string(),
-            "Audit SHA-384 · ml-kem-768 reserved",
+            "PQ-Ready (Hybrid Slot)".to_string(),
+            "SHA-384 audit, ml-kem-768 reserved",
             theme.status_warn,
         ),
         (
             "Transport AuthN",
             if snap.local_auth_required {
-                "UDS 0600 + TCP Bearer ON".to_string()
+                "UDS 0600 + TCP Bearer".to_string()
             } else {
                 "UDS 0600 + Loopback".to_string()
             },
@@ -54,9 +54,9 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
         ),
         (
             "PII & Secret Redaction",
-            format!("SCRUB_ENV {} rules", snap.redaction_env_rules),
+            format!("{} redaction rules", snap.redaction_env_rules),
             if snap.varlock_enabled {
-                "Varlock @secret: active"
+                "Varlock @secret active"
             } else {
                 "Varlock disabled"
             },
@@ -66,56 +66,53 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
 
     let mut posture_strip = div()
         .flex()
-        .gap(px(10.0))
-        .px(px(16.0))
-        .py(px(12.0))
+        .bg(theme.bg_surface)
         .border_b_1()
         .border_color(theme.border_subtle);
 
-    for (title, headline, sub, dot_c) in posture_cards {
+    for (idx, (title, headline, sub, dot_c)) in posture_cards.into_iter().enumerate() {
+        let mut cell = div()
+            .flex_1()
+            .min_w_0()
+            .px(px(16.0))
+            .py(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(3.0));
+        if idx > 0 {
+            cell = cell.border_l_1().border_color(theme.border_subtle);
+        }
         posture_strip = posture_strip.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .px(px(12.0))
-                .py(px(8.0))
-                .rounded(px(RADIUS_SM))
-                .bg(theme.bg_surface)
-                .border_1()
-                .border_color(theme.border_subtle)
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(status_dot(dot_c))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.text_muted)
-                                .truncate()
-                                .child(title),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .tabular_nums()
-                        .text_color(theme.text_primary)
-                        .truncate()
-                        .child(SharedString::from(headline)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.text_muted)
-                        .truncate()
-                        .child(sub),
-                ),
+            cell.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(status_dot(dot_c))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .truncate()
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .tabular_nums()
+                    .text_color(theme.text_primary)
+                    .truncate()
+                    .child(SharedString::from(headline)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .truncate()
+                    .child(sub),
+            ),
         );
     }
 
@@ -145,8 +142,8 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
         (
             "ACP Tool Gate",
             "Session Binding",
-            "ACP Flag Guard · ApprovalReq",
-            "GUARDED",
+            "ACP Flag Guard, ApprovalReq",
+            "Guarded",
         ),
         (
             "HITL Approvals",
@@ -171,13 +168,7 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .child("AUTHN × AUTHZ BOUNDARY MATRIX"),
-        );
+        .child(section_heading(theme, "AuthN × AuthZ Boundary Matrix"));
 
     for (layer, authn, authz, status) in auth_rows {
         auth_matrix = auth_matrix.child(
@@ -240,13 +231,7 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .child("ADMISSION · BACKPRESSURE · LATENCY"),
-        );
+        .child(section_heading(theme, "Admission, Backpressure & Latency"));
 
     for (label, used, cap) in capacities {
         let ratio = (used as f32 / cap.max(1) as f32).clamp(0.0, 1.0);
@@ -314,9 +299,9 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
                     .text_xs()
                     .text_color(theme.text_primary)
                     .child(format!("p50 {:.1}ms", lat.p50_ms))
-                    .child(meta_separator(theme))
+                    .child(meta_divider(theme))
                     .child(format!("p95 {:.1}ms", lat.p95_ms))
-                    .child(meta_separator(theme))
+                    .child(meta_divider(theme))
                     .child(format!("p99 {:.1}ms", lat.p99_ms)),
             )
             .child(
@@ -361,12 +346,22 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_primary)
-                                .child(if snap.audit_rows.is_empty() {
-                                    "SHA-384 AUDIT CHAIN · NO AUDIT ENTRIES"
-                                } else if chain_ok {
-                                    "SHA-384 TAMPER-EVIDENT AUDIT CHAIN · VERIFIED"
+                                .child("SHA-384 Tamper-Evident Audit Chain"),
+                        )
+                        .child(meta_divider(theme))
+                        .child(
+                            div()
+                                .text_color(if chain_ok {
+                                    theme.status_ok
                                 } else {
-                                    "SHA-384 AUDIT CHAIN · TAMPER ALERT"
+                                    theme.status_err
+                                })
+                                .child(if snap.audit_rows.is_empty() {
+                                    "No entries"
+                                } else if chain_ok {
+                                    "Verified"
+                                } else {
+                                    "Tamper alert"
                                 }),
                         ),
                 )
@@ -415,7 +410,7 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
                                 .text_color(theme.text_primary)
                                 .child(SharedString::from(row.op.clone())),
                         )
-                        .child(meta_separator(theme))
+                        .child(meta_divider(theme))
                         .child(
                             div()
                                 .text_color(theme.text_secondary)

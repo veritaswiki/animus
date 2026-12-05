@@ -106,7 +106,7 @@ pub fn build_demo_approvals_and_cards(
     let demo_cards = vec![CardSchema {
         schema_version: "1.0".to_string(),
         title: Some("Tier 1 GenUI Card Preview (All 7 Blocks)".to_string()),
-        subtitle: Some("Native GPUI renderer — zero WebView, zero XSS".to_string()),
+        subtitle: Some("Native GPUI renderer with zero WebView and zero XSS".to_string()),
         blocks: vec![
             CardBlock::Summary {
                 headline: "Zero-Downtime Mitosis Ready".to_string(),

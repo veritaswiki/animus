@@ -109,7 +109,7 @@ export function renderLayout({
     bodyMain = `<div class="textbook-layout">
   <aside class="book-sidebar" aria-label="Textbook Chapters">
     <div class="book-sidebar-head">
-      <div class="book-sidebar-kicker" data-docs-i18n="tb.sidebar.kicker">ANIMUS MONOGRAPH</div>
+      <div class="book-sidebar-kicker" data-docs-i18n="tb.sidebar.kicker">Animus Monograph</div>
       <div class="book-search-wrap">
         <input id="book-filter" class="book-filter-input" type="search" placeholder="Filter chapters ( / )" data-docs-placeholder="tb.sidebar.filterPlaceholder" aria-label="Filter chapters" autocomplete="off" />
       </div>
@@ -196,6 +196,8 @@ export function renderLayout({
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)" />
     <title>${escapeHtml(title)}</title>
     <meta name="description" content="${escapeHtml(description)}" />
     <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
@@ -209,7 +211,7 @@ export function renderLayout({
       <div class="nav-inner${isTextbookPage ? " nav-inner-wide" : ""}">
         <a class="brand" href="/">
           <img src="/assets/favicon.svg" alt="Animus" />
-          <span>Animus</span>
+          <span translate="no">Animus</span>
         </a>
         <nav id="nav-links" class="nav-links" aria-label="Primary">${navHtml}<a class="nav-link nav-console-mobile" href="https://app.animus.wiki" data-docs-i18n="nav.console">Console</a></nav>
         <div class="nav-actions">
@@ -238,11 +240,11 @@ export function renderLayout({
       <div class="footer-inner${isTextbookPage ? " footer-inner-wide" : ""}">
         <div data-docs-i18n="footer.tagline"><strong>Animus</strong> — Self-Evolving Polycentric Autonomous Intelligence Runtime (MIT OR Apache-2.0)</div>
         <div class="footer-links">
-          <a href="/textbook/" data-docs-i18n="footer.textbook">Textbook</a> ·
-          <a href="/docs/channels/" data-docs-i18n="nav.channels">Dual-Channel</a> ·
-          <a href="/docs/releases/" data-docs-i18n="footer.releases">Releases</a> ·
-          <a href="https://app.animus.wiki">app.animus.wiki</a> ·
-          <a href="https://github.com/veritaswiki/animus">GitHub</a>
+          <a href="/textbook/" data-docs-i18n="footer.textbook">Textbook</a>
+          <a href="/docs/channels/" data-docs-i18n="nav.channels">Dual-Channel</a>
+          <a href="/docs/releases/" data-docs-i18n="footer.releases">Releases</a>
+          <a href="https://app.animus.wiki" translate="no">app.animus.wiki</a>
+          <a href="https://github.com/veritaswiki/animus" translate="no">GitHub</a>
         </div>
       </div>
     </footer>

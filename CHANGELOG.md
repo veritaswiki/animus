@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-05
+
+- **Four Design Skills Craft Pass (GPUI + Web)**: Converged Swiss/Operate Obsidian Dark & Warm Ceramic Light tokens, removed AI-template patterns (eyebrows, middle-dot concatenations, one-sided bars, nested cards), achieved 0 `impeccable detect` findings, and verified `web/app` + `web/docs` with `impeccable shot` visual QA.
+
 ## [0.6.0] - 2026-12-05
 
 ### Added & Changed

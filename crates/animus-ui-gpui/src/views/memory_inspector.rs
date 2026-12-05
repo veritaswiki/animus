@@ -14,7 +14,7 @@ use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedSt
 
 use crate::state::{MemoryLayerTab, WorkbenchState};
 use crate::text_util::{format_bytes, truncate_end, truncate_middle};
-use crate::theme::{meta_separator, status_dot, TabularNumsExt, Theme, RADIUS_SM};
+use crate::theme::{meta_divider, status_dot, TabularNumsExt, Theme, RADIUS_SM};
 
 /// Delegates to `animus_protocol::CausalMemoryEdge::is_protected_invariant` (SSOT).
 pub fn is_protected_invariant(edge: &CausalMemoryEdge) -> bool {
@@ -30,9 +30,9 @@ pub fn evaluate_writeback_audit(edge: &CausalMemoryEdge) -> (bool, &'static str,
     };
     if edge.attribution_verdict != AttributionVerdict::Attributed {
         let reason = match edge.attribution_verdict {
-            AttributionVerdict::Confounded => "REJECTED · CONFOUNDED",
-            AttributionVerdict::NoEntry => "REJECTED · NO_ENTRY",
-            AttributionVerdict::Attributed => "ATTRIBUTED",
+            AttributionVerdict::Confounded => "Rejected: confounded",
+            AttributionVerdict::NoEntry => "Rejected: no entry",
+            AttributionVerdict::Attributed => "Attributed",
         };
         return (false, reason, le);
     }
@@ -40,17 +40,17 @@ pub fn evaluate_writeback_audit(edge: &CausalMemoryEdge) -> (bool, &'static str,
         || le.root_cause.is_empty()
         || le.splitter_rule_update.is_empty()
     {
-        return (false, "REJECTED · INCOMPLETE LEARNING_EDGE", le);
+        return (false, "Rejected: incomplete learning edge", le);
     }
     if !is_protected_invariant(edge)
         && edge.utility_score < animus_protocol::ai_memory::DEFAULT_FEDERATED_MIN_UTILITY
     {
-        return (false, "REJECTED · UTILITY < 0.50", le);
+        return (false, "Rejected: utility < 0.50", le);
     }
     if edge.promoted_to_federated {
-        (true, "ATTRIBUTED · PROMOTED", le)
+        (true, "Attributed: promoted", le)
     } else {
-        (true, "ATTRIBUTED · ELIGIBLE", le)
+        (true, "Attributed: eligible", le)
     }
 }
 
@@ -130,11 +130,22 @@ pub fn render_memory_inspector_view(state: &WorkbenchState, theme: &Theme) -> An
             .child(
                 div()
                     .text_xs()
+                    .text_color(theme.text_secondary)
+                    .child(if budget_ok {
+                        "KV-Cache locked"
+                    } else {
+                        "KV-Cache drift"
+                    }),
+            )
+            .child(meta_divider(theme))
+            .child(
+                div()
+                    .text_xs()
                     .text_color(theme.text_muted)
-                    .child(SharedString::from(format!(
-                        "KV-CACHE {} · {}",
-                        if budget_ok { "LOCKED" } else { "DRIFT" },
-                        truncate_middle(&frame.prefix_hash, 8, 6)
+                    .child(SharedString::from(truncate_middle(
+                        &frame.prefix_hash,
+                        8,
+                        6,
                     ))),
             ),
     );
@@ -184,7 +195,7 @@ fn render_l1_frame(state: &WorkbenchState, theme: &Theme, pct: f64, budget_ok: b
                                 pct
                             )),
                     )
-                    .child(meta_separator(theme))
+                    .child(meta_divider(theme))
                     .child(
                         div()
                             .text_xs()
@@ -209,20 +220,18 @@ fn render_l1_frame(state: &WorkbenchState, theme: &Theme, pct: f64, budget_ok: b
 
     for slot in &frame.slots {
         let prefix_tag = if slot.stable_prefix {
-            "PREFIX"
+            "Prefix"
         } else {
-            "DYNAMIC"
+            "Dynamic"
         };
         body = body.child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .px(px(12.0))
+                .px(px(4.0))
                 .py(px(10.0))
-                .rounded(px(RADIUS_SM))
-                .bg(theme.bg_surface)
-                .border_1()
+                .border_b_1()
                 .border_color(theme.border_subtle)
                 .min_w_0()
                 .child(
@@ -236,7 +245,7 @@ fn render_l1_frame(state: &WorkbenchState, theme: &Theme, pct: f64, budget_ok: b
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(px(8.0))
                                 .child(status_dot(if slot.stable_prefix {
                                     theme.accent
                                 } else {
@@ -244,18 +253,27 @@ fn render_l1_frame(state: &WorkbenchState, theme: &Theme, pct: f64, budget_ok: b
                                 }))
                                 .child(
                                     div()
+                                        .w(px(56.0))
+                                        .text_color(theme.text_muted)
+                                        .child(prefix_tag),
+                                )
+                                .child(
+                                    div()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text_primary)
-                                        .child(SharedString::from(format!(
-                                            "{prefix_tag} · {}",
-                                            slot.slot_id
-                                        ))),
+                                        .child(SharedString::from(slot.slot_id.clone())),
                                 ),
                         )
-                        .child(div().text_color(theme.text_muted).child(format!(
-                            "P{} · U={:.2} · {} B",
-                            slot.priority, slot.utility_score, slot.byte_len
-                        ))),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .text_color(theme.text_muted)
+                                .child(format!("P{}", slot.priority))
+                                .child(format!("U={:.2}", slot.utility_score))
+                                .child(format!("{} B", slot.byte_len)),
+                        ),
                 )
                 .child(
                     div()
@@ -280,9 +298,9 @@ fn render_l2_graph(state: &WorkbenchState, theme: &Theme) -> AnyElement {
             .tabular_nums()
             .text_color(theme.text_muted)
             .child(format!("Edges {}", graph.total_edges))
-            .child(meta_separator(theme))
+            .child(meta_divider(theme))
             .child(format!("Federated {}", graph.federated_edges))
-            .child(meta_separator(theme))
+            .child(meta_divider(theme))
             .child(format!("Avg Utility {:.2}", graph.avg_utility)),
     );
 
@@ -300,11 +318,9 @@ fn render_l2_graph(state: &WorkbenchState, theme: &Theme) -> AnyElement {
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .px(px(12.0))
+                .px(px(4.0))
                 .py(px(10.0))
-                .rounded(px(RADIUS_SM))
-                .bg(theme.bg_surface)
-                .border_1()
+                .border_b_1()
                 .border_color(theme.border_subtle)
                 .min_w_0()
                 .child(
@@ -318,7 +334,7 @@ fn render_l2_graph(state: &WorkbenchState, theme: &Theme) -> AnyElement {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(px(8.0))
                                 .child(status_dot(dot_c))
                                 .child(
                                     div()
@@ -327,15 +343,21 @@ fn render_l2_graph(state: &WorkbenchState, theme: &Theme) -> AnyElement {
                                         .child(SharedString::from(edge.edge_id.clone())),
                                 )
                                 .when(locked, |el| {
-                                    el.child(meta_separator(theme)).child(
-                                        div().text_color(theme.status_warn).child("INVARIANT LOCK"),
+                                    el.child(meta_divider(theme)).child(
+                                        div().text_color(theme.status_warn).child("Invariant lock"),
                                     )
                                 }),
                         )
-                        .child(div().text_color(theme.text_muted).child(format!(
-                            "U={:.2} · hits {} · prevented {}",
-                            edge.utility_score, edge.hit_count, edge.prevented_failures
-                        ))),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .text_color(theme.text_muted)
+                                .child(format!("U={:.2}", edge.utility_score))
+                                .child(format!("Hits {}", edge.hit_count))
+                                .child(format!("Prevented {}", edge.prevented_failures)),
+                        ),
                 )
                 .child(
                     div()
@@ -394,10 +416,15 @@ fn render_l3_skills(state: &WorkbenchState, theme: &Theme) -> AnyElement {
                                     .child(SharedString::from(skill.name.clone())),
                             ),
                     )
-                    .child(div().text_color(theme.text_muted).child(format!(
-                        "L{} · uses {}",
-                        skill.tier_loaded, skill.usage_count
-                    ))),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(format!("Tier L{}", skill.tier_loaded))
+                            .child(format!("Uses {}", skill.usage_count)),
+                    ),
             )
             .child(
                 div()
@@ -409,9 +436,10 @@ fn render_l3_skills(state: &WorkbenchState, theme: &Theme) -> AnyElement {
         if let Some(outline) = &skill.l1_outline {
             node = node.child(
                 div()
-                    .pl(px(10.0))
-                    .border_l_2()
-                    .border_color(theme.border_strong)
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(theme.bg_elevated)
                     .text_xs()
                     .text_color(theme.text_muted)
                     .child(SharedString::from(truncate_end(outline, 180))),
@@ -440,55 +468,62 @@ fn render_l4_gate(state: &WorkbenchState, theme: &Theme) -> AnyElement {
         } else {
             theme.status_err
         };
-        stream =
-            stream.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(theme.bg_surface)
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .border_l_2()
-                    .border_color(color)
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(status_dot(color))
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(color)
-                                            .child(verdict_label),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_color(theme.text_muted)
-                                    .child(SharedString::from(edge.edge_id.clone())),
-                            ),
-                    )
-                    .child(div().text_xs().text_color(theme.text_secondary).child(
-                        SharedString::from(format!(
-                            "failure_pattern: {} · root_cause: {} · splitter_rule: {}",
-                            truncate_end(&le.failure_pattern, 48),
-                            truncate_end(&le.root_cause, 48),
+        stream = stream.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .px(px(4.0))
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_xs()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(status_dot(color))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(color)
+                                        .child(verdict_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from(edge.edge_id.clone())),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(14.0))
+                        .text_xs()
+                        .text_color(theme.text_secondary)
+                        .child(SharedString::from(format!(
+                            "Symptom: {}",
+                            truncate_end(&le.failure_pattern, 48)
+                        )))
+                        .child(SharedString::from(format!(
+                            "Root cause: {}",
+                            truncate_end(&le.root_cause, 48)
+                        )))
+                        .child(SharedString::from(format!(
+                            "Rule: {}",
                             truncate_end(&le.splitter_rule_update, 48)
-                        )),
-                    )),
-            );
+                        ))),
+                ),
+        );
     }
     stream.into_any_element()
 }
@@ -534,22 +569,22 @@ mod tests {
             attribution_verdict: AttributionVerdict::NoEntry,
             promoted_to_federated: false,
         };
-        assert_eq!(evaluate_writeback_audit(&base).1, "REJECTED · NO_ENTRY");
+        assert_eq!(evaluate_writeback_audit(&base).1, "Rejected: no entry");
 
         base.attribution_verdict = AttributionVerdict::Attributed;
         assert_eq!(
             evaluate_writeback_audit(&base).1,
-            "REJECTED · UTILITY < 0.50"
+            "Rejected: utility < 0.50"
         );
 
         base.edge_id = "inv-protected".to_string();
         assert!(is_protected_invariant(&base));
-        assert_eq!(evaluate_writeback_audit(&base).1, "ATTRIBUTED · ELIGIBLE");
+        assert_eq!(evaluate_writeback_audit(&base).1, "Attributed: eligible");
 
         base.root_cause = "   ".to_string();
         assert_eq!(
             evaluate_writeback_audit(&base).1,
-            "REJECTED · INCOMPLETE LEARNING_EDGE"
+            "Rejected: incomplete learning edge"
         );
     }
 }

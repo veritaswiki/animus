@@ -3,7 +3,7 @@
  * 8-Chapter Textbook Syllabus, Panoramic Topology SVG, Architectural Pillars, Quick Start).
  */
 export const zhHome = Object.freeze({
-  "hero.kicker": "Animus · 开源 MIT OR Apache-2.0 · v0.4.1 · 官方门户与原理全书",
+  "hero.kicker": "Animus 开源运行时 (MIT / Apache-2.0) — v0.6.1",
   "hero.h1": "Animus：自进化多中心自主智能运行时",
   "hero.lead":
     "**Animus** 将内存安全（`#![forbid(unsafe_code)]`）的 **Rust** 控制内核、支持零停机**活体有丝分裂（Living Mitosis）**的 **Animus 多中心场**、**Animus 主权加密**（NSRP v1 / `noema-cipher/v1`）中继盲端到端加密、**四层认知记忆织物**、原生 **macOS** 与 **Android** 客户端，以及零公网端口的 **Cloudflare Workers** 边缘控制平面融为一体。",
@@ -20,35 +20,35 @@ export const zhHome = Object.freeze({
 
   "sec.platforms": "四端全平台官方分发矩阵",
   "sec.platformsSub": "同一 Animus 密码学身份横跨 Apple Silicon 桌面、原生 Android 手机、Linux/macOS 多合一内核与 Cloudflare 边缘控制面。",
-  "sec.platformsLink": "全部 SHA-256 校验发行版 →",
+  "sec.platformsLink": "全部 SHA-256 校验发行版",
 
-  "plat.macos.kicker": "01 · macOS APPLE SILICON",
+  "plat.macos.kicker": "macOS Apple Silicon",
   "plat.macos.title": "原生 Metal GPU 桌面客户端",
   "plat.macos.desc": "零 CGO **MyGo** Metal GPU 桌面壳，内置 Tier 1 声明式卡片、`Untrusted` 隔离沙箱微应用，并经 `codesign --verify --deep --strict` 严格验签。",
   "plat.macos.s1": "双通道物理隔离：`wiki.veritas.animus`（stable）/ `.dev`",
   "plat.macos.s2": "保留 `/Applications/Animus.prev.app` 秒级 N-1 原子回滚",
-  "plat.macos.link": "安装 macOS 正式版 →",
+  "plat.macos.link": "安装 macOS 正式版",
 
-  "plat.android.kicker": "02 · ANDROID 原生客户端",
+  "plat.android.kicker": "Android 原生客户端",
   "plat.android.title": "Kotlin + Jetpack Compose 客户端",
   "plat.android.desc": "轻量原生 **Kotlin + Jetpack Compose Material 3** 安卓客户端（API 26–35），共享跨语言黄金契约，支持 `stable`/`dev` 双通道与完整 Animus 多中心场管控。",
   "plat.android.s1": "4 大高信噪比主页：对话 · 多中心场 · 上下文 · 设置",
   "plat.android.s2": "90/10 深浅双主题 + 运行期即时中英切换",
-  "plat.android.link": "获取 Android APK →",
+  "plat.android.link": "获取 Android APK",
 
-  "plat.kernel.kicker": "03 · LINUX & macOS 内核",
+  "plat.kernel.kicker": "Linux & macOS 内核",
   "plat.kernel.title": "Route A 多合一 Rust 运行时",
   "plat.kernel.desc": "单二进制 **Route A 多合一**（`animus` + `animus-daemon -> animus`）搭配独立零异步 `1.36 ms` `animus-hook`，提供 `zstd -19` 归档与 CycloneDX 1.5 SBOM。",
   "plat.kernel.s1": "`#![forbid(unsafe_code)]` + 内核 `peer_cred()` UDS 鉴权",
   "plat.kernel.s2": "多 ACP 6 大引擎隔离调度与活体有丝分裂监管器",
-  "plat.kernel.link": "安装 Linux / CLI 内核 →",
+  "plat.kernel.link": "安装 Linux / CLI 内核",
 
-  "plat.edge.kicker": "04 · 全球边缘控制平面",
+  "plat.edge.kicker": "全球边缘控制平面",
   "plat.edge.title": "Cloudflare Workers 中继盲控制中心",
   "plat.edge.desc": "基于 WebSocket 休眠与 SQLite Durable Objects 的零端口内网穿透，以 `relayBlind: true` 原样透传 **Animus 主权加密**（`noema-cipher/v1`）密文信封。",
   "plat.edge.s1": "74.94 KiB SPA + Google A2A v1.0.1 + 受控人工 EdDSA 审批",
   "plat.edge.s2": "仓库零个人配置；通过 `deploy-cf.mjs` 一键自托管",
-  "plat.edge.link": "打开在线控制台 →",
+  "plat.edge.link": "打开在线控制台",
 
   "sec.textbook": "8 章完整计算机系统教科书全书",
   "sec.textbookSub": "《Animus 原理全书》：每章均含形式化定义、定理不变量证明、带实测数值的演算案例与定制双语架构图。",

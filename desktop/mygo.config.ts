@@ -15,7 +15,7 @@ export default ({ command }: { command: string }) => {
 
   const isDev = rawChannel === "dev" || (rawChannel === "" && command === "dev");
   const channel = isDev ? "dev" : "stable";
-  const version = process.env.ANIMUS_VERSION ?? (isDev ? "0.6.0-dev.1" : "0.6.0");
+  const version = process.env.ANIMUS_VERSION ?? (isDev ? "0.6.1-dev.1" : "0.6.1");
   const publicKey = (process.env.ANIMUS_UPDATER_PUBLIC_KEY ?? "").trim();
 
   return {

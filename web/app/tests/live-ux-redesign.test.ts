@@ -158,26 +158,27 @@ class MiniEl {
   }
 }
 
-test("Visual Redesign Tokens: Warm Paper / Deep Obsidian palette, 3-size body scale & zero ALL CAPS", () => {
+test("Visual Redesign Tokens: Swiss/Operate Obsidian Dark & Warm Ceramic Light SSOT, 3-size body scale & zero ALL CAPS", () => {
+  const tokensCss = readFileSync(resolve(PUBLIC_DIR, "../../shared/tokens.css"), "utf8");
   const stylesCss = readFileSync(resolve(PUBLIC_DIR, "styles.css"), "utf8");
   const workbenchCss = readFileSync(resolve(PUBLIC_DIR, "workbench.css"), "utf8");
   const streamCss = readFileSync(resolve(PUBLIC_DIR, "stream.css"), "utf8");
 
-  // Warm Paper & Deep Obsidian exact tokens
-  assert.ok(stylesCss.includes("#f7f6f2"), "Light canvas #F7F6F2 required");
-  assert.ok(stylesCss.includes("#efece6"), "Light rail #EFECE6 required");
-  assert.ok(stylesCss.includes("#e2dfd7"), "Light hairline #E2DFD7 required");
-  assert.ok(stylesCss.includes("#161615"), "Light primary ink #161615 required");
-  assert.ok(stylesCss.includes("#62605a"), "Light secondary ink #62605A required");
-  assert.ok(stylesCss.includes("#1d4ed8"), "Light accent #1D4ED8 required");
+  // Warm Ceramic Light & Swiss/Operate Obsidian Dark exact SSOT tokens
+  assert.ok(tokensCss.includes("#f6f4ef"), "Light canvas #f6f4ef required");
+  assert.ok(tokensCss.includes("#efece5"), "Light rail #efece5 required");
+  assert.ok(tokensCss.includes("#dfdbd1"), "Light hairline #dfdbd1 required");
+  assert.ok(tokensCss.includes("#0f172a"), "Primary slate ink / dark canvas #0f172a required");
+  assert.ok(tokensCss.includes("#475569"), "Light secondary ink #475569 required");
+  assert.ok(tokensCss.includes("#166534"), "Light accent #166534 required");
 
-  assert.ok(stylesCss.includes("#111110"), "Dark canvas #111110 required");
-  assert.ok(stylesCss.includes("#181816"), "Dark surface #181816 required");
-  assert.ok(stylesCss.includes("#22221f"), "Dark hover #22221F required");
-  assert.ok(stylesCss.includes("#282824"), "Dark hairline #282824 required");
-  assert.ok(stylesCss.includes("#eeede8"), "Dark ivory ink #EEEDE8 required");
-  assert.ok(stylesCss.includes("#9b9991"), "Dark secondary ink #9B9991 required");
-  assert.ok(stylesCss.includes("#4f8cff"), "Dark accent #4F8CFF required");
+  assert.ok(tokensCss.includes("#162032"), "Dark surface #162032 required");
+  assert.ok(tokensCss.includes("#1e293b"), "Dark rail #1e293b required");
+  assert.ok(tokensCss.includes("#263449"), "Dark hover #263449 required");
+  assert.ok(tokensCss.includes("#263347"), "Dark hairline #263347 required");
+  assert.ok(tokensCss.includes("#f8fafc"), "Dark ivory ink #f8fafc required");
+  assert.ok(tokensCss.includes("#94a3b8"), "Dark secondary ink #94a3b8 required");
+  assert.ok(tokensCss.includes("#22c55e"), "Dark accent #22c55e required");
 
   // 3-size body discipline: 15px (0.9375rem) body, 13px (0.8125rem) secondary UI
   assert.ok(stylesCss.includes("--text-body: 0.9375rem;"));

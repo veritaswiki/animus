@@ -14,7 +14,8 @@ use crate::components::card_renderer::render_card_schema;
 use crate::state::{ApprovalActionKind, QueuedDecisionStatus, WorkbenchState};
 use crate::text_util::{truncate_diff_line, truncate_middle, MAX_DIFF_INLINE_CHARS};
 use crate::theme::{
-    meta_separator, pulsing_dot, status_dot, zero_shift_row, TabularNumsExt, Theme, RADIUS_SM,
+    empty_state, meta_divider, pulsing_dot, section_heading, status_dot, zero_shift_row,
+    TabularNumsExt, Theme, RADIUS_SM,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,17 +88,13 @@ pub fn render_approvals_diff_view(state: &WorkbenchState, theme: &Theme) -> AnyE
         .min_w_0();
 
     let mut queue_sec = div().flex().flex_col().gap(px(4.0)).child(
-        div()
-            .px(px(8.0))
-            .py(px(4.0))
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .tabular_nums()
-            .text_color(theme.text_muted)
-            .child(format!(
-                "HITL APPROVALS ({})",
-                state.pending_approvals_count()
-            )),
+        section_heading(
+            theme,
+            format!("Pending Approvals ({})", state.pending_approvals_count()),
+        )
+        .px(px(8.0))
+        .py(px(4.0))
+        .tabular_nums(),
     );
 
     for rec in &state.snapshot.approvals {
@@ -141,7 +138,7 @@ pub fn render_approvals_diff_view(state: &WorkbenchState, theme: &Theme) -> AnyE
                         .text_xs()
                         .text_color(theme.text_muted)
                         .child(SharedString::from(rec.challenge.approval_id.clone()))
-                        .child(meta_separator(theme))
+                        .child(meta_divider(theme))
                         .child(format!("{:?}", rec.status)),
                 ),
         );
@@ -158,18 +155,25 @@ pub fn render_approvals_diff_view(state: &WorkbenchState, theme: &Theme) -> AnyE
         .child(
             div()
                 .px(px(8.0))
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .truncate()
-                .child(SharedString::from(format!(
-                    "WORKSPACE · {}",
-                    if ws.branch.is_empty() {
-                        "non-git"
-                    } else {
-                        &ws.branch
-                    }
-                ))),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(section_heading(theme, "Workspace"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .truncate()
+                        .child(SharedString::from(
+                            if ws.branch.is_empty() {
+                                "non-git"
+                            } else {
+                                &ws.branch
+                            }
+                            .to_string(),
+                        )),
+                ),
         );
 
     for f in &ws.files {
@@ -267,7 +271,7 @@ pub fn render_approvals_diff_view(state: &WorkbenchState, theme: &Theme) -> AnyE
                                 .tabular_nums()
                                 .text_color(theme.text_muted)
                                 .child(SharedString::from(ch.action.clone()))
-                                .child(meta_separator(theme))
+                                .child(meta_divider(theme))
                                 .child(SharedString::from(format!(
                                     "sha256 {}",
                                     truncate_middle(&ch.diff_sha256, 8, 6)
@@ -389,6 +393,12 @@ pub fn render_approvals_diff_view(state: &WorkbenchState, theme: &Theme) -> AnyE
             );
         }
         right = right.child(diff_box);
+    } else {
+        right = right.child(empty_state(
+            theme,
+            "No pending approval selected",
+            "Select an item from the queue or run a gated command via ⌘K.",
+        ));
     }
 
     // Native GPUI Tier 1 CardSchema renderer preview

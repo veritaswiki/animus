@@ -14,7 +14,10 @@ use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedSt
 
 use crate::state::WorkbenchState;
 use crate::text_util::{format_compact_count, truncate_end};
-use crate::theme::{meta_separator, status_dot, zero_shift_row, TabularNumsExt, Theme, RADIUS_SM};
+use crate::theme::{
+    empty_state, meta_divider, section_heading, status_dot, zero_shift_row, TabularNumsExt, Theme,
+    RADIUS_SM,
+};
 
 pub fn provider_short_label(provider: AcpProviderKind) -> &'static str {
     match provider {
@@ -45,13 +48,13 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
         .flex_col()
         .gap(px(4.0))
         .child(
-            div()
-                .px(px(8.0))
-                .py(px(4.0))
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .child(format!("ACP SESSIONS ({})", state.snapshot.sessions.len())),
+            section_heading(
+                theme,
+                format!("ACP Sessions ({})", state.snapshot.sessions.len()),
+            )
+            .px(px(8.0))
+            .py(px(4.0))
+            .tabular_nums(),
         );
 
     for sess in &state.snapshot.sessions {
@@ -91,14 +94,12 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(8.0))
                         .text_xs()
                         .tabular_nums()
                         .text_color(theme.text_muted)
                         .child(provider_short_label(sess.provider))
-                        .child(meta_separator(theme))
-                        .child(format!("T{}", sess.turn))
-                        .child(meta_separator(theme))
+                        .child(format!("Turn {}", sess.turn))
                         .child(format!("{:.0}%", util * 100.0)),
                 ),
         );
@@ -141,14 +142,14 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                                         .unwrap_or_else(|| sess.session_id.clone()),
                                 )),
                         )
-                        .child(meta_separator(theme))
+                        .child(meta_divider(theme))
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(theme.accent)
                                 .child(provider_short_label(sess.provider)),
                         )
-                        .child(meta_separator(theme))
+                        .child(meta_divider(theme))
                         .child(
                             div()
                                 .text_xs()
@@ -159,15 +160,15 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                 )
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
                         .text_xs()
                         .tabular_nums()
                         .text_color(theme.text_muted)
                         .flex_shrink_0()
-                        .child(format!(
-                            "Mesh: {} hosts · {} agents",
-                            state.snapshot.mesh_hosts.online_hosts,
-                            state.snapshot.mesh_hosts.total_agents
-                        )),
+                        .child(format!("{} hosts", state.snapshot.mesh_hosts.online_hosts))
+                        .child(format!("{} agents", state.snapshot.mesh_hosts.total_agents)),
                 ),
         );
 
@@ -204,7 +205,14 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                                     div()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text_primary)
-                                        .child(SharedString::from(format!("Thinking · {summary}"))),
+                                        .child("Thinking"),
+                                )
+                                .child(meta_divider(theme))
+                                .child(
+                                    div()
+                                        .text_color(theme.text_secondary)
+                                        .truncate()
+                                        .child(SharedString::from(summary.clone())),
                                 ),
                         )
                         .when(!stream.thinking_collapsed, |el| {
@@ -230,11 +238,11 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                     .flex_col()
                     .gap(px(4.0))
                     .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_muted)
-                            .child(format!("TOOL TIMELINE ({} steps)", stream.tool_steps.len())),
+                        section_heading(
+                            theme,
+                            format!("Tool Timeline ({} steps)", stream.tool_steps.len()),
+                        )
+                        .tabular_nums(),
                     );
                 for step in &stream.tool_steps {
                     let sc = match step.status.as_str() {
@@ -283,24 +291,49 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
         }
 
         for msg in &sess.messages {
+            let role_label = if msg.role == "user" {
+                "Operator"
+            } else {
+                "Agent"
+            };
+            let role_dot = if msg.role == "user" {
+                theme.accent
+            } else {
+                theme.status_info
+            };
             timeline = timeline.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(3.0))
-                    .pl(px(10.0))
-                    .border_l_2()
-                    .border_color(if msg.role == "user" {
-                        theme.accent
-                    } else {
-                        theme.border_strong
-                    })
+                    .gap(px(4.0))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(theme.border_subtle)
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
                             .text_xs()
                             .tabular_nums()
-                            .text_color(theme.text_muted)
-                            .child(format!("{} · T{}", msg.role.to_uppercase(), msg.turn)),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(status_dot(role_dot))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text_secondary)
+                                            .child(role_label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.text_muted)
+                                    .child(format!("Turn {}", msg.turn)),
+                            ),
                     )
                     .child(
                         div()
@@ -321,9 +354,9 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
             .gap(px(8.0));
         for host in &state.snapshot.mesh_hosts.hosts {
             let transport = match host.transport {
-                MeshTransportKind::Local => "LOCAL",
-                MeshTransportKind::RelayWs => "RELAY WS",
-                MeshTransportKind::DirectA2a => "DIRECT A2A",
+                MeshTransportKind::Local => "Local",
+                MeshTransportKind::RelayWs => "Relay WS",
+                MeshTransportKind::DirectA2a => "Direct A2A",
             };
             let ready_agents = host
                 .agents
@@ -353,9 +386,9 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                             .text_color(theme.text_primary)
                             .child(SharedString::from(host.hostname.clone())),
                     )
-                    .child(meta_separator(theme))
+                    .child(meta_divider(theme))
                     .child(div().text_color(theme.text_muted).child(transport))
-                    .child(meta_separator(theme))
+                    .child(meta_divider(theme))
                     .child(
                         div()
                             .text_color(theme.text_secondary)
@@ -402,14 +435,23 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                                         },
                                     )),
                             )
-                            .child(div().text_xs().text_color(theme.text_secondary).child(
-                                format!(
-                                    "in {} · out {} · cache {:.0}%",
-                                    format_compact_count(sess.meter.input_tokens),
-                                    format_compact_count(sess.meter.output_tokens),
-                                    cache_pct
-                                ),
-                            )),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(12.0))
+                                    .text_xs()
+                                    .text_color(theme.text_secondary)
+                                    .child(format!(
+                                        "In {}",
+                                        format_compact_count(sess.meter.input_tokens)
+                                    ))
+                                    .child(format!(
+                                        "Out {}",
+                                        format_compact_count(sess.meter.output_tokens)
+                                    ))
+                                    .child(format!("Cache {:.0}%", cache_pct)),
+                            ),
                     )
                     .child(
                         div()
@@ -420,7 +462,7 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                                 theme.text_muted
                             })
                             .child(if sess.meter.rollover_recommended {
-                                "ROLLOVER RECOMMENDED (>=85%)"
+                                "Rollover recommended (>=85%)"
                             } else {
                                 "Rollover threshold: 85%"
                             }),
@@ -447,6 +489,12 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
             );
 
         center = center.child(timeline).child(meter_dock);
+    } else {
+        center = center.child(div().p(px(16.0)).child(empty_state(
+            theme,
+            "No active ACP session",
+            "Press ⌘K to start or connect a multi-agent session.",
+        )));
     }
 
     div()

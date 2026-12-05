@@ -78,9 +78,9 @@ export const messages = Object.freeze({
   "chat.previewArtifact": "Preview",
   "chat.openInPanel": "Open in panel",
 
-  "composer.placeholderPrompt": "Ask anything, delegate a task, or press ⌘K for commands...",
-  "composer.placeholderPromptMobile": "Ask anything or delegate a task...",
-  "composer.placeholderSteer": "Send mid-turn guidance to redirect the active run...",
+  "composer.placeholderPrompt": "Ask anything, delegate a task, or press ⌘K for commands…",
+  "composer.placeholderPromptMobile": "Ask anything or delegate a task…",
+  "composer.placeholderSteer": "Send mid-turn guidance to redirect the active run…",
   "composer.send": "Send",
   "composer.hostAria": "Select target host",
   "composer.agentAria": "Select assistant runtime",
@@ -221,7 +221,7 @@ export const messages = Object.freeze({
 
   "approvals.heading": "Pending Approvals",
   "approvals.empty": "All clear. Guarded file edits and deployment approvals will appear here.",
-  "approvals.notePlaceholder": "Optional review note...",
+  "approvals.notePlaceholder": "Optional review note…",
   "approvals.approve": "Approve",
   "approvals.reject": "Deny",
   "approvals.hotReload": "Apply Hot Reload",
@@ -256,7 +256,7 @@ export const messages = Object.freeze({
   "artifact.close": "Close",
 
   "settings.title": "Settings",
-  "settings.searchPlaceholder": "Search settings...",
+  "settings.searchPlaceholder": "Search settings…",
   "settings.searchAria": "Search settings",
   "settings.noResults": "No matching settings for \"{query}\".",
   "settings.close": "Done",
@@ -304,10 +304,10 @@ export const messages = Object.freeze({
   "settings.federateSource": "Source host",
   "settings.federateTarget": "Target host",
   "settings.federatePrompt": "Task prompt",
-  "settings.federatePlaceholder": "Delegate a task to another connected host...",
+  "settings.federatePlaceholder": "Delegate a task to another connected host…",
   "settings.federateRun": "Run delegation",
 
-  "cmd.placeholder": "Type a command or search sessions, hosts, actions...",
+  "cmd.placeholder": "Type a command or search sessions, hosts, actions…",
   "cmd.aria": "Command palette",
   "cmd.empty": "No matching commands.",
   "cmd.groupSessions": "Sessions & Work Units",
@@ -360,7 +360,7 @@ export const messages = Object.freeze({
   "banner.actionFailed": "Action failed (HTTP {status})",
 
   "demo.stressActive": "Stress test active",
-  "demo.streamStarted": "Streaming demonstration in progress...",
+  "demo.streamStarted": "Streaming demonstration in progress…",
   "demo.rolloverSummary": "Working context rolled over cleanly with zero lost goals.",
   "demo.approvalRecorded": "Approval decision recorded ({decision}) for {id}.",
   "demo.opsDispatched": "Dispatched {op} to {host}.",
