@@ -32,6 +32,7 @@ pub mod mcp_gateway;
 pub mod memory;
 pub mod noema;
 pub mod profile;
+pub mod resilience;
 pub mod secret_proxy;
 pub mod self_improve;
 
@@ -45,6 +46,29 @@ use animus_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub use error::CoreError;
+
+/// Explicit scope for atomic rollbacks (eliminates invalid `(config_only=true, genes_only=true)` state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RollbackScope {
+    All,
+    ConfigOnly,
+    GenesOnly,
+}
+
+impl RollbackScope {
+    /// Converts legacy boolean flags to an explicit [`RollbackScope`], rejecting contradictory flags.
+    pub fn from_flags(config_only: bool, genes_only: bool) -> Result<Self, CoreError> {
+        match (config_only, genes_only) {
+            (false, false) => Ok(Self::All),
+            (true, false) => Ok(Self::ConfigOnly),
+            (false, true) => Ok(Self::GenesOnly),
+            (true, true) => Err(CoreError::ValidationFailed(vec![
+                "config_only and genes_only cannot both be true".to_string(),
+            ])),
+        }
+    }
+}
 
 /// Unified result returned by [`CoreRuntime::rollback_atomic`] across both `animus-daemon`
 /// (`ops.rollback`) and `animus` CLI (`animus rollback`).
@@ -119,28 +143,30 @@ impl CoreRuntime {
         Ok(report.revert_rate)
     }
 
-    /// Executes an atomic channel-scoped rollback across the Harness² CAS [`gene_store::GeneStore`]
-    /// and/or `<profile_dir>/backups/config-*.toml` snapshots.
+    /// Executes a Saga-compensated atomic channel-scoped rollback across the Harness² CAS
+    /// [`gene_store::GeneStore`] and/or `<profile_dir>/backups/config-*.toml` snapshots.
     ///
-    /// Fails closed with [`CoreError::RollbackUnavailable`] if neither target can be restored.
-    pub fn rollback_atomic(
+    /// If gene rollback succeeds and a required config rollback fails, compensates by restoring
+    /// the prior gene HEAD so the profile is never left split-brained.
+    pub fn rollback_with_scope(
         &self,
         target_hash: Option<&str>,
         config_backup: Option<&str>,
-        config_only: bool,
-        genes_only: bool,
+        scope: RollbackScope,
     ) -> Result<AtomicRollbackReport, CoreError> {
-        let want_genes = !config_only;
-        let want_config = !genes_only;
+        let want_genes = matches!(scope, RollbackScope::All | RollbackScope::GenesOnly);
+        let want_config = matches!(scope, RollbackScope::All | RollbackScope::ConfigOnly);
 
+        let mut previous_gene_head: Option<String> = None;
         let mut gene_rollback = None;
         let mut gene_skipped_reason = None;
         if want_genes {
             let store = self.open_gene_store()?;
+            previous_gene_head = store.head().ok().flatten().map(|m| m.tree_hash);
             match store.rollback(target_hash) {
                 Ok(res) => gene_rollback = Some(res),
                 Err(err) => {
-                    if genes_only || target_hash.is_some() {
+                    if scope == RollbackScope::GenesOnly || target_hash.is_some() {
                         return Err(err);
                     }
                     gene_skipped_reason = Some(err.to_string());
@@ -158,7 +184,15 @@ impl CoreRuntime {
             match cfg_res {
                 Ok(path) => config_restored_from = Some(path),
                 Err(err) => {
-                    if config_only || config_backup.is_some() {
+                    if scope == RollbackScope::ConfigOnly || config_backup.is_some() {
+                        // Saga compensation: restore previous gene HEAD if Step 1 mutated it.
+                        if gene_rollback.is_some() {
+                            if let (Ok(store), Some(prev_head)) =
+                                (self.open_gene_store(), previous_gene_head.as_deref())
+                            {
+                                let _ = store.rollback(Some(prev_head));
+                            }
+                        }
                         return Err(err);
                     }
                     config_skipped_reason = Some(err.to_string());
@@ -182,6 +216,18 @@ impl CoreRuntime {
             config_restored_from,
             config_skipped_reason,
         })
+    }
+
+    /// Backwards-compatible wrapper around [`Self::rollback_with_scope`].
+    pub fn rollback_atomic(
+        &self,
+        target_hash: Option<&str>,
+        config_backup: Option<&str>,
+        config_only: bool,
+        genes_only: bool,
+    ) -> Result<AtomicRollbackReport, CoreError> {
+        let scope = RollbackScope::from_flags(config_only, genes_only)?;
+        self.rollback_with_scope(target_hash, config_backup, scope)
     }
 
     /// Opens this runtime's channel-isolated Harness² CAS [`gene_store::GeneStore`].

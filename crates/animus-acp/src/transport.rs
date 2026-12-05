@@ -36,10 +36,13 @@ pub trait AcpTransportFactory: Send + Sync {
     async fn create(&self, config: &AcpProcessConfig) -> Result<Arc<dyn AcpTransport>, AcpError>;
 }
 
+/// Bounded channel capacity for ACP subprocess stdout frames (propagates OS pipe backpressure).
+pub const ACP_STDOUT_CHANNEL_CAPACITY: usize = 256;
+
 /// Real subprocess stdio transport launching `agy acp --stdio ...`.
 pub struct StdioAcpTransport {
     stdin: Mutex<Option<ChildStdin>>,
-    incoming_rx: Mutex<mpsc::UnboundedReceiver<Result<serde_json::Value, AcpError>>>,
+    incoming_rx: Mutex<mpsc::Receiver<Result<serde_json::Value, AcpError>>>,
     child: Mutex<Option<Child>>,
     alive: Arc<AtomicBool>,
 }
@@ -80,9 +83,9 @@ impl StdioAcpTransport {
         let stderr = child.stderr.take();
 
         let alive = Arc::new(AtomicBool::new(true));
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(ACP_STDOUT_CHANNEL_CAPACITY);
 
-        // Drain stdout NDJSON lines into channel.
+        // Drain stdout NDJSON lines into bounded channel (backpressure propagates to child pipe).
         let alive_stdout = Arc::clone(&alive);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -95,7 +98,7 @@ impl StdioAcpTransport {
                         }
                         match serde_json::from_str::<serde_json::Value>(trimmed) {
                             Ok(val) => {
-                                if tx.send(Ok(val)).is_err() {
+                                if tx.send(Ok(val)).await.is_err() {
                                     break;
                                 }
                             }
@@ -110,9 +113,11 @@ impl StdioAcpTransport {
                     }
                     Err(err) => {
                         alive_stdout.store(false, Ordering::SeqCst);
-                        let _ = tx.send(Err(AcpError::Transport(format!(
-                            "ACP stdout read error: {err}"
-                        ))));
+                        let _ = tx
+                            .send(Err(AcpError::Transport(format!(
+                                "ACP stdout read error: {err}"
+                            ))))
+                            .await;
                         break;
                     }
                 }

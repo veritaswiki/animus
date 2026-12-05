@@ -187,6 +187,47 @@ pub enum QueueError {
     WindowExpired(String),
 }
 
+/// Game-Feel micro-feedback timing constants (Hitstop + Impact Frame + Coyote-Time).
+pub const DEFAULT_HITSTOP_MS: u64 = 48;
+pub const DEFAULT_IMPACT_FRAME_MS: u64 = 120;
+
+/// Deterministic Game-Feel feedback state for high-stakes actions (Approve/Reject/Mitosis/Spawn).
+///
+/// Honors reduced-motion preferences by collapsing timed animations to instant state changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedbackFxState {
+    pub hitstop_until_ms: u64,
+    pub impact_until_ms: u64,
+    pub impact_target_id: Option<String>,
+    pub reduced_motion: bool,
+}
+
+impl FeedbackFxState {
+    /// Triggers a crisp 48ms hitstop + 120ms high-contrast impact frame on `target_id`.
+    pub fn trigger_impact(&mut self, target_id: impl Into<String>, now_ms: u64) {
+        self.impact_target_id = Some(target_id.into());
+        if self.reduced_motion {
+            self.hitstop_until_ms = now_ms;
+            self.impact_until_ms = now_ms;
+        } else {
+            self.hitstop_until_ms = now_ms.saturating_add(DEFAULT_HITSTOP_MS);
+            self.impact_until_ms = now_ms.saturating_add(DEFAULT_IMPACT_FRAME_MS);
+        }
+    }
+
+    /// Returns `true` while the UI is in the brief 48ms confirmation hitstop lock.
+    pub const fn is_in_hitstop(&self, now_ms: u64) -> bool {
+        !self.reduced_motion && now_ms < self.hitstop_until_ms
+    }
+
+    /// Returns `true` while `target_id` should display the high-contrast impact frame.
+    pub fn is_impact_active(&self, target_id: &str, now_ms: u64) -> bool {
+        !self.reduced_motion
+            && now_ms < self.impact_until_ms
+            && self.impact_target_id.as_deref() == Some(target_id)
+    }
+}
+
 /// Optimistic approval queue with deterministic Coyote-Time undo window.
 #[derive(Debug, Clone)]
 pub struct OptimisticDecisionQueue {

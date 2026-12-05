@@ -43,12 +43,15 @@ interface SyncWaiter {
   timer: ReturnType<typeof setTimeout>;
 }
 
+const MAX_PENDING_SSE_WRITES = 64;
+
 interface SseStreamHandle {
   writer: WritableStreamDefaultWriter<Uint8Array>;
   binding: A2aBinding;
   rpcId: JsonRpcId;
   keepaliveTimer: ReturnType<typeof setInterval>;
   writeChain: Promise<void>;
+  pendingWrites: number;
   lastDeliveredSeq: number;
   closing: boolean;
   closed: boolean;
@@ -111,6 +114,12 @@ export class RelayBridge {
   private enqueueSseWrite(streamId: string, chunk: Uint8Array, onError?: () => void): void {
     const handle = this.sseStreams.get(streamId);
     if (!handle || handle.closing || handle.closed) return;
+    if (handle.pendingWrites >= MAX_PENDING_SSE_WRITES) {
+      onError?.();
+      this.closeSseStream(streamId);
+      return;
+    }
+    handle.pendingWrites += 1;
     handle.writeChain = handle.writeChain
       .then(async () => {
         if (handle.closed) return;
@@ -119,6 +128,9 @@ export class RelayBridge {
       .catch(() => {
         onError?.();
         this.closeSseStream(streamId);
+      })
+      .finally(() => {
+        handle.pendingWrites = Math.max(0, handle.pendingWrites - 1);
       });
   }
 
@@ -273,6 +285,7 @@ export class RelayBridge {
       rpcId,
       keepaliveTimer,
       writeChain: Promise.resolve(),
+      pendingWrites: 0,
       lastDeliveredSeq: replayedMaxSeq,
       closing: false,
       closed: false,

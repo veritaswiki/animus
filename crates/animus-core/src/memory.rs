@@ -186,11 +186,18 @@ impl GatedMemoryRouter {
         &self,
         query: &MemoryQuery,
     ) -> Result<Vec<MemoryRecord>, CoreError> {
-        let mut combined = Vec::new();
-        for provider in &self.providers {
+        if self.providers.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Concurrent fan-out across all MemoryProviders (eliminates N+1 sequential I/O latency)
+        // while preserving deterministic provider order in the combined output.
+        let mut join_set = tokio::task::JoinSet::new();
+        for (idx, provider) in self.providers.iter().enumerate() {
+            let provider = Arc::clone(provider);
             let mut per_query = query.clone();
-            if let Some(rule_cap) = provider.max_active_rules() {
-                per_query.limit = per_query.limit.min(rule_cap);
+            let rule_cap = provider.max_active_rules();
+            if let Some(cap) = rule_cap {
+                per_query.limit = per_query.limit.min(cap);
             }
             let byte_budget = match (query.max_bytes, provider.session_start_max_bytes()) {
                 (Some(a), Some(b)) => Some(a.min(b)),
@@ -198,24 +205,40 @@ impl GatedMemoryRouter {
             };
             per_query.max_bytes = byte_budget;
 
-            let mut records = provider.recall(&per_query).await?;
-            if let Some(rule_cap) = provider.max_active_rules() {
-                records.truncate(rule_cap);
-            }
-            if let Some(max_b) = byte_budget {
-                let mut used = 0usize;
-                let mut bounded = Vec::new();
-                for rec in records {
-                    let cost = rec.title.len() + rec.content.len();
-                    if used + cost > max_b && !bounded.is_empty() {
-                        break;
-                    }
-                    used += cost;
-                    bounded.push(rec);
+            join_set.spawn(async move {
+                let mut records = provider.recall(&per_query).await?;
+                if let Some(cap) = rule_cap {
+                    records.truncate(cap);
                 }
-                records = bounded;
+                if let Some(max_b) = byte_budget {
+                    let mut used = 0usize;
+                    let mut bounded = Vec::new();
+                    for rec in records {
+                        let cost = rec.title.len() + rec.content.len();
+                        if used + cost > max_b && !bounded.is_empty() {
+                            break;
+                        }
+                        used += cost;
+                        bounded.push(rec);
+                    }
+                    records = bounded;
+                }
+                Ok::<(usize, Vec<MemoryRecord>), CoreError>((idx, records))
+            });
+        }
+
+        let mut ordered: Vec<Option<Vec<MemoryRecord>>> = vec![None; self.providers.len()];
+        while let Some(joined) = join_set.join_next().await {
+            let (idx, recs) = joined
+                .map_err(|err| CoreError::MemoryError(format!("memory recall join error: {err}")))??;
+            if let Some(slot) = ordered.get_mut(idx) {
+                *slot = Some(recs);
             }
-            combined.extend(records);
+        }
+
+        let mut combined = Vec::new();
+        for recs in ordered.into_iter().flatten() {
+            combined.extend(recs);
         }
         Ok(combined)
     }

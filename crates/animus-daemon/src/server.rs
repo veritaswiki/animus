@@ -51,40 +51,21 @@ use crate::v02_routes::{
 };
 use crate::workspace_changes::get_workspace_changes;
 
-/// Builds the complete `animus-daemon` Axum router combining Control Plane MCP,
-/// Desktop/Web Control API, Agent Mesh, Hot-Reload, v0.2 Memory/Self-Improve,
-/// and Google A2A `v1.0.1` (JSON-RPC + HTTP+JSON+SSE).
-pub fn build_router(state: Arc<DaemonState>) -> Router {
+/// Control Plane HTTP router (probes, MCP control plane, ops, approvals, hot-reload, field control).
+pub fn control_plane_router() -> Router<Arc<DaemonState>> {
     Router::new()
         // Lightweight liveness & readiness probes
         .route("/healthz", get(get_healthz))
         .route("/readyz", get(get_readyz))
         // Control Plane Streamable HTTP MCP (hard capped <= 2 tools)
         .route("/mcp", post(handle_mcp_post).delete(handle_mcp_delete))
-        // Desktop / Web Control API
+        // Desktop / Web Control Plane API
         .route("/api/v1/health", get(get_health))
         .route("/api/v1/metrics", get(get_metrics))
         .route(
             "/api/v1/preferences",
             get(get_preferences).patch(patch_preferences),
         )
-        .route("/api/v1/sessions", get(list_sessions).post(create_session))
-        .route(
-            "/api/v1/sessions/{id}",
-            get(get_session).delete(delete_session),
-        )
-        .route("/api/v1/sessions/{id}/prompt", post(prompt_session))
-        .route("/api/v1/sessions/{id}/cancel", post(cancel_session))
-        .route("/api/v1/sessions/{id}/goal", post(post_session_goal))
-        .route("/api/v1/workspace/changes", get(get_workspace_changes))
-        .route(
-            "/api/v1/sessions/{id}/genui-mode",
-            patch(set_session_genui_mode).post(set_session_genui_mode),
-        )
-        .route("/api/v1/sessions/{id}/rollover", post(rollover_session))
-        .route("/api/v1/events", get(stream_events))
-        .route("/api/v1/artifacts/{id}", get(get_artifact))
-        .route("/api/v1/artifacts/{id}/action", post(post_artifact_action))
         .route(
             "/api/v1/approvals",
             get(list_approvals).post(create_approval),
@@ -107,16 +88,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         )
         // v0.2.0 Zero-Restart Hot Reload
         .route("/api/v1/hot-reload", post(post_hot_reload))
-        // v0.2.0 AI Cognitive Memory Fabric & Autonomous Self-Improve
-        .route("/api/v1/memory/frame", get(get_memory_frame))
-        .route("/api/v1/memory/graph", get(get_memory_graph))
-        .route("/api/v1/memory/decay", post(post_memory_decay))
-        .route(
-            "/api/v1/evolve/self-improve",
-            get(get_self_improve).post(post_self_improve),
-        )
-        // Animus Polycentric Field, Living Mitosis & Sovereign Cipher API
-        // (canonical `/api/v1/field/*` aliases + backwards-compatible `/api/v1/noema/*`)
+        // Animus Polycentric Field, Living Mitosis & Sovereign Cipher Control API
         .route("/api/v1/noema/topology", get(get_noema_topology))
         .route("/api/v1/noema/loci/spawn", post(post_noema_loci_spawn))
         .route(
@@ -151,6 +123,36 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/api/v1/field/mitosis", post(post_noema_mitosis))
         .route("/api/v1/field/handshake", post(post_noema_handshake))
         .route("/api/v1/field/envelopes", post(post_noema_envelopes))
+}
+
+/// Data Plane HTTP router (session prompts/streams, artifacts, memory, self-improve, A2A).
+pub fn data_plane_router() -> Router<Arc<DaemonState>> {
+    Router::new()
+        .route("/api/v1/sessions", get(list_sessions).post(create_session))
+        .route(
+            "/api/v1/sessions/{id}",
+            get(get_session).delete(delete_session),
+        )
+        .route("/api/v1/sessions/{id}/prompt", post(prompt_session))
+        .route("/api/v1/sessions/{id}/cancel", post(cancel_session))
+        .route("/api/v1/sessions/{id}/goal", post(post_session_goal))
+        .route("/api/v1/workspace/changes", get(get_workspace_changes))
+        .route(
+            "/api/v1/sessions/{id}/genui-mode",
+            patch(set_session_genui_mode).post(set_session_genui_mode),
+        )
+        .route("/api/v1/sessions/{id}/rollover", post(rollover_session))
+        .route("/api/v1/events", get(stream_events))
+        .route("/api/v1/artifacts/{id}", get(get_artifact))
+        .route("/api/v1/artifacts/{id}/action", post(post_artifact_action))
+        // v0.2.0 AI Cognitive Memory Fabric & Autonomous Self-Improve
+        .route("/api/v1/memory/frame", get(get_memory_frame))
+        .route("/api/v1/memory/graph", get(get_memory_graph))
+        .route("/api/v1/memory/decay", post(post_memory_decay))
+        .route(
+            "/api/v1/evolve/self-improve",
+            get(get_self_improve).post(post_self_improve),
+        )
         // Google A2A v1.0.1 Discovery + JSON-RPC 2.0 + HTTP+JSON+SSE
         .route("/.well-known/agent-card.json", get(get_agent_card))
         .route("/a2a", post(post_a2a_jsonrpc))
@@ -162,6 +164,13 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
             "/tasks/{id_or_action}",
             get(get_task_or_subscribe_http).post(post_task_action_http),
         )
+}
+
+/// Builds the complete `animus-daemon` Axum router by merging the isolated
+/// [`control_plane_router`] and [`data_plane_router`].
+pub fn build_router(state: Arc<DaemonState>) -> Router {
+    control_plane_router()
+        .merge(data_plane_router())
         .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),

@@ -26,11 +26,15 @@ use animus_core::evolution::EvolutionEngine;
 use animus_core::fs_util::{ensure_private_dir, write_private_file};
 use animus_core::gene_store::GeneStore;
 use animus_core::profile::list_config_backups;
+use animus_core::resilience::{
+    AdaptiveLimiter, AdmissionController, AuditHashChain, IdempotencyStore, LatencyHistogram,
+    DEFAULT_IDEMPOTENCY_CAPACITY, DEFAULT_IDEMPOTENCY_TTL,
+};
 use animus_core::self_improve::SelfImproveOrchestrator;
 use animus_core::CoreRuntime;
 use animus_protocol::{
-    AcpPermissionPolicy, Channel, ChannelSpec, DaemonStreamEvent, ProfileConfig, StreamResponse,
-    Task, TaskPushNotificationConfig, TaskState,
+    AcpPermissionPolicy, Channel, ChannelSpec, DaemonStreamEvent, FeatureEvaluator, ProfileConfig,
+    RedactionPipeline, StreamResponse, Task, TaskPushNotificationConfig, TaskState,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -168,6 +172,12 @@ pub struct DaemonState {
     pub active_external_cancels: RwLock<HashMap<String, watch::Sender<bool>>>,
     pub acp_permission_wait_timeout_ms: AtomicU64,
     pub ops_audit: RwLock<VecDeque<OpsAuditEntry>>,
+    pub ops_audit_chain: std::sync::Mutex<AuditHashChain>,
+    pub admission: AdmissionController,
+    pub adaptive_limiter: Arc<AdaptiveLimiter>,
+    pub latency_histogram: Arc<LatencyHistogram>,
+    pub feature_flags: StdRwLock<FeatureEvaluator>,
+    pub idempotency: std::sync::Mutex<IdempotencyStore>,
     pub mcp_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
     pub agent_card_cache: RwLock<HashMap<(String, bool), CachedAgentCard>>,
 }
@@ -274,6 +284,15 @@ impl DaemonState {
             active_external_cancels: RwLock::new(HashMap::new()),
             acp_permission_wait_timeout_ms: AtomicU64::new(DEFAULT_ACP_PERMISSION_WAIT_SECS * 1000),
             ops_audit: RwLock::new(VecDeque::new()),
+            ops_audit_chain: std::sync::Mutex::new(AuditHashChain::new()),
+            admission: AdmissionController::with_defaults(),
+            adaptive_limiter: AdaptiveLimiter::with_defaults(),
+            latency_histogram: Arc::new(LatencyHistogram::new()),
+            feature_flags: StdRwLock::new(FeatureEvaluator::with_defaults()),
+            idempotency: std::sync::Mutex::new(IdempotencyStore::new(
+                DEFAULT_IDEMPOTENCY_CAPACITY,
+                DEFAULT_IDEMPOTENCY_TTL,
+            )),
             mcp_sessions: RwLock::new(HashMap::new()),
             agent_card_cache: RwLock::new(HashMap::new()),
         });
@@ -390,36 +409,32 @@ impl DaemonState {
         }
     }
 
-    /// Appends an operational audit entry while enforcing [`MAX_OPS_AUDIT_ENTRIES`] and
-    /// persists a tamper-evident SHA-384 hash-chained record to `<profile>/audit/ops-audit.jsonl`.
-    pub async fn record_ops_audit(&self, entry: OpsAuditEntry) {
+    /// Appends an operational audit entry while enforcing [`MAX_OPS_AUDIT_ENTRIES`],
+    /// redacting PII/secrets via [`RedactionPipeline`], and persisting a true recursive
+    /// SHA-384 hash-chained record (monotonic `seq`, `prevHash -> entryHash`) to
+    /// `<profile>/audit/ops-audit.jsonl`.
+    pub async fn record_ops_audit(&self, mut entry: OpsAuditEntry) {
+        let (redacted_detail, _) = RedactionPipeline::redact_text(&entry.detail);
+        entry.detail = redacted_detail;
         let audit_path = self.spec.profile_dir.join("audit").join("ops-audit.jsonl");
+        let ts_rfc3339 = entry.timestamp.to_rfc3339();
         let chained = {
-            let mut audit = self.ops_audit.write().await;
-            let seq = audit.len() as u64 + 1;
-            let prev_seed = audit
-                .back()
-                .map(|prev| format!("{}|{}|{}", prev.timestamp.to_rfc3339(), prev.op, prev.detail))
-                .unwrap_or_else(|| "genesis".to_string());
-            let mut hasher = <sha2::Sha384 as sha2::Digest>::new();
-            sha2::Digest::update(&mut hasher, prev_seed.as_bytes());
-            sha2::Digest::update(&mut hasher, b"|");
-            sha2::Digest::update(&mut hasher, entry.timestamp.to_rfc3339().as_bytes());
-            sha2::Digest::update(&mut hasher, b"|");
-            sha2::Digest::update(&mut hasher, entry.op.as_bytes());
-            sha2::Digest::update(&mut hasher, b"|");
-            sha2::Digest::update(&mut hasher, entry.detail.as_bytes());
-            let digest = sha2::Digest::finalize(hasher);
-            let mut entry_hash = String::with_capacity(digest.len() * 2);
-            for byte in digest {
-                let _ = write!(&mut entry_hash, "{byte:02x}");
-            }
+            let digest = self
+                .ops_audit_chain
+                .lock()
+                .map(|mut chain| chain.append(&ts_rfc3339, &entry.op, &entry.detail))
+                .unwrap_or_else(|_| {
+                    let mut fallback = AuditHashChain::new();
+                    fallback.append(&ts_rfc3339, &entry.op, &entry.detail)
+                });
             let record = serde_json::json!({
-                "seq": seq,
+                "seq": digest.seq,
                 "hashAlg": "sha-384",
-                "entryHash": entry_hash,
+                "prevHash": digest.prev_hash_hex,
+                "entryHash": digest.entry_hash_hex,
                 "entry": &entry,
             });
+            let mut audit = self.ops_audit.write().await;
             audit.push_back(entry);
             while audit.len() > MAX_OPS_AUDIT_ENTRIES {
                 audit.pop_front();

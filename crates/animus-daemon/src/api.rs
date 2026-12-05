@@ -382,7 +382,8 @@ pub async fn stream_events(
         }
         Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
             tracing::warn!(skipped, "SSE subscriber lagged behind broadcast channel");
-            None
+            let payload = format!(r#"{{"skipped":{skipped}}}"#);
+            Some(Ok(Event::default().event("resync_required").data(payload)))
         }
     });
 

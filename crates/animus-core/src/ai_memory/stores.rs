@@ -77,6 +77,12 @@ impl CausalGraphStore {
             if raw.trim().is_empty() {
                 Vec::new()
             } else if let Ok(file) = serde_json::from_str::<CausalGraphFile>(&raw) {
+                if file.version > 1 {
+                    return Err(CoreError::MemoryError(format!(
+                        "unsupported causal graph schema version {} (max supported: 1)",
+                        file.version
+                    )));
+                }
                 file.edges
             } else {
                 serde_json::from_str::<Vec<CausalMemoryEdge>>(&raw)?

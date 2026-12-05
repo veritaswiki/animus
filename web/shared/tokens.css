@@ -36,9 +36,9 @@
   --warn-bg: light-dark(rgba(217, 119, 6, 0.11), rgba(251, 191, 36, 0.13));
   --ok-fg: light-dark(#166534, #4ade80);
   --ok-bg: light-dark(rgba(22, 101, 52, 0.10), rgba(74, 222, 128, 0.12));
-  --status-online: light-dark(#15803d, #4ade80);
+  --status-online: light-dark(#146c32, #4ade80);
   --status-online-ring: light-dark(rgba(21, 128, 61, 0.24), rgba(74, 222, 128, 0.26));
-  --status-offline: light-dark(#5f6674, #7c889c);
+  --status-offline: light-dark(#565d6a, #8a96aa);
   --code-bg: light-dark(#f1f0eb, #06070a);
   --code-fg: light-dark(#181a20, #e6ebf2);
   --code-bar-fg: light-dark(#525763, #9aa4b5);
@@ -109,6 +109,12 @@ time,
 @keyframes animus-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.38; }
+}
+
+@keyframes animus-impact-confirm {
+  0% { box-shadow: 0 0 0 0 var(--accent-ring); }
+  35% { box-shadow: 0 0 0 3px var(--accent-ring); }
+  100% { box-shadow: 0 0 0 0 transparent; }
 }
 
 @media (prefers-reduced-motion: reduce) {

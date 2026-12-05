@@ -377,6 +377,9 @@ impl RelayConnector {
             .attach_relay_sender(outbound_tx.clone())
             .await;
 
+        let mut last_inbound_at = tokio::time::Instant::now();
+        let pong_watchdog_limit = Duration::from_millis(effective_hb.saturating_mul(3).max(1_500));
+
         let disconnect_reason = loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -386,6 +389,13 @@ impl RelayConnector {
                     }
                 }
                 _ = heartbeat.tick() => {
+                    if last_inbound_at.elapsed() > pong_watchdog_limit {
+                        tracing::warn!(
+                            elapsed_ms = last_inbound_at.elapsed().as_millis() as u64,
+                            "relay pong watchdog expired; reconnecting half-open socket"
+                        );
+                        break Ok(DisconnectReason::RemoteClosed);
+                    }
                     // Cloudflare DO WebSocket Hibernation raw text `"ping"` -> `"pong"` (zero DO wakeup).
                     if ws_sink.send(WsMessage::Text("ping".into())).await.is_err() {
                         break Ok(DisconnectReason::RemoteClosed);
@@ -399,6 +409,7 @@ impl RelayConnector {
                 incoming = ws_source.next() => {
                     match incoming {
                         Some(Ok(WsMessage::Text(text))) => {
+                            last_inbound_at = tokio::time::Instant::now();
                             let s = text.as_str();
                             if s == "pong" {
                                 continue;
