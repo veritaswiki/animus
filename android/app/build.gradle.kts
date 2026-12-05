@@ -61,7 +61,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            val releaseSigning = signingConfigs.findByName("release")
+            val allowDebugSign = (findProperty("allowDebugSign") as? String)?.equals("true", ignoreCase = true) == true
+            if (releaseSigning != null) {
+                signingConfig = releaseSigning
+            } else if (allowDebugSign) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false

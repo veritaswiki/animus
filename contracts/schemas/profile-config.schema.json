@@ -41,15 +41,26 @@
           "type": "object",
           "additionalProperties": { "type": "string", "minLength": 1 },
           "default": {}
-        }
+        },
+        "permission_policy": {
+          "type": "string",
+          "enum": ["approval_required", "auto_accept_edits", "full_access"]
+        },
+        "prompt_idle_timeout_ms": { "type": "integer", "minimum": 1000 },
+        "prompt_max_timeout_ms": { "type": "integer", "minimum": 1000 }
       }
     },
     "genui": {
       "type": "object",
       "properties": {
-        "default_mode": { "type": "string", "enum": ["strict_genui", "compact", "plain"] },
-        "persist_html_in_transcript": { "type": "boolean", "const": false }
+        "mode": { "type": "string", "enum": ["strict_genui", "compact", "plain"] },
+        "persist_html_in_trajectory": { "type": "boolean", "const": false }
       }
-    }
+    },
+    "mcp": { "type": "object" },
+    "a2a": { "type": "object" },
+    "memory": { "type": "object" },
+    "evolution": { "type": "object" },
+    "security": { "type": "object" }
   }
 }

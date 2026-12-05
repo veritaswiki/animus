@@ -72,12 +72,14 @@ func (s *Studio) refreshWorkspaceChangesAsync(ctx context.Context) {
 		return
 	}
 	var sessID, cwd string
-	s.RunOnUI(func() {
+	if !s.RunOnUISync(ctx, func() {
 		sess := s.activeSession()
 		sessID = sess.ID
 		cwd = sess.Cwd
 		s.workspaceChangesLoading = true
-	})
+	}) {
+		return
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	s.fetchAndApplyWorkspaceChanges(reqCtx, sessID, cwd)

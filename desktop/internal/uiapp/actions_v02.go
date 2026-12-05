@@ -307,10 +307,10 @@ func (s *Studio) triggerMemoryDecay(dryRun bool) {
 			s.lastDecayReport = report
 			s.setNotice(ToneSuccess, i18n.T(loc, "notice.decay_complete",
 				report.EvaluatedEdges, report.PrunedEdges, report.PreservedInvariants))
+			if !dryRun {
+				s.refreshMemoryState()
+			}
 		})
-		if err == nil && !dryRun {
-			s.refreshMemoryState()
-		}
 	})
 }
 

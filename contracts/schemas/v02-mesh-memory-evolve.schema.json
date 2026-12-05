@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://example.com/schemas/v02-mesh-memory-evolve.v1.json",
+  "$id": "https://animus.wiki/schemas/v02-mesh-memory-evolve.v1.json",
   "title": "Animus v0.2.0 Mesh, AI Memory, Self-Improve & Hot-Reload Wire Contracts",
   "description": "Authoritative JSON Schema (Draft 2020-12) mirroring crates/animus-protocol/src/{mesh,ai_memory,self_improve,daemon_api}.rs.",
   "type": "object",

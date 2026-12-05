@@ -601,10 +601,12 @@ func (s *Studio) ensureLiveTicker() {
 			case <-ticker.C:
 				ticks++
 				stillActive := false
-				s.RunOnUI(func() {
+				if !s.RunOnUISync(tickCtx, func() {
 					s.tickSeq++
 					stillActive = s.hasActiveTurn()
-				})
+				}) {
+					return
+				}
 				if !stillActive {
 					return
 				}
