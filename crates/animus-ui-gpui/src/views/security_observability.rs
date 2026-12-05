@@ -83,37 +83,36 @@ pub fn render_security_observability_view(state: &WorkbenchState, theme: &Theme)
             cell = cell.border_l_1().border_color(theme.border_subtle);
         }
         posture_strip = posture_strip.child(
-            cell
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(status_dot(dot_c))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.text_muted)
-                                .truncate()
-                                .child(title),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .tabular_nums()
-                        .text_color(theme.text_primary)
-                        .truncate()
-                        .child(SharedString::from(headline)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.text_muted)
-                        .truncate()
-                        .child(sub),
-                ),
+            cell.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(status_dot(dot_c))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .truncate()
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .tabular_nums()
+                    .text_color(theme.text_primary)
+                    .truncate()
+                    .child(SharedString::from(headline)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .truncate()
+                    .child(sub),
+            ),
         );
     }
 

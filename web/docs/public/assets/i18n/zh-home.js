@@ -3,7 +3,7 @@
  * 8-Chapter Textbook Syllabus, Panoramic Topology SVG, Architectural Pillars, Quick Start).
  */
 export const zhHome = Object.freeze({
-  "hero.kicker": "Animus · 开源 MIT OR Apache-2.0 · v0.4.1 · 官方门户与原理全书",
+  "hero.kicker": "Animus 开源运行时 (MIT / Apache-2.0) — v0.6.1",
   "hero.h1": "Animus：自进化多中心自主智能运行时",
   "hero.lead":
     "**Animus** 将内存安全（`#![forbid(unsafe_code)]`）的 **Rust** 控制内核、支持零停机**活体有丝分裂（Living Mitosis）**的 **Animus 多中心场**、**Animus 主权加密**（NSRP v1 / `noema-cipher/v1`）中继盲端到端加密、**四层认知记忆织物**、原生 **macOS** 与 **Android** 客户端，以及零公网端口的 **Cloudflare Workers** 边缘控制平面融为一体。",

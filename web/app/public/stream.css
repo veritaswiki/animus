@@ -389,11 +389,11 @@
 #composer-thinking-btn {
   display: inline-block;
   text-align: left;
-  max-width: 148px;
+  max-width: 180px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex-shrink: 1;
+  flex-shrink: 0;
 }
 .dock-select-wrap {
   position: relative;

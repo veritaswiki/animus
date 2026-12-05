@@ -142,7 +142,11 @@ pub fn render_memory_inspector_view(state: &WorkbenchState, theme: &Theme) -> An
                 div()
                     .text_xs()
                     .text_color(theme.text_muted)
-                    .child(SharedString::from(truncate_middle(&frame.prefix_hash, 8, 6))),
+                    .child(SharedString::from(truncate_middle(
+                        &frame.prefix_hash,
+                        8,
+                        6,
+                    ))),
             ),
     );
 

@@ -92,11 +92,7 @@ pub fn render_card_block(block: &CardBlock, theme: &Theme) -> AnyElement {
                 Severity::Warning => theme.status_warn,
                 Severity::Error => theme.status_err,
             };
-            let mut badge_row = div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .flex_shrink_0();
+            let mut badge_row = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
             for b in badges {
                 badge_row = badge_row.child(
                     div()

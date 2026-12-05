@@ -383,73 +383,78 @@ pub fn render_dag_evolution_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
             .child(section_heading(theme, "Visual Blind-Audit Evidence"));
 
         if let Some(va) = state.snapshot.visual_audits.get(&run.run_id) {
-            audit_panel =
-                audit_panel
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .child(status_dot(if va.passed {
-                                theme.status_ok
-                            } else {
-                                theme.status_err
-                            }))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text_primary)
-                                    .child(SharedString::from(format!(
-                                        "{} @ {}",
-                                        va.reviewer_model, va.reasoning_level
-                                    ))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .tabular_nums()
-                            .text_color(theme.text_secondary)
-                            .child(SharedString::from(format!(
-                                "Viewports: {}",
-                                va.viewports.join(", ")
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .text_xs()
-                            .text_color(theme.text_secondary)
-                            .child(SharedString::from(format!("Themes: {}", va.themes.join("/"))))
-                            .child(SharedString::from(format!("Locales: {}", va.locales.join("/")))),
-                    )
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(RADIUS_SM))
-                            .bg(theme.bg_surface)
-                            .border_1()
-                            .border_color(theme.border_subtle)
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(10.0))
-                            .text_xs()
-                            .tabular_nums()
-                            .text_color(theme.text_primary)
-                            .child(format!("P0 {}", va.p0_count))
-                            .child(format!("P1 {}", va.p1_count))
-                            .child(format!("P2 {}", va.p2_count))
-                            .child(format!("Round {}/3", va.iteration_round))
-                            .child(format!(
-                                "break-ui: {}",
-                                if va.break_ui_checked { "Pass" } else { "Fail" }
-                            )),
-                    );
+            audit_panel = audit_panel
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_xs()
+                        .child(status_dot(if va.passed {
+                            theme.status_ok
+                        } else {
+                            theme.status_err
+                        }))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text_primary)
+                                .child(SharedString::from(format!(
+                                    "{} @ {}",
+                                    va.reviewer_model, va.reasoning_level
+                                ))),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .tabular_nums()
+                        .text_color(theme.text_secondary)
+                        .child(SharedString::from(format!(
+                            "Viewports: {}",
+                            va.viewports.join(", ")
+                        ))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .text_xs()
+                        .text_color(theme.text_secondary)
+                        .child(SharedString::from(format!(
+                            "Themes: {}",
+                            va.themes.join("/")
+                        )))
+                        .child(SharedString::from(format!(
+                            "Locales: {}",
+                            va.locales.join("/")
+                        ))),
+                )
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(RADIUS_SM))
+                        .bg(theme.bg_surface)
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.0))
+                        .text_xs()
+                        .tabular_nums()
+                        .text_color(theme.text_primary)
+                        .child(format!("P0 {}", va.p0_count))
+                        .child(format!("P1 {}", va.p1_count))
+                        .child(format!("P2 {}", va.p2_count))
+                        .child(format!("Round {}/3", va.iteration_round))
+                        .child(format!(
+                            "break-ui: {}",
+                            if va.break_ui_checked { "Pass" } else { "Fail" }
+                        )),
+                );
         } else {
             audit_panel = audit_panel.child(
                 div()

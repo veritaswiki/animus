@@ -390,12 +390,7 @@ impl AnimusWorkbenchApp {
                                 .text_color(theme.text_secondary)
                                 .child("Inspector"),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.text_muted)
-                                .child("Esc"),
-                        ),
+                        .child(div().text_xs().text_color(theme.text_muted).child("Esc")),
                 )
                 .child(
                     div()

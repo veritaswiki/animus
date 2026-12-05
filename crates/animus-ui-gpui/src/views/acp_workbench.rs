@@ -14,7 +14,10 @@ use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, SharedSt
 
 use crate::state::WorkbenchState;
 use crate::text_util::{format_compact_count, truncate_end};
-use crate::theme::{empty_state, meta_divider, section_heading, status_dot, zero_shift_row, TabularNumsExt, Theme, RADIUS_SM};
+use crate::theme::{
+    empty_state, meta_divider, section_heading, status_dot, zero_shift_row, TabularNumsExt, Theme,
+    RADIUS_SM,
+};
 
 pub fn provider_short_label(provider: AcpProviderKind) -> &'static str {
     match provider {
@@ -45,10 +48,13 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
         .flex_col()
         .gap(px(4.0))
         .child(
-            section_heading(theme, format!("ACP Sessions ({})", state.snapshot.sessions.len()))
-                .px(px(8.0))
-                .py(px(4.0))
-                .tabular_nums(),
+            section_heading(
+                theme,
+                format!("ACP Sessions ({})", state.snapshot.sessions.len()),
+            )
+            .px(px(8.0))
+            .py(px(4.0))
+            .tabular_nums(),
         );
 
     for sess in &state.snapshot.sessions {
@@ -436,8 +442,14 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
                                     .gap(px(12.0))
                                     .text_xs()
                                     .text_color(theme.text_secondary)
-                                    .child(format!("In {}", format_compact_count(sess.meter.input_tokens)))
-                                    .child(format!("Out {}", format_compact_count(sess.meter.output_tokens)))
+                                    .child(format!(
+                                        "In {}",
+                                        format_compact_count(sess.meter.input_tokens)
+                                    ))
+                                    .child(format!(
+                                        "Out {}",
+                                        format_compact_count(sess.meter.output_tokens)
+                                    ))
                                     .child(format!("Cache {:.0}%", cache_pct)),
                             ),
                     )
@@ -478,13 +490,11 @@ pub fn render_acp_workbench_view(state: &WorkbenchState, theme: &Theme) -> AnyEl
 
         center = center.child(timeline).child(meter_dock);
     } else {
-        center = center.child(
-            div().p(px(16.0)).child(empty_state(
-                theme,
-                "No active ACP session",
-                "Press ⌘K to start or connect a multi-agent session.",
-            )),
-        );
+        center = center.child(div().p(px(16.0)).child(empty_state(
+            theme,
+            "No active ACP session",
+            "Press ⌘K to start or connect a multi-agent session.",
+        )));
     }
 
     div()
