@@ -1,6 +1,6 @@
 //! 6-primitive async [`MemoryProvider`] Service Provider Interface (SPI),
 //! mandatory `AttributionVerdict::Attributed` + 3-field [`LearningEdge`] writeback gate,
-//! and secret redaction pre-filter.
+//! and sensitive-token redaction pre-filter.
 
 use std::path::PathBuf;
 
@@ -297,7 +297,7 @@ pub fn validate_writeback_gate(candidate: &MemoryWriteCandidate) -> Result<(), S
     Ok(())
 }
 
-/// Scrubs all secret-like tokens across every text field of `candidate` via
+/// Scrubs all sensitive tokens across every text field of `candidate` via
 /// [`RedactionPipeline::redact_text`] before outbound persistence.
 pub fn redact_write_candidate(candidate: &MemoryWriteCandidate) -> (MemoryWriteCandidate, usize) {
     let mut total_redactions = 0usize;

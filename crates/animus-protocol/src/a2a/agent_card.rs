@@ -84,17 +84,6 @@ pub struct AgentSkill {
     pub security_requirements: Vec<SecurityRequirement>,
 }
 
-/// API Key security scheme details (`a2a.proto`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ApiKeySecurityScheme {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// `"query"` | `"header"` | `"cookie"`.
-    pub location: String,
-    pub name: String,
-}
-
 /// HTTP authentication security scheme details (`a2a.proto`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,20 +123,7 @@ pub struct MutualTlsSecurityScheme {
     pub description: Option<String>,
 }
 
-/// ProtoJSON `oneof scheme` security scheme wrapper (A2A v1.0.1).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum SecurityScheme {
-    #[serde(rename = "apiKeySecurityScheme")]
-    ApiKey(ApiKeySecurityScheme),
-    #[serde(rename = "httpAuthSecurityScheme")]
-    HttpAuth(HttpAuthSecurityScheme),
-    #[serde(rename = "oauth2SecurityScheme")]
-    OAuth2(OAuth2SecurityScheme),
-    #[serde(rename = "openIdConnectSecurityScheme")]
-    OpenIdConnect(OpenIdConnectSecurityScheme),
-    #[serde(rename = "mtlsSecurityScheme")]
-    Mtls(MutualTlsSecurityScheme),
-}
+use crate::a2a::scheme_ext::SecurityScheme;
 
 /// RFC 7515 JWS detached signature entry on [`AgentCard::signatures`] (RFC 8785 JCS payload).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

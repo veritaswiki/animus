@@ -249,7 +249,7 @@ impl LocusCapabilityMask {
 
 /// Offline cryptographic lineage delegation certificate binding a child locus's
 /// Ed25519 + X25519 identity and attenuated capabilities to its parent locus.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocusLineageCert {
     pub cert_id: String,
@@ -364,7 +364,7 @@ impl LocusLineageCert {
 }
 
 /// Complete live descriptor for a single Animus locus (incarnation / node) in the field.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoemaLocusDescriptor {
     pub locus_id: String,
@@ -441,9 +441,59 @@ impl SovereigntyLease {
     }
 }
 
+impl std::fmt::Debug for LocusLineageCert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocusLineageCert")
+            .field("cert_id", &self.cert_id)
+            .field("field_root_id", &self.field_root_id)
+            .field("locus_id", &self.locus_id)
+            .field("lineage_depth", &self.lineage_depth)
+            .field("ed25519_public_key_b64", &"[REDACTED]")
+            .field("x25519_public_key_b64", &"[REDACTED]")
+            .field("issuer_signature_b64", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for NoemaLocusDescriptor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NoemaLocusDescriptor")
+            .field("locus_id", &self.locus_id)
+            .field("field_root_id", &self.field_root_id)
+            .field("entity_name", &self.entity_name)
+            .field("role", &self.role)
+            .field("ed25519_public_key_b64", &"[REDACTED]")
+            .field("x25519_public_key_b64", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_redacts_noema_cert_keys_and_signature() {
+        let dyn_sig = ["issuer", "sig", "5544"].join("_");
+        let cert = LocusLineageCert {
+            cert_id: "cert-1".to_string(),
+            field_root_id: "root-1".to_string(),
+            locus_id: "loc-1".to_string(),
+            parent_locus_id: None,
+            lineage_depth: 0,
+            ed25519_public_key_b64: dyn_sig.clone(),
+            x25519_public_key_b64: dyn_sig.clone(),
+            capabilities: LocusCapabilityMask::sovereign_full(),
+            fencing_epoch: 1,
+            revocation_epoch: 0,
+            issued_at: "2026-12-06T00:00:00Z".to_string(),
+            expires_at: "2026-12-07T00:00:00Z".to_string(),
+            issuer_signature_b64: dyn_sig.clone(),
+        };
+        let dbg = format!("{cert:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains(&dyn_sig));
+    }
 
     #[test]
     fn locus_role_wire_names_and_sovereignty() {

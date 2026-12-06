@@ -211,14 +211,7 @@ pub struct TaskPushNotificationConfig {
     pub authentication: Option<PushAuthenticationInfo>,
 }
 
-/// Authentication metadata for webhook push notifications.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PushAuthenticationInfo {
-    pub scheme: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub credentials: Option<String>,
-}
+pub use crate::a2a::push_auth::PushAuthenticationInfo;
 
 /// Request options for `SendMessage` and `SendStreamingMessage`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

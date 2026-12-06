@@ -9,7 +9,7 @@ use super::{A2aStructuredError, AgentCard, StreamResponse};
 
 /// Guarded HITL approval challenge carried inside `TASK_STATE_INPUT_REQUIRED`
 /// (`https://animus.wiki/extensions/guarded-approval/v1`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalChallenge {
     pub approval_id: String,
@@ -30,7 +30,7 @@ pub struct ApprovalChallenge {
 /// `issued_at` and `expires_at` preserve exact RFC 3339 strings (e.g. JS `Date.toISOString()`
 /// `.000Z` precision) so RFC 8785 JCS canonicalization is byte-for-byte identical across
 /// Rust, Go, and TypeScript.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubApprovalAttestationPayload {
     pub approval_id: String,
@@ -70,7 +70,7 @@ impl HubApprovalAttestationPayload {
 }
 
 /// Cryptographically attested human approval envelope issued by the Hub (Ed25519 `alg: "EdDSA"`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubApprovalAttestation {
     pub payload: HubApprovalAttestationPayload,
@@ -230,4 +230,45 @@ pub enum RelayFrame {
         task_id: Option<String>,
         reason: String,
     },
+}
+
+impl std::fmt::Debug for ApprovalChallenge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApprovalChallenge")
+            .field("approval_id", &self.approval_id)
+            .field("task_id", &self.task_id)
+            .field("lane", &self.lane)
+            .field("channel", &self.channel)
+            .field("action", &self.action)
+            .field("diff_sha256", &self.diff_sha256)
+            .field(
+                "diff_preview",
+                &self.diff_preview.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("nonce", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for HubApprovalAttestationPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubApprovalAttestationPayload")
+            .field("approval_id", &self.approval_id)
+            .field("task_id", &self.task_id)
+            .field("diff_sha256", &self.diff_sha256)
+            .field("decision", &self.decision)
+            .field("nonce", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for HubApprovalAttestation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubApprovalAttestation")
+            .field("payload", &self.payload)
+            .field("key_id", &self.key_id)
+            .field("alg", &self.alg)
+            .field("signature", &"[REDACTED]")
+            .finish()
+    }
 }
