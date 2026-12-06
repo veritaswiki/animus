@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="Animus 4-Layer Architecture (Light Theme)">
+  <defs>
+    <marker id="arrow-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#8C8C87" />
+    </marker>
+  </defs>
+
+  <!-- Canvas (light) -->
+  <rect x="0" y="0" width="1120" height="620" rx="12" fill="#F7F7F7" />
+  <rect x="0.5" y="0.5" width="1119" height="619" rx="12" fill="none" stroke="#E6E6E4" stroke-width="1" />
+
+  <!-- Header -->
+  <circle cx="40" cy="36" r="4.5" fill="#166534" />
+  <text x="54" y="41" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="16" font-weight="600" letter-spacing="0.04em" fill="#141414">ANIMUS ARCHITECTURE</text>
+  <text x="268" y="41" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">Self-Evolving Generative UI &amp; Multi-Harness Agent Runtime</text>
+  <text x="1088" y="41" text-anchor="end" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#666560">4-LAYER TOPOLOGY</text>
+  <line x1="32" y1="62" x2="1088" y2="62" stroke="#E6E6E4" stroke-width="1" />
+
+  <!-- Vertical Layer Connectors -->
+  <line x1="364" y1="188" x2="364" y2="216" stroke="#8C8C87" stroke-width="1.25" marker-end="url(#arrow-light)" />
+  <line x1="652" y1="188" x2="652" y2="216" stroke="#8C8C87" stroke-width="1.25" marker-end="url(#arrow-light)" />
+  <line x1="940" y1="188" x2="940" y2="216" stroke="#8C8C87" stroke-width="1.25" marker-end="url(#arrow-light)" />
+  <rect x="480.2" y="193.0" width="343.6" height="20" rx="4" fill="#FFFFFF" stroke="#E6E6E4" stroke-width="1" />
+  <text x="652" y="207.0" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="500" fill="#595959">0600 UDS · HTTPS/SSE · Relay-Blind A2A Envelope</text>
+  <line x1="364" y1="322" x2="364" y2="350" stroke="#8C8C87" stroke-width="1.25" marker-end="url(#arrow-light)" />
+  <line x1="652" y1="322" x2="652" y2="350" stroke="#8C8C87" stroke-width="1.25" marker-end="url(#arrow-light)" />
+  <line x1="940" y1="322" x2="940" y2="350" stroke="#8C8C87" stroke-width="1.25" marker-end="url(#arrow-light)" />
+  <rect x="510.8" y="327.0" width="282.4" height="20" rx="4" fill="#FFFFFF" stroke="#E6E6E4" stroke-width="1" />
+  <text x="652" y="341.0" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="500" fill="#595959">Lock-Free ArcSwap&lt;T&gt; Hot Provider Swap</text>
+  <line x1="364" y1="456" x2="364" y2="484" stroke="#8C8C87" stroke-width="1.25" marker-end="url(#arrow-light)" />
+  <line x1="652" y1="456" x2="652" y2="484" stroke="#8C8C87" stroke-width="1.25" marker-end="url(#arrow-light)" />
+  <line x1="940" y1="456" x2="940" y2="484" stroke="#8C8C87" stroke-width="1.25" marker-end="url(#arrow-light)" />
+  <rect x="497.2" y="461.0" width="309.6" height="20" rx="4" fill="#FFFFFF" stroke="#E6E6E4" stroke-width="1" />
+  <text x="652" y="475.0" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="500" fill="#595959">Fail-Closed Egress &amp; Verification Boundary</text>
+
+  <!-- LAYER 01: Multi-Harness Runtime -->
+  <rect x="32" y="84" width="1056" height="104" rx="8" fill="#FAFAF8" stroke="#E6E6E4" stroke-width="1" />
+  <rect x="32" y="98" width="3" height="76" rx="1.5" fill="#166534" />
+  <text x="48" y="116" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="600" letter-spacing="0.06em" fill="#166534">LAYER 01</text>
+  <text x="48" y="140" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="14" font-weight="600" fill="#141414">Multi-Harness</text>
+  <text x="48" y="160" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="14" font-weight="600" fill="#141414">Runtime</text>
+  <rect x="228" y="96" width="272" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
+  <text x="242" y="120" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">ACP Agent Mesh</text>
+  <text x="242" y="142" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="500" fill="#166534">antigravity · claude-code · codex</text>
+  <text x="242" y="162" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">pi · opencode · 6 interactive verbs</text>
+  <rect x="516" y="96" width="272" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
+  <text x="530" y="120" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">Google A2A Protocol</text>
+  <text x="530" y="142" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">AgentCard · JSON-RPC 2.0</text>
+  <text x="530" y="162" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">Modular animus-protocol/src/a2a/</text>
+  <rect x="804" y="96" width="272" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
+  <text x="818" y="120" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">Relay-Blind E2EE</text>
+  <text x="818" y="142" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">noema-cipher/v1 · Ratchet</text>
+  <text x="818" y="162" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">X25519 + ChaCha20 · RFC 8785 JCS</text>
+
+  <!-- LAYER 02: Living Mitosis & Polycentric Field -->
+  <rect x="32" y="218" width="1056" height="104" rx="8" fill="#FAFAF8" stroke="#E6E6E4" stroke-width="1" />
+  <rect x="32" y="232" width="3" height="76" rx="1.5" fill="#166534" />
+  <text x="48" y="250" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="600" letter-spacing="0.06em" fill="#166534">LAYER 02</text>
+  <text x="48" y="274" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="14" font-weight="600" fill="#141414">Living Mitosis &amp;</text>
+  <text x="48" y="294" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="14" font-weight="600" fill="#141414">Polycentric Field</text>
+  <rect x="228" y="230" width="272" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
+  <text x="242" y="254" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">7-Stage Hot Upgrade</text>
+  <text x="242" y="276" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">Preparing → PrimaryReclaimed</text>
+  <text x="242" y="296" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">Auto-rollback · droppedRequests=0</text>
+  <rect x="516" y="230" width="272" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
+  <text x="530" y="254" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">Ed25519 SovereigntyLease</text>
+  <text x="530" y="276" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">Monotonic Fencing Epoch</text>
+  <text x="530" y="296" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">Prime/Shadow · LocusLineageCert</text>
+  <rect x="804" y="230" width="272" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
+  <text x="818" y="254" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">Animus GPUI &amp; WebUI</text>
+  <text x="818" y="276" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">animus-ui-gpui · web/app</text>
+  <text x="818" y="296" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">Tier 1 CardSchema + Tier 2 Sandbox</text>
+
+  <!-- LAYER 03: Hot-Pluggable SPI (ArcSwap) -->
+  <rect x="32" y="352" width="1056" height="104" rx="8" fill="#FAFAF8" stroke="#E6E6E4" stroke-width="1" />
+  <rect x="32" y="366" width="3" height="76" rx="1.5" fill="#166534" />
+  <text x="48" y="384" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="600" letter-spacing="0.06em" fill="#166534">LAYER 03</text>
+  <text x="48" y="408" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="14" font-weight="600" fill="#141414">Hot-Pluggable SPI</text>
+  <text x="48" y="428" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="14" font-weight="600" fill="#141414">(ArcSwap)</text>
+  <rect x="228" y="364" width="416" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
+  <text x="242" y="388" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">MemoryProvider SPI</text>
+  <rect x="564" y="374" width="68" height="20" rx="4" fill="#EAF3EC" stroke="#B7D7C1" stroke-width="1" />
+  <text x="598.0" y="388" text-anchor="middle" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">ArcSwap</text>
+  <text x="242" y="410" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">Default: Norma cognitive memory backend</text>
+  <text x="242" y="430" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">Fallback: zero-dep SessionFrame (&lt;= 3 KB KV-stable)</text>
+  <rect x="660" y="364" width="416" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
+  <text x="674" y="388" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">Secret / IdentityProvider SPI</text>
+  <rect x="996" y="374" width="68" height="20" rx="4" fill="#EAF3EC" stroke="#B7D7C1" stroke-width="1" />
+  <text x="1030.0" y="388" text-anchor="middle" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">ArcSwap</text>
+  <text x="674" y="410" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">Default: Clavis zero-trust vault custody</text>
+  <text x="674" y="430" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">Resolvers: op:// · bw:// · Varlock proxy redaction</text>
+
+  <!-- LAYER 04: Lethal Trifecta & Single-Entry Harness -->
+  <rect x="32" y="486" width="1056" height="104" rx="8" fill="#FAFAF8" stroke="#E6E6E4" stroke-width="1" />
+  <rect x="32" y="500" width="3" height="76" rx="1.5" fill="#166534" />
+  <text x="48" y="518" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="600" letter-spacing="0.06em" fill="#166534">LAYER 04</text>
+  <text x="48" y="542" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="14" font-weight="600" fill="#141414">Lethal Trifecta &amp;</text>
+  <text x="48" y="562" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="14" font-weight="600" fill="#141414">Single-Entry Harness</text>
+  <rect x="228" y="498" width="272" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
+  <text x="242" y="522" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">DAG Closed Lane</text>
+  <text x="242" y="544" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">Lethal Trifecta boundary</text>
+  <text x="242" y="564" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">Isolates untrusted data &amp; egress</text>
+  <rect x="516" y="498" width="272" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
+  <text x="530" y="522" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">SSRF &amp; Domain Allowlist</text>
+  <text x="530" y="544" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">Fail-closed egress guard</text>
+  <text x="530" y="564" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">Anthropic MCP 4 Laws · 0 leaks</text>
+  <rect x="804" y="498" width="272" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
+  <text x="818" y="522" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">Single-Entry Harness</text>
+  <text x="818" y="544" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">scripts/build_and_run.sh</text>
+  <text x="818" y="564" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">--check · --test · 11 Arch Gates</text>
+
+</svg>

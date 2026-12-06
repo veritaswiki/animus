@@ -1,113 +1,86 @@
 # Animus
 
-**Self-Evolving Generative UI & Multi-Harness Agent Runtime** built with **Rust**, **GPUI Native Desktop UI**, **Web Console**, **Agent Client Protocol (ACP)**, and **Google A2A**.
+[animus.wiki](https://animus.wiki) · [app.animus.wiki](https://app.animus.wiki) · [Architecture](#architecture) · [Formal Invariants](#formal-invariants--verified-boundaries) · [Quick Start](#quick-start) · [Non-Goals](#non-goals-limitations--docs-index)
 
-- **Docs & Releases**: `https://animus.wiki`
-- **Multi-Harness Relay & Web Console**: `https://app.animus.wiki`
-- **License**: Dual-licensed under [`MIT`](LICENSE-MIT) OR [`Apache-2.0`](LICENSE-APACHE)
+**Self-Evolving Generative UI & Multi-Harness Agent Runtime** built in pure Rust (`#![forbid(unsafe_code)]`, zero `.unwrap()`/`.expect()` in production), uniting a multi-ACP agent mesh, Google A2A v1.0.1 interoperability, relay-blind E2EE (`noema-cipher/v1`), zero-downtime Living Mitosis hot upgrades, native GPUI and strict-CSP Web workbenches, and hot-pluggable `ArcSwap` memory and secret providers.
 
----
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
-## Architectural Highlights
+## Architecture
 
-1. **Animus Polycentric Field, Living Mitosis & Animus Sovereign Cipher (`noema-cipher/v1`)**
-   - First-principles polycentric intelligence architecture ([`docs/architecture/ANIMUS_FIRST_PRINCIPLES.md`](docs/architecture/ANIMUS_FIRST_PRINCIPLES.md)): one continuous cryptographic Field Root Identity (**`Animus`**) projecting across **unbounded parallel Loci** (both millisecond real-port loci and isolated real OS child processes) with **fluid sovereignty** (`Prime ↔ ActingPrime ↔ Shadow ↔ Fork ↔ Draining ↔ Standby ↔ Retired`) governed by strictly monotonic Ed25519 `SovereigntyLease` Fencing Epochs and offline monotonically attenuated `LocusLineageCert` chains (`animus field ...` / backwards-compatible `animus noema ...`, `/api/v1/field/*` & `/api/v1/noema/*`).
-   - **Living Mitosis Zero-Downtime Hot Upgrade**: 7-stage shadow handover (`Preparing` → `ShadowSpawning` → `CheckpointStreaming` → `ShadowVerifying` → `ShadowActingPrime` → `PrimaryUpgrading` → `DeltaSyncBack` → `PrimaryReclaimed`) with fail-closed `RolledBackToShadow` auto-rollback guaranteeing `droppedRequests == 0`.
-   - **Animus Sovereign Cipher (`noema-cipher/v1`) Relay-Blind E2EE**: mutual ephemeral X25519 + Ed25519 handshake, `ChaCha20-Poly1305` Double Ratchet with automatic X25519 DH rekey rotations, RFC 8785 JCS cognitive AAD binding (`cognitive_prefix_hash`, `fencing_epoch`, `ratchet_step`, `task_lineage_hash`), post-quantum `hybrid_pq_kem_slot` reservation, and strictly relay-blind Cloudflare forwarding (`relayBlind: true`).
-2. **Route A Multicall Pure Rust Core (`animus` / `animus-daemon`) + Standalone `<2ms` Hook Client (`animus-hook`)**
-   - Ships a single Route A Multicall binary (`animus`, with `animus daemon ...` and `argv[0]` symlink `animus-daemon -> animus` auto-dispatch) plus an ultra-fast zero-async standalone `animus-hook` (`<2ms` cold start, `#![forbid(unsafe_code)]`, 0 `.unwrap()`/`.expect()` across all Rust production code).
-   - **Multi-ACP Agent Mesh & Zero-Restart Hot Reload**: discovers and orchestrates local and cross-host ACP providers (`antigravity`, `claude-code`, `codex`, `pi`, `opencode`, `custom`) with interactive verbs (`prompt`, `steer`, `interrupt`, `fork`, `attach`, `cancel`), hard `--agent` prohibition for Antigravity, live `POST /api/v1/hot-reload`, `0600` UDS `peer_cred()` authentication, per-boot Bearer token, and DNS-rebinding/CSRF guards.
-   - **AI-Native 4-Layer Cognitive Memory Fabric**: KV-cache-stable `<= 3 KB` Hot Working Attention Frame (`prefixHash`), persistent `0600` Episodic Causal Graph with exponential half-life decay & invariant protection, Progressive L0/L1/L2 Skill Index, and Federated Gated Writeback (`AttributionVerdict::Attributed` + 3-field `LearningEdge`).
-   - **Autonomous Self-Critique & Self-PR Loop**: diagnoses transcript/revert/`IMPOSSIBLE.md`/arch defects, patches in isolated git worktrees, enforces 4-layer verification gates (`PrivacyScan`, `ArchCheck`, `UnitAndContractTests`, `ShadowReplay`), a **permanent fail-closed UI/UX Visual Audit Gate** ([`docs/architecture/UI_VISUAL_GATE.md`](docs/architecture/UI_VISUAL_GATE.md)), and post-reload watchdog auto-revert.
-   - **Dual-Plane MCP & FreeHand Four-Track Context**: Control Plane HTTP MCP (`<= 2` tools, `< 900` tokens), Data-Plane `0600` UDS `animus mcp` CLI (zero schema tax), externalized `.animus/working_context.md`, isolated CAS traces, append-only `journal.jsonl`, `[animus-meter]`, and `context_rollover`.
-3. **GPUI Native Desktop Workbench (`crates/animus-ui-gpui/`) & Web Console (`web/app/`)**
-   - Native Rust/GPUI desktop workbench and strict-CSP Web Console featuring the **Animus Field & Living Mitosis Workbench**, Multi-ACP Mesh Workbench, AI Memory Dashboard, Self-PR Evidence Center, and sandboxed Tier 2 interactive micro-apps.
-   - Connects over local UDS or remote HTTPS/SSE / Cloudflare A2A Relay without tying the daemon lifecycle to any UI window.
-4. **Always-On Tiered Generative UI (`strict_genui` / `compact` / `plain`)**
-   - **Tier 1 (~80–85%)**: typed declarative `CardSchema` JSON (`Summary`, `KpiRow`, `CompareTable`, `DiffApproval`, `DagStatus`, `CodeBlock`, `ActionBar`) with zero XSS and low token cost.
-   - **Tier 2 (~15–20%)**: pre-packaged `ui://` templates and sandboxed self-contained HTML widgets whose raw HTML is stored out-of-band (`UiArtifactRef` stores only `{ui_artifact_id, summary}` in trajectories).
-5. **Google A2A Multi-Harness Interop & Relay-Blind Outbound Relay**
-   - Exposes standard A2A `AgentCard`, JSON-RPC 2.0 `Task` / `Message` / `Part` / `Artifact` contracts, and authenticated outbound relay frames + relay-blind Animus Sovereign Cipher (`noema-cipher/v1`) envelope routing to `app.animus.wiki` without exposing public inbound ports on personal hosts.
-6. **Strict Public-vs-Personal Decoupling & `dev` / `stable` Channel Isolation**
-   - Zero personal profiles, credentials, private hosts, or local absolute paths exist in this repository.
-   - All personal runtime configs, memory providers, CAS snapshots, and plugins load out-of-repo from `ANIMUS_PROFILE_DIR` (`~/.animus/` for `stable`, `~/.animus-dev/` for `dev`).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/animus-arch-dark.svg">
+  <img src="docs/assets/animus-arch-light.svg" alt="Animus Architecture" width="100%">
+</picture>
 
----
+Animus is structured as a four-layer polycentric runtime in which one cryptographic Field Root Identity projects across unbounded parallel Loci without binding the daemon lifecycle to any single UI surface or external provider:
 
-## Dual-Channel Isolation Specification
+1. **Multi-Harness Runtime**: Orchestrates local and cross-host ACP agents (`antigravity`, `claude-code`, `codex`, `pi`, `opencode`, `custom`) with six interactive verbs (`prompt`, `steer`, `interrupt`, `fork`, `attach`, `cancel`), hard `--agent` prohibition for Antigravity, modular Google A2A v1.0.1 wire contracts (`crates/animus-protocol/src/a2a/`), and relay-blind `noema-cipher/v1` E2EE (mutual X25519 + Ed25519 handshake, ChaCha20-Poly1305 Double Ratchet, RFC 8785 JCS cognitive AAD, and `hybrid_pq_kem_slot` reservation).
+2. **Living Mitosis & Polycentric Field**: Executes 7-stage shadow handover hot upgrades (`Preparing` → `ShadowSpawning` → `CheckpointStreaming` → `ShadowVerifying` → `ShadowActingPrime` → `PrimaryUpgrading` → `DeltaSyncBack` → `PrimaryReclaimed`) with fail-closed `RolledBackToShadow` auto-rollback (`droppedRequests == 0`), monotonic Ed25519 `SovereigntyLease` fencing epochs, and offline attenuated `LocusLineageCert` chains, rendered across native Rust GPUI (`crates/animus-ui-gpui/`) and the strict-CSP Web Console (`web/app/`) via tiered Generative UI (Tier 1 declarative `CardSchema` + Tier 2 sandboxed out-of-band `ui://` micro-apps).
+3. **Hot-Pluggable SPI (`ArcSwap`)**: Decouples cognitive memory and credential custody behind lock-free `ArcSwap` trait boundaries—`MemoryProvider` defaults to `Norma` with a zero-dependency `SessionFrame` fallback (`<= 3 KB` KV-cache-stable hot working frame), while `SecretProvider` / `IdentityProvider` defaults to `Clavis` with `op://` and `bw://` resolvers and single-pass longest-match-first Varlock response redaction.
+4. **Lethal Trifecta Egress Guard & Single-Entry Harness**: Breaks the private-data + untrusted-input + external-egress trifecta via `DAG Closed Lane` isolation, fail-closed SSRF and domain allowlist enforcement, Anthropic MCP 4 Laws hygiene (Control Plane `<= 2` tools / `< 900` tokens, Data Plane `0600` UDS `animus mcp` CLI), and the single-entrypoint `scripts/build_and_run.sh` verification harness.
+
+## Formal Invariants & Verified Boundaries
+
+Every architectural and security boundary below is anchored to merged commits, deterministic property tests, bounded model checks (`docs/FORMAL_INVARIANTS.md`), or machine-enforced CI gates (`scripts/arch-check.sh` 11/11):
+
+| Capability / Boundary | Verification Anchor | Concrete Guarantee |
+| --- | --- | --- |
+| **Core Memory Decoupling & `ArcSwap` Memory SPI** | `e6353a9` (`#43`) | Retired legacy external memory coupling; added lock-free `ArcSwap` `MemoryProvider` SPI and zero-dep `<= 3 KB` `SessionFrame` (`prefixHash`). |
+| **Hot-Pluggable `Secret` & `Identity` SPI** | `d099f8a` (`#44`) | Runtime-swappable `ArcSwap` `SecretProvider` & `IdentityProvider` (default `Clavis` ES256/EdDSA, `op://` / `bw://`) with `INV-4` Varlock redaction. |
+| **First-Class `NormaMemoryProvider` Wiring** | `64c3010` (`#45`) | Default `animus-daemon` wiring to `NormaMemoryProvider` with live `norma v0.4.0` integration and fallback parity. |
+| **Clavis Edge Gateway `/api/v1/gateway/*` Alignment** | `8cd8df6` (`#46`) | Aligned Clavis Edge Gateway routes to `/api/v1/gateway/*` with 404 fail-closed negative regression coverage. |
+| **Lethal Trifecta Egress Guard & MCP 4 Laws** | `74e211f` (`#47`) | `DAG Closed Lane` isolation, fail-closed SSRF & domain allowlist egress filter, Anthropic MCP 4 Laws compliance, and `scripts/build_and_run.sh`. |
+| **Modular Google A2A v1.0.1 Contracts** | `crates/animus-protocol/src/a2a/` | Split `AgentCard`, JSON-RPC 2.0 `Task`/`Message`/`Part`/`Artifact`, and relay attestation envelopes into cohesive modules backed by golden fixtures. |
+| **Bounded Model Checks & Property Proofs** | `docs/FORMAL_INVARIANTS.md` | Exhaustive BMC over all 65,536 4-node digraphs (`INV-1`), 5,461 circuit-breaker traces (`INV-2`), differential skill-index oracle (`INV-3`), and 500–2,000 adversarial cases (`INV-4`–`INV-8`). |
+| **Route A Multicall & Hook Red Line** | `scripts/arch-check.sh` (11 Gates) | Single `animus` multicall binary (`animus-daemon -> animus`), `<2ms` zero-async `animus-hook`, `#![forbid(unsafe_code)]`, and zero `.unwrap()`/`.expect()` in production Rust. |
+
+### Dual-Channel Isolation (`dev` vs `stable`)
+
+All personal configs, credentials, memory backends, CAS snapshots, and plugins load out-of-repo from `ANIMUS_PROFILE_DIR`. Channels never share sockets, ports, or profile roots:
 
 | Dimension | `dev` Channel | `stable` Channel (Default) |
-|---|---|---|
+| --- | --- | --- |
 | Environment Variable | `ANIMUS_CHANNEL=dev` | `ANIMUS_CHANNEL=stable` |
-| macOS Bundle ID / App | `wiki.veritas.animus.dev` / `Animus Dev.app` | `wiki.veritas.animus` / `Animus.app` |
 | Profile & Data Root | `~/.animus-dev/` | `~/.animus/` |
-| ACP Isolated Dirs | `--gemini-dir ~/.animus-dev/gemini`, `--app-data-dir antigravity-acp-dev` | `--gemini-dir ~/.animus/gemini`, `--app-data-dir antigravity-acp-stable` |
 | Daemon UDS (`0600`) | `~/.animus-dev/run/animus-daemon.sock` | `~/.animus/run/animus-daemon.sock` |
 | HTTP/2 + SSE Bind | `127.0.0.1:17421` | `127.0.0.1:17420` |
 | Service / Binary | `animus-daemon-dev.service` / `~/.local/bin/animus-daemon-dev` | `animus-daemon.service` / `~/.local/bin/animus-daemon` |
 
----
-
-## Repository Layout
-
-```text
-animus/
-├── Cargo.toml                      # Rust workspace (7 crates)
-├── crates/
-│   ├── animus-protocol/            # Shared wire, channel, GenUI, A2A, Harness² & DAG contracts
-│   ├── animus-core/                # Context engine, CAS gene store, DAG & evolution runtime
-│   ├── animus-acp/                 # Isolated ACP process pool & Dual-Plane MCP bridge
-│   ├── animus-daemon/              # Persistent daemon (UDS / HTTP2+SSE / A2A Relay client)
-│   ├── animus-hook/                # Low-latency ACP hook thin client
-│   ├── animus-cli/                 # `animus` CLI & `animus mcp` data-plane client
-│   └── animus-ui-gpui/             # Native Rust GPUI desktop workbench
-├── web/
-│   ├── docs/                       # Open-source documentation site (animus.wiki)
-│   └── app/                        # Multi-harness web console & A2A relay (app.animus.wiki)
-├── profiles/example/               # Example out-of-repo profile layout
-├── scripts/
-│   ├── privacy-scan.sh             # Three-gate secret/IP/path/email scanner
-│   ├── dev-ctyun.sh                # Strict `dev` channel launcher for remote Linux dev hosts
-│   └── install-stable-macos.sh     # Verified GitHub Release installer with atomic rollback
-├── .githooks/pre-commit            # Local commit privacy gate
-├── config.example.toml             # Annotated generic runtime configuration template
-└── .env.example                    # Annotated generic environment template
-```
-
----
-
 ## Quick Start
 
-### 1. Enable Local Git Hooks
+Enable the local privacy pre-commit hook and run the single-entrypoint verification harness:
 
 ```bash
 git config --local core.hooksPath .githooks
+
+# 1. Static verification: fmt, 11 arch gates, Rust L1 security, privacy-scan, clippy (-D warnings)
+bash scripts/build_and_run.sh --check
+
+# 2. Full verification: --check + cargo test --workspace
+bash scripts/build_and_run.sh --test
+
+# 3. Launch isolated dev daemon (never touches stable) or run stable daemon directly
+bash scripts/build_and_run.sh --run
+animus daemon
 ```
 
-### 2. Verify Workspace & Privacy Gate
+Copy `config.example.toml` to `~/.animus/config.toml` (`stable`) or `~/.animus-dev/config.toml` (`dev`) before starting `animus daemon`. Never commit personal profiles, keys, or host overrides into this repository.
 
-```bash
-./scripts/privacy-scan.sh --all
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
+## Non-Goals, Limitations & Docs Index
 
-### 3. Configure an Out-of-Repo Profile
+### Non-Goals & Current Limitations
 
-Copy `config.example.toml` into `~/.animus/config.toml` (for `stable`) or `~/.animus-dev/config.toml` (for `dev`), and place external plugins in `$ANIMUS_PROFILE_DIR/plugins/`. Never commit personal configuration or profiles into this repository.
+- **No in-repo personal state**: Personal profiles, private hosts, credentials, and local absolute paths are strictly forbidden and blocked by `scripts/privacy-scan.sh --all`.
+- **No public inbound ports on personal hosts**: Cross-device orchestration uses authenticated outbound relay frames and `noema-cipher/v1` relay-blind envelopes (`relayBlind: true`) rather than exposing daemon ports to the public internet.
+- **No silent UI drift**: Changes touching UI surfaces (`web/`, `crates/animus-ui-gpui/`, `genui`) cannot bypass the fail-closed dual-theme multi-viewport visual audit gate (`docs/architecture/UI_VISUAL_GATE.md`).
+- **No implicit cross-channel migration**: `dev` and `stable` maintain disjoint UDS paths, ports, and profile directories; promotions flow strictly through verified releases (`CONTRIBUTING.md`).
 
-### 4. Develop on `dev` vs Install `stable`
+### Living Documentation Index
 
-- **Remote Linux `dev` channel**: `./scripts/dev-ctyun.sh check` / `./scripts/dev-ctyun.sh build`
-- **macOS `stable` channel**: `./scripts/install-stable-macos.sh --version vX.Y.Z` (supports `--rollback`)
-
----
-
-## Architecture, Contributing & Security
-
-- Read [docs/architecture/ANIMUS_FIRST_PRINCIPLES.md](docs/architecture/ANIMUS_FIRST_PRINCIPLES.md) for the first-principles **Animus** specification (polycentric autonomous intelligence field, fluid sovereignty, Living Mitosis zero-downtime hot upgrades, and Animus Sovereign Cipher `noema-cipher/v1` relay-blind E2EE).
-- Read [docs/architecture/ARCHITECTURE_MAP.md](docs/architecture/ARCHITECTURE_MAP.md) for the subsystem topology, 7 cross-language Golden Contracts, 11 machine-enforced architecture gates (`scripts/arch-check.sh`), and ADRs.
-- Read [docs/architecture/UI_VISUAL_GATE.md](docs/architecture/UI_VISUAL_GATE.md) for the permanent fail-closed multi-viewport × dual-theme independent UI/UX visual audit gate.
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) for the `Git + PR` workflow and one-way release promotion process.
-- Read [SECURITY.md](SECURITY.md) for the Varlock placeholder proxy, sandboxing guarantees, and disclosure policy.
+- [docs/architecture/ANIMUS_FIRST_PRINCIPLES.md](docs/architecture/ANIMUS_FIRST_PRINCIPLES.md) — Polycentric Field theory, fluid sovereignty, Living Mitosis, and `noema-cipher/v1` E2EE specification.
+- [docs/FORMAL_INVARIANTS.md](docs/FORMAL_INVARIANTS.md) — Bounded model checks (`INV-1`–`INV-8`), property proofs, and adversarial counterexample log.
+- [docs/architecture/UI_VISUAL_GATE.md](docs/architecture/UI_VISUAL_GATE.md) — Fail-closed dual-theme multi-viewport UI/UX visual audit gate.
+- [docs/architecture/ARCHITECTURE_MAP.md](docs/architecture/ARCHITECTURE_MAP.md) — Subsystem topology, cross-language golden contracts, and machine-enforced gates.
+- [DESIGN.md](DESIGN.md) — VeritasWiki v2.0 three-theme visual system (Crisp White Studio, Warm Paper Editorial, Carbon Noir Workbench).
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) — Workflow, release promotion, Varlock secret proxy guarantees, and disclosure policy.
