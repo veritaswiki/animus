@@ -18,6 +18,7 @@ import {
 import { getLocale, t } from "../i18n/index.js";
 import {
   $,
+  cleanLabel,
   createEmptyContextMeter,
   getActiveSession,
   state,
@@ -53,22 +54,61 @@ function normalizeApprovalRecord(raw) {
   };
 }
 
+export function normalizeAgentDescriptor(raw, hostId = "") {
+  if (!raw || typeof raw !== "object") return null;
+  const provider = cleanLabel(raw.provider) || cleanLabel(raw.id) || cleanLabel(raw.name) || "antigravity";
+  const agentId = cleanLabel(raw.agentId) || cleanLabel(raw.agent_id) || cleanLabel(raw.id) || (hostId ? `${hostId}:${provider}` : provider);
+  return { ...raw, agentId, provider };
+}
+
+export function normalizeHarnessRecord(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const rawId = cleanLabel(raw.harnessId) || cleanLabel(raw.harness_id) || cleanLabel(raw.hostId) || cleanLabel(raw.host_id) || cleanLabel(raw.id);
+  const rawDisplay = cleanLabel(raw.displayName) || cleanLabel(raw.display_name) || cleanLabel(raw.hostname) || cleanLabel(raw.name);
+  const harnessId = rawId || rawDisplay;
+  if (!harnessId) return null;
+  const status = cleanLabel(raw.status) || (raw.online === true ? "online" : "offline");
+  const agents = Array.isArray(raw.agents) ? raw.agents.map((a) => normalizeAgentDescriptor(a, harnessId)).filter(Boolean) : [];
+  return { ...raw, harnessId, displayName: rawDisplay || harnessId, channel: cleanLabel(raw.channel) || "dev", status, agents, lastSeenAt: raw.lastSeenAt || raw.last_seen_at || Date.now() };
+}
+
+export function buildHubSessionForHarness(h) {
+  const hostId = cleanLabel(h?.harnessId) || "local";
+  const channel = cleanLabel(h?.channel) || "dev";
+  return {
+    id: `sess-${hostId}`,
+    title: cleanLabel(h?.displayName) || cleanLabel(h?.harnessId) || t("sidebar.newSession"),
+    autoTitlePending: true,
+    hostId,
+    channel,
+    branch: channel,
+    status: h?.status === "online" ? "ok" : "offline",
+    updatedAt: h?.lastSeenAt || Date.now(),
+    messages: [],
+    touchedFiles: [],
+    memoryItems: [],
+    contextMeter: createEmptyContextMeter(),
+  };
+}
+
 function normalizeDaemonSession(raw, hostId, channel) {
-  const id = raw.sessionId || raw.session_id || raw.id || `sess-${Date.now().toString(36)}`;
+  const id = cleanLabel(raw.sessionId) || cleanLabel(raw.session_id) || cleanLabel(raw.id) || `sess-${Date.now().toString(36)}`;
+  const safeHostId = cleanLabel(hostId) || "local";
+  const safeChannel = cleanLabel(raw.channel) || cleanLabel(channel) || "dev";
   const messages = (Array.isArray(raw.messages) ? raw.messages : []).map((m, idx) => ({
     id: m.id || `${id}:msg-${idx}`,
     role: m.role === "user" || m.role === "ROLE_USER" ? "ROLE_USER" : "ROLE_AGENT",
-    authorLabel: m.role === "user" ? t("chat.operator") : raw.provider || hostId,
+    authorLabel: m.role === "user" ? t("chat.operator") : cleanLabel(raw.provider) || safeHostId,
     text: m.text || "",
     ts: m.timestamp ? Date.parse(m.timestamp) || Date.now() : Date.now(),
   }));
   const tsRaw = raw.updatedAt || raw.updated_at;
   return {
     id,
-    title: raw.title || (messages[0]?.text ? messages[0].text.slice(0, 44) : t("sidebar.newSession")),
-    hostId,
-    channel: raw.channel || channel || "dev",
-    branch: raw.branch || "main",
+    title: cleanLabel(raw.title) || (messages[0]?.text ? messages[0].text.slice(0, 44) : t("sidebar.newSession")),
+    hostId: safeHostId,
+    channel: safeChannel,
+    branch: cleanLabel(raw.branch) || "main",
     status: "ok",
     remotePersisted: true,
     updatedAt: tsRaw ? Date.parse(tsRaw) || Date.now() : Date.now(),
@@ -348,10 +388,12 @@ export function createFleetRuntime({
     updateDemoButtons();
     state.hostAgents = {};
     state.contextMeter = createEmptyContextMeter();
-    state.harnesses = meshRes.hosts.map((h) => {
-      if (Array.isArray(h.agents)) state.hostAgents[h.hostId] = h.agents;
-      return { harnessId: h.hostId, displayName: h.hostname || h.hostId, channel: h.channel || "dev", status: h.online ? "online" : "offline", agents: Array.isArray(h.agents) ? h.agents : [], lastSeenAt: Date.now() };
-    });
+    state.harnesses = meshRes.hosts
+      .map((h) => normalizeHarnessRecord(h))
+      .filter(Boolean);
+    for (const h of state.harnesses) {
+      if (Array.isArray(h.agents)) state.hostAgents[h.harnessId] = h.agents;
+    }
     const primary = state.harnesses[0];
     const sessRes = await fetchSessions();
     if (sessRes.ok && sessRes.sessions.length > 0) {
@@ -395,12 +437,14 @@ export function createFleetRuntime({
       hideAppBanner();
       state.demoMode = false;
       updateDemoButtons();
-      state.harnesses = result.harnesses;
+      state.harnesses = (Array.isArray(result.harnesses) ? result.harnesses : [])
+        .map((h) => normalizeHarnessRecord(h))
+        .filter(Boolean);
       state.hostAgents = {};
       state.contextMeter = createEmptyContextMeter();
-      state.sessions = result.harnesses.map((h) => {
+      state.sessions = state.harnesses.map((h) => {
         if (Array.isArray(h.agents)) state.hostAgents[h.harnessId] = h.agents;
-        return { id: `sess-${h.harnessId}`, title: h.displayName || h.harnessId, autoTitlePending: true, hostId: h.harnessId, channel: h.channel, branch: h.channel, status: h.status === "online" ? "ok" : "offline", updatedAt: h.lastSeenAt || Date.now(), messages: [], touchedFiles: [], memoryItems: [], contextMeter: createEmptyContextMeter() };
+        return buildHubSessionForHarness(h);
       });
       state.aclRules = result.aclRules;
       setConnStatus("conn.live", true);

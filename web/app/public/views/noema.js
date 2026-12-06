@@ -1,10 +1,4 @@
-/**
- * Animus Polycentric Field & Collaboration Panel (`panel-field`):
- * Merges multi-host runtimes + Animus parallel work units + zero-downtime live upgrades
- * in crisp, Zero-Pill, jargon-free product language (technical details collapsed).
- *
- * Preserves `summarizeNoemaField(topology)` export verified by `noema-relay.test.ts`.
- */
+// Polycentric Field & Collaboration Panel (`panel-field`, exports `summarizeNoemaField`).
 
 import { t } from "../i18n/index.js";
 import { $, el, state } from "../store.js";
@@ -123,14 +117,15 @@ function renderConnectedHostsSection(handlers) {
     const top = el("div", "unit-row-top");
     const idWrap = el("div", "unit-id");
     idWrap.appendChild(el("span", `status-dot ${h.status === "online" ? "online" : ""}`.trim()));
-    idWrap.appendChild(el("span", "truncate", h.displayName || h.harnessId));
-    const role = el("span", `unit-role${state.selectedHarnessId === h.harnessId ? " sovereign" : ""}`, h.channel);
+    const hostLabel = h.displayName || h.harnessId || t("composer.noHost");
+    idWrap.appendChild(el("span", "truncate", hostLabel));
+    const role = el("span", `unit-role${state.selectedHarnessId === h.harnessId ? " sovereign" : ""}`, h.channel || "dev");
     top.append(idWrap, role);
     row.appendChild(top);
 
     const agents = getHostAgents(h.harnessId);
     const agentNames = agents.map((a) => formatProviderLabel(a.provider)).join(" · ");
-    row.appendChild(el("div", "unit-meta", `${h.harnessId}${agentNames ? ` · ${agentNames}` : ""}`));
+    row.appendChild(el("div", "unit-meta", [h.harnessId || hostLabel, agentNames].filter(Boolean).join(" · ")));
 
     const acts = el("div", "action-bar");
     for (const ag of agents) {

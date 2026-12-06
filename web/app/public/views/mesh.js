@@ -1,11 +1,7 @@
-/**
- * Unified Bottom Composer Dock Controls (`web/app/public/views/mesh.js`):
- * Host selector, honest ACP Agent readiness selector with auto-pick of first ready agent,
- * Prompt/Steer capability sync, and Reasoning Display toggle.
- */
+// Bottom Composer Dock Controls: host/agent selectors, readiness, Prompt/Steer & Thinking toggle.
 
 import { t } from "../i18n/index.js";
-import { $, state } from "../store.js";
+import { $, cleanLabel, state } from "../store.js";
 
 const PROVIDER_LABELS = Object.freeze({
   antigravity: "Antigravity",
@@ -20,9 +16,6 @@ export function formatProviderLabel(provider) {
   return PROVIDER_LABELS[provider] || provider || "Antigravity";
 }
 
-/**
- * Classifies an agent descriptor's real readiness state honestly from `/api/v1/mesh/hosts`.
- */
 export function classifyAgentReadiness(agent) {
   if (!agent || typeof agent !== "object") {
     return { state: "offline", isReady: false, label: t("agent.statusOffline") };
@@ -67,10 +60,6 @@ export function classifyAgentReadiness(agent) {
   return { state: "ready", isReady: true, label: t("agent.statusReady") };
 }
 
-/**
- * Selects the best available agent: preserves explicit ready selection, otherwise
- * automatically picks the first genuinely Ready agent on the host.
- */
 export function pickDefaultReadyAgent(agents, preferredAgentId = null, preferredProvider = null) {
   if (!Array.isArray(agents) || agents.length === 0) return null;
   const byId = preferredAgentId ? agents.find((a) => a.agentId === preferredAgentId) : null;
@@ -110,6 +99,12 @@ export function renderComposerThinkingToggle() {
   btn.dataset.thinkingMode = mode;
 }
 
+export function formatHostOptionLabel(h) {
+  const hostLabel = cleanLabel(h?.displayName) || cleanLabel(h?.harnessId) || cleanLabel(h?.hostId);
+  if (!hostLabel) return t("composer.noHost");
+  return cleanLabel(h?.channel) ? `${h.channel} · ${hostLabel}` : hostLabel;
+}
+
 export function renderComposerDock({ onSelectHost, onSelectAgent }) {
   const hostSelect = $("mesh-host-select");
   const agentSelect = $("mesh-agent-select");
@@ -127,9 +122,8 @@ export function renderComposerDock({ onSelectHost, onSelectAgent }) {
       hostSelect.disabled = false;
       for (const h of state.harnesses) {
         const opt = document.createElement("option");
-        opt.value = h.harnessId;
-        const hostLabel = h.displayName || h.harnessId;
-        opt.textContent = h.channel ? `${h.channel} · ${hostLabel}` : hostLabel;
+        opt.value = h.harnessId || h.hostId || "";
+        opt.textContent = formatHostOptionLabel(h);
         hostSelect.appendChild(opt);
       }
       if (state.selectedHarnessId) {

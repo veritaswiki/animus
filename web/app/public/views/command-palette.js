@@ -41,9 +41,9 @@ function buildCommands(handlers) {
     },
     ...state.sessions.map((s) => ({
       icon: "chat",
-      label: s.title || s.id,
+      label: s.title || (s.id && s.id !== "sess-undefined" ? s.id : t("sidebar.newSession")),
       sub: `${s.hostId || "local"} · ${s.channel || "dev"}`,
-      keywords: `${s.title} ${s.id} ${s.hostId} ${s.branch || ""}`,
+      keywords: `${s.title || ""} ${s.id || ""} ${s.hostId || ""} ${s.branch || ""}`,
       run: () => handlers.onSelectSession?.(s),
     })),
   ];
@@ -51,12 +51,13 @@ function buildCommands(handlers) {
 
   const hostCmds = [];
   for (const h of state.harnesses) {
-    const hostName = h.displayName || h.harnessId;
+    const hostName = h.displayName || h.harnessId || t("composer.noHost");
+    const hostSub = [h.harnessId, h.channel].filter(Boolean).join(" · ");
     hostCmds.push({
       icon: "mesh",
       label: hostName,
-      sub: `${h.harnessId} · ${h.channel}`,
-      keywords: `host ${hostName} ${h.harnessId} ${h.channel} 主机`,
+      sub: hostSub,
+      keywords: `host ${hostName} ${h.harnessId || ""} ${h.channel || ""} 主机`,
       run: () => handlers.onSelectHost?.(h.harnessId),
     });
     for (const ag of getHostAgents(h.harnessId)) {

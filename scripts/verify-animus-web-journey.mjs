@@ -158,7 +158,7 @@ async function closeChrome(chrome) {
 }
 
 function startStaticServer() {
-  let mode = "live"; // "live" | "offline"
+  let mode = "live"; // "live" | "empty" | "offline"
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, "http://127.0.0.1");
     if (u.pathname.startsWith("/api/") || u.pathname === "/events") {
@@ -177,6 +177,10 @@ function startStaticServer() {
         return;
       }
       if (u.pathname === "/api/v1/harnesses" || u.pathname === "/api/v1/hosts") {
+        if (mode === "empty") {
+          res.end(JSON.stringify({ harnesses: [] }));
+          return;
+        }
         res.end(JSON.stringify({
           harnesses: [{
             hostId: "animus-journey-host",
@@ -256,6 +260,16 @@ const SNAP_JS = `(() => {
   const bannerVisible = !!(banner && isVisible(banner));
   const bannerText = bannerVisible ? (banner.innerText || "").replace(/\s+/g, " ").trim().slice(0, 120) : "";
   const demoBtn = document.querySelector("#demo-toggle-btn");
+  const badLabelRe = /sess-undefined|\\bundefined\\b|^\\s*·\\s+No ready agent/i;
+  const badLabels = [];
+  const bodyLines = (document.body.innerText || "").split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
+  for (const line of bodyLines) {
+    if (badLabelRe.test(line)) badLabels.push(line.slice(0, 80));
+  }
+  for (const opt of document.querySelectorAll("option")) {
+    const txt = (opt.textContent || "").trim();
+    if (badLabelRe.test(txt)) badLabels.push("option:" + txt.slice(0, 80));
+  }
   return {
     vw,
     overflowX: docEl.scrollWidth - docEl.clientWidth,
@@ -270,6 +284,8 @@ const SNAP_JS = `(() => {
     bannerVisible,
     bannerText,
     demoActive: !!(demoBtn && /exit demo/i.test(demoBtn.textContent || "")),
+    badLabelsCount: badLabels.length,
+    badLabels: badLabels.slice(0, 6),
   };
 })()`;
 
@@ -395,6 +411,7 @@ try {
       check(bothClosed.overlapsCount === 0 && bothClosed.oobCount === 0, `animus-live-1440 bothClosed overlaps=${bothClosed.overlapsCount} oob=${bothClosed.oobCount}`);
       check(reopened.overflowX <= 0, `animus-live-1440 overflowX=${reopened.overflowX}`);
       check(!initial.demoActive, "animus-live-1440 must not activate demo mode implicitly");
+      check(initial.badLabelsCount === 0, `animus-live-1440 badLabels=${JSON.stringify(initial.badLabels)}`);
       check(multi.tested && !multi.editHijack && !multi.routeJumped, `animus-live-1440 multiClick failed: ${JSON.stringify(multi)}`);
       check(tab.consoleErrors.length === 0, `animus-live-1440 consoleErrors=${tab.consoleErrors.length}`);
     } finally {
@@ -463,6 +480,49 @@ try {
       check(snap.mainRatio >= 0.95 && snap.maxAsideWidth === 0, `animus-demo-390 mainRatio=${snap.mainRatio} maxAsideWidth=${snap.maxAsideWidth}`);
       check(snap.overlapsCount === 0 && snap.oobCount === 0, `animus-demo-390 overlaps=${snap.overlapsCount} oob=${snap.oobCount}`);
       check(tab.consoleErrors.length === 0, `animus-demo-390 consoleErrors=${tab.consoleErrors.length}`);
+    } finally {
+      await tab.close();
+    }
+  }
+
+  // 5. Desktop Empty Workspace (1440x900, harnesses: [] -> zero undefined/sess-undefined labels)
+  srv.setMode("empty");
+  {
+    const tab = await openTab(chrome.browserWs, { width: 1440, height: 900, mobile: false });
+    try {
+      await tab.client.send("Page.navigate", { url: srv.url });
+      await delay(1400);
+      const snap = await tab.evalJs(SNAP_JS);
+      await tab.saveShot("05-desktop-empty-workspace.png");
+
+      report.push({ case: "animus-empty-1440", snap, consoleErrors: tab.consoleErrors.length });
+      check(snap.cls < 0.05, `animus-empty-1440 CLS ${snap.cls} >= 0.05`);
+      check(snap.overflowX <= 0, `animus-empty-1440 overflowX=${snap.overflowX}`);
+      check(snap.overlapsCount === 0 && snap.oobCount === 0, `animus-empty-1440 overlaps=${snap.overlapsCount} oob=${snap.oobCount}`);
+      check(snap.badLabelsCount === 0, `animus-empty-1440 badLabels=${JSON.stringify(snap.badLabels)}`);
+      check(!snap.demoActive, "animus-empty-1440 must not activate demo mode implicitly");
+      check(tab.consoleErrors.length === 0, `animus-empty-1440 consoleErrors=${tab.consoleErrors.length}`);
+    } finally {
+      await tab.close();
+    }
+  }
+
+  // 6. Mobile Empty Workspace (390x844, harnesses: [] -> zero undefined/sess-undefined labels)
+  {
+    const tab = await openTab(chrome.browserWs, { width: 390, height: 844, mobile: true });
+    try {
+      await tab.client.send("Page.navigate", { url: srv.url });
+      await delay(1400);
+      const snap = await tab.evalJs(SNAP_JS);
+      await tab.saveShot("06-mobile-390-empty-workspace.png");
+
+      report.push({ case: "animus-empty-390", snap, consoleErrors: tab.consoleErrors.length });
+      check(snap.cls < 0.05, `animus-empty-390 CLS ${snap.cls} >= 0.05`);
+      check(snap.overflowX <= 0, `animus-empty-390 overflowX=${snap.overflowX}`);
+      check(snap.mainRatio >= 0.95 && snap.maxAsideWidth === 0, `animus-empty-390 mainRatio=${snap.mainRatio} maxAsideWidth=${snap.maxAsideWidth}`);
+      check(snap.overlapsCount === 0 && snap.oobCount === 0, `animus-empty-390 overlaps=${snap.overlapsCount} oob=${snap.oobCount}`);
+      check(snap.badLabelsCount === 0, `animus-empty-390 badLabels=${JSON.stringify(snap.badLabels)}`);
+      check(tab.consoleErrors.length === 0, `animus-empty-390 consoleErrors=${tab.consoleErrors.length}`);
     } finally {
       await tab.close();
     }
