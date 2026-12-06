@@ -10,8 +10,7 @@
 
 use animus_protocol::security::sha256_hex;
 use animus_protocol::{
-    is_hex_64, AiMemoryFrame, AttributionVerdict, CausalMemoryEdge, NoemaSealedEnvelope, SelfPrRun,
-    SkillIndexEntry,
+    is_hex_64, AiMemoryFrame, CausalMemoryEdge, NoemaSealedEnvelope, SelfPrRun, SkillIndexEntry,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -215,7 +214,7 @@ pub fn open_checkpoint(
 /// - Causal edges matching by `edge_id` or normalized `(symptom, root_cause, invariant)`
 ///   are merged lossless while preserving the higher `utility_score` (and monotonic
 ///   `prevented_failures`, `hit_count`, `surprise_weight`, and `Attributed` / `promoted` flags).
-/// - Progressive skills are upserted idempotently via [`crate::ai_memory::SkillIndexStore`].
+/// - Layer 2/3 local stores are retired; long-term memory is delegated to external `MemoryProvider`s.
 /// - Autonomous [`SelfPrRun`] entries keep the newest `updated_at` state per `run_id`.
 /// - Verified checkpoint metadata + `active_session_ids` persist atomically (`0600`) to
 ///   `<profile>/noema/last-checkpoint.json`.
@@ -226,38 +225,12 @@ pub fn merge_checkpoint_into_runtime(
     checkpoint.validate()?;
     profile::ensure_outside_repo(&runtime.spec.profile_dir, None)?;
 
-    // 1. Merge Layer 2 causal edges, deduplicating and retaining higher utility_score.
-    let mut graph = runtime.open_causal_graph()?;
-    let mut merged_edges = graph.list_edges().to_vec();
-    let mut causal_edges_added = 0usize;
-    let mut causal_edges_updated = 0usize;
-
-    for incoming in &checkpoint.causal_edges {
-        let incoming_fp = edge_fingerprint(incoming);
-        if let Some(existing) = merged_edges
-            .iter_mut()
-            .find(|e| e.edge_id == incoming.edge_id || edge_fingerprint(e) == incoming_fp)
-        {
-            let next = merge_causal_edge_keep_higher_utility(existing, incoming);
-            if *existing != next {
-                *existing = next;
-                causal_edges_updated = causal_edges_updated.saturating_add(1);
-            }
-        } else {
-            merged_edges.push(incoming.clone());
-            causal_edges_added = causal_edges_added.saturating_add(1);
-        }
-    }
-    let causal_edges_total = merged_edges.len();
-    graph.replace_edges(merged_edges)?;
-
-    // 2. Merge Layer 3 progressive skill index entries.
-    let mut skill_store = runtime.open_skill_index()?;
-    let mut skills_merged = 0usize;
-    for skill in &checkpoint.skill_index {
-        skill_store.upsert_skill(skill.clone())?;
-        skills_merged = skills_merged.saturating_add(1);
-    }
+    // Layer 2 (CausalGraphStore) and Layer 3 (SkillIndexStore) local persistence are retired;
+    // external MemoryProviders own long-term memory synchronization.
+    let causal_edges_added = 0usize;
+    let causal_edges_updated = 0usize;
+    let causal_edges_total = 0usize;
+    let skills_merged = 0usize;
 
     // 3. Merge autonomous SelfPrRun audit records.
     let mut run_store = SelfPrRunStore::open(profile::evolution_dir_for(&runtime.spec))?;
@@ -292,60 +265,4 @@ pub fn merge_checkpoint_into_runtime(
         self_pr_runs_merged,
         active_sessions_restored: checkpoint.active_session_ids.len(),
     })
-}
-
-fn edge_fingerprint(edge: &CausalMemoryEdge) -> String {
-    format!(
-        "{}\0{}\0{}",
-        edge.symptom.trim().to_ascii_lowercase(),
-        edge.root_cause.trim().to_ascii_lowercase(),
-        edge.invariant.trim().to_ascii_lowercase()
-    )
-}
-
-fn sanitize_score(v: f64) -> f64 {
-    if v.is_finite() {
-        v.clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
-fn merge_causal_edge_keep_higher_utility(
-    existing: &CausalMemoryEdge,
-    incoming: &CausalMemoryEdge,
-) -> CausalMemoryEdge {
-    let existing_u = sanitize_score(existing.utility_score);
-    let incoming_u = sanitize_score(incoming.utility_score);
-
-    let (mut winner, loser) = if incoming_u > existing_u
-        || ((incoming_u - existing_u).abs() <= f64::EPSILON
-            && incoming.last_used_at > existing.last_used_at)
-    {
-        (incoming.clone(), existing)
-    } else {
-        (existing.clone(), incoming)
-    };
-
-    winner.utility_score = existing_u.max(incoming_u);
-    winner.surprise_weight =
-        sanitize_score(existing.surprise_weight).max(sanitize_score(incoming.surprise_weight));
-    winner.prevented_failures = existing.prevented_failures.max(incoming.prevented_failures);
-    winner.hit_count = existing.hit_count.max(incoming.hit_count);
-    winner.promoted_to_federated = existing.promoted_to_federated || incoming.promoted_to_federated;
-    if existing.attribution_verdict == AttributionVerdict::Attributed
-        || incoming.attribution_verdict == AttributionVerdict::Attributed
-    {
-        winner.attribution_verdict = AttributionVerdict::Attributed;
-    }
-    if winner.verification.trim().is_empty() && !loser.verification.trim().is_empty() {
-        winner.verification = loser.verification.clone();
-    }
-    if winner.blast_radius.trim().is_empty() && !loser.blast_radius.trim().is_empty() {
-        winner.blast_radius = loser.blast_radius.clone();
-    }
-    if loser.last_used_at > winner.last_used_at {
-        winner.last_used_at = loser.last_used_at.clone();
-    }
-    winner
 }

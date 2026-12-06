@@ -5,28 +5,27 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use animus_core::ai_memory::{is_protected_invariant, CausalGraphStore};
+use animus_core::ai_memory::{build_identity_slot, compile_attention_frame};
 use animus_core::dag::{
     BlastRadiusSpec, DagExecutionOptions, DagExecutor, DagNodeRunner, DagNodeSpec, GateCheckResult,
     HeterogeneousDag, NodeRunOutcome,
+};
+use animus_core::memory::{
+    MemoryCompileInput, MemoryRouter, SessionFrameProvider, DEFAULT_SESSION_FRAME_MAX_BYTES,
 };
 use animus_core::noema::{
     delegate_child_locus, verify_lineage_chain, ChildDelegationRequest, HandshakeAcceptConfig,
     HandshakeInitConfig, NoemaKeypair, NoemaSessionInitiator, NoemaSessionResponder,
 };
 use animus_core::secret_proxy::{SecretStore, SecretValue, VarlockProxy};
-use animus_protocol::ai_memory::{
-    CausalMemoryEdge, MemoryDecayRequest, DEFAULT_MEMORY_DECAY_HALF_LIFE_DAYS,
-    DEFAULT_MEMORY_DECAY_PRUNE_THRESHOLD,
-};
+use animus_protocol::ai_memory::{AttentionFrameSlot, MemorySlotKind};
 use animus_protocol::genui::validate_tier2_html;
-use animus_protocol::harness::{AttributionVerdict, DagNodeKind, DagNodeState, UnitReworkTicket};
+use animus_protocol::harness::{DagNodeKind, DagNodeState, UnitReworkTicket};
 use animus_protocol::noema::{LocusCapabilityMask, NoemaSealedEnvelope, NOEMA_CIPHER_PROTOCOL};
 use animus_protocol::security::RedactionPipeline;
 use animus_protocol::VarlockProxyConfig;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
-use tempfile::TempDir;
 
 fn stress_scale(release_n: usize, debug_n: usize) -> usize {
     if let Ok(raw) = std::env::var("ANIMUS_STRESS_SCALE") {
@@ -51,138 +50,69 @@ fn mode_label() -> &'static str {
 
 #[test]
 fn stress_causal_memory_10k_build_query_decay() -> Result<(), Box<dyn std::error::Error>> {
-    let total_edges = stress_scale(10_000, 1_000);
-    let query_iters = stress_scale(200, 20);
-    let tmp = TempDir::new()?;
-    let now = Utc::now();
-    let old_ts = (now - ChronoDuration::days(90)).to_rfc3339();
-    let fresh_ts = (now - ChronoDuration::hours(2)).to_rfc3339();
+    let total_slots = stress_scale(4_000, 500);
+    let iters = stress_scale(200, 40);
 
-    let mut edges = Vec::with_capacity(total_edges);
-    let mut expected_invariants = 0usize;
-    let mut expected_confounded = 0usize;
-
-    for i in 0..total_edges {
-        let is_inv = i % 50 == 0;
-        let is_confounded = !is_inv && i % 10 == 0;
-        let is_stale = !is_inv && !is_confounded && i % 5 == 0;
-        if is_inv {
-            expected_invariants += 1;
-        }
-        if is_confounded {
-            expected_confounded += 1;
-        }
-        let edge_id = if is_inv {
-            format!("inv-guard-{i:05}")
-        } else {
-            format!("edge-{i:05}")
-        };
-        let topic = match i % 4 {
-            0 => "relay websocket backpressure reconnect",
-            1 => "noema ratchet fencing epoch cipher",
-            2 => "gpui viewport diff virtualized rendering",
-            _ => "varlock secret proxy redaction scrub",
-        };
-        edges.push(CausalMemoryEdge {
-            edge_id,
-            symptom: format!("symptom #{i} on {topic}"),
-            root_cause: format!("root cause #{i} in subsystem {}", i % 16),
-            invariant: format!("invariant #{i}: enforce bounded {topic}"),
-            verification: format!("verify #{i}"),
-            blast_radius: "local".to_string(),
-            utility_score: if is_stale { 0.30 } else { 0.85 },
-            surprise_weight: 0.4,
-            hit_count: (i % 7) as u32,
-            prevented_failures: if is_inv { 3 } else { 0 },
-            attribution_verdict: if is_confounded {
-                AttributionVerdict::Confounded
-            } else {
-                AttributionVerdict::Attributed
-            },
-            created_at: old_ts.clone(),
-            last_used_at: if is_stale {
-                old_ts.clone()
-            } else {
-                fresh_ts.clone()
-            },
-            promoted_to_federated: false,
+    let mut slots = Vec::with_capacity(total_slots + 2);
+    slots.push(build_identity_slot(
+        "id-stress-0",
+        "Zero-dependency Layer 1 invariant.",
+        100,
+        None,
+    ));
+    for i in 0..total_slots {
+        slots.push(AttentionFrameSlot {
+            slot_id: format!("dyn-{i:05}"),
+            kind: MemorySlotKind::FederatedRecall,
+            priority: ((i % 80) + 1) as u8,
+            utility_score: 0.5 + ((i % 50) as f64) * 0.01,
+            byte_len: 0,
+            stable_prefix: false,
+            content: format!("stress memory slot #{i} verifying deterministic 3KiB budget ceiling"),
+            source_ref: Some(format!("memory://stress/{i}")),
         });
     }
 
-    let t_build = Instant::now();
-    let mut store = CausalGraphStore::open(tmp.path())?;
-    store.replace_edges(edges)?;
-    let build_ms = t_build.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(store.list_edges().len(), total_edges);
-
-    let queries = [
-        "relay websocket backpressure",
-        "noema ratchet fencing epoch",
-        "gpui viewport diff",
-        "varlock secret proxy",
-    ];
-    let t_query = Instant::now();
-    let mut total_hits = 0usize;
-    for q_idx in 0..query_iters {
-        let q = queries[q_idx % queries.len()];
-        let hits = store.recall_by_query(q, 20);
-        assert!(
-            !hits.is_empty(),
-            "vacuous truth guard: recall_by_query must return matches for '{q}'"
-        );
-        for edge in &hits {
-            assert_eq!(
-                edge.attribution_verdict,
-                AttributionVerdict::Attributed,
-                "Confounded/NoEntry edge leaked into recall"
-            );
-        }
-        total_hits += hits.len();
-        black_box(&hits);
+    let t0 = Instant::now();
+    let baseline = compile_attention_frame(slots.clone(), DEFAULT_SESSION_FRAME_MAX_BYTES);
+    assert!(baseline.validate_budget());
+    assert!(baseline.used_bytes <= DEFAULT_SESSION_FRAME_MAX_BYTES);
+    for _ in 0..iters {
+        let frame = compile_attention_frame(slots.clone(), DEFAULT_SESSION_FRAME_MAX_BYTES);
+        assert!(frame.validate_budget());
+        assert_eq!(frame.prefix_hash, baseline.prefix_hash);
+        black_box(&frame);
     }
-    let query_ms = t_query.elapsed().as_secs_f64() * 1000.0;
-    assert!(total_hits >= query_iters);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    let req = MemoryDecayRequest {
-        half_life_days: DEFAULT_MEMORY_DECAY_HALF_LIFE_DAYS,
-        prune_threshold: DEFAULT_MEMORY_DECAY_PRUNE_THRESHOLD,
-        dry_run: true,
-    };
-    let t_decay_dry = Instant::now();
-    let dry_report = store.run_decay_and_prune_at(&req, now)?;
-    let decay_dry_ms = t_decay_dry.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(dry_report.evaluated_edges, total_edges);
-    assert!(dry_report.pruned_edges >= expected_confounded);
-    assert_eq!(dry_report.preserved_invariants, expected_invariants);
-
-    let apply_req = MemoryDecayRequest {
-        dry_run: false,
-        ..req
-    };
-    let t_decay_apply = Instant::now();
-    let apply_report = store.run_decay_and_prune_at(&apply_req, now)?;
-    let decay_apply_ms = t_decay_apply.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(apply_report.evaluated_edges, total_edges);
-    assert_eq!(apply_report.pruned_edges, dry_report.pruned_edges);
-    let remaining_invariants = store
-        .list_edges()
-        .iter()
-        .filter(|e| is_protected_invariant(e))
-        .count();
-    assert_eq!(remaining_invariants, expected_invariants);
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let fallback = Arc::new(SessionFrameProvider::new(
+            vec![build_identity_slot(
+                "id-rt",
+                "Router stress invariant",
+                100,
+                None,
+            )],
+            None,
+        ));
+        let router = MemoryRouter::fallback_only(fallback);
+        let compiled = router
+            .compile_context(&MemoryCompileInput {
+                active_goal: Some("Stress test lock-free MemoryRouter".to_string()),
+                ..MemoryCompileInput::default()
+            })
+            .await
+            .unwrap();
+        assert!(compiled.frame.validate_budget());
+    });
 
     println!(
-        "[STRESS][causal_memory_10k] mode={} edges={} build_ms={:.2} query_iters={} query_ms={:.2} query_ops_sec={:.1} decay_dry_ms={:.2} decay_apply_ms={:.2} pruned={} invariants={}",
+        "[STRESS][session_frame_router] mode={} slots={} iters={} elapsed_ms={:.2}",
         mode_label(),
-        total_edges,
-        build_ms,
-        query_iters,
-        query_ms,
-        (query_iters as f64) / (query_ms / 1000.0).max(1e-6),
-        decay_dry_ms,
-        decay_apply_ms,
-        apply_report.pruned_edges,
-        remaining_invariants
+        total_slots,
+        iters,
+        elapsed_ms
     );
     Ok(())
 }

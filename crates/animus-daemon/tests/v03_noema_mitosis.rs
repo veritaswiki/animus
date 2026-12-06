@@ -17,11 +17,11 @@ use animus_daemon::{
 use animus_protocol::a2a::{RelayCaller, RelayEnvelope, RelayFrame};
 use animus_protocol::security::sha256_hex;
 use animus_protocol::{
-    is_hex_64, AttributionVerdict, CausalMemoryEdge, Channel, ChannelSpec, LocusCapabilityMask,
-    LocusPromoteRequest, LocusPromoteResponse, LocusRetireRequest, LocusRetireResponse, LocusRole,
-    LocusSpawnRequest, LocusSpawnResponse, MitosisStage, MitosisUpgradeRequest, MitosisUpgradeRun,
-    NoemaEnvelopeAck, NoemaHandshakeAck, NoemaSealedEnvelope, NoemaTopologyResponse,
-    ANIMUS_CIPHER_PROTOCOL, ANIMUS_ENTITY_SPECIES, NOEMA_CIPHER_PROTOCOL, NOEMA_ENTITY_SPECIES,
+    is_hex_64, Channel, ChannelSpec, LocusCapabilityMask, LocusPromoteRequest,
+    LocusPromoteResponse, LocusRetireRequest, LocusRetireResponse, LocusRole, LocusSpawnRequest,
+    LocusSpawnResponse, MitosisStage, MitosisUpgradeRequest, MitosisUpgradeRun, NoemaEnvelopeAck,
+    NoemaHandshakeAck, NoemaSealedEnvelope, NoemaTopologyResponse, ANIMUS_CIPHER_PROTOCOL,
+    ANIMUS_ENTITY_SPECIES, NOEMA_CIPHER_PROTOCOL, NOEMA_ENTITY_SPECIES,
 };
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
 use axum::routing::get;
@@ -480,39 +480,6 @@ async fn scenario_3_living_mitosis_zero_downtime_primary_reclaimed() {
     let (_dir, state, srv, base_url) = boot_noema_daemon(Channel::Dev).await;
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
 
-    // Seed cognitive state (causal edge + active session) to verify real encrypted checkpoint sync.
-    state
-        .core
-        .record_causal_edge(CausalMemoryEdge {
-            edge_id: "edge-mitosis-01".to_string(),
-            symptom: "daemon restart drops active SSE stream".to_string(),
-            root_cause: "in-place restart without acting shadow".to_string(),
-            invariant: "spawn shadow locus and hand off sovereignty before primary upgrade"
-                .to_string(),
-            verification: "assert dropped_requests == 0 during concurrent probes".to_string(),
-            blast_radius: "crates/animus-daemon/src/noema/mitosis.rs".to_string(),
-            attribution_verdict: AttributionVerdict::Attributed,
-            surprise_weight: 0.92,
-            utility_score: 0.95,
-            prevented_failures: 3,
-            hit_count: 5,
-            created_at: Utc::now().to_rfc3339(),
-            last_used_at: Utc::now().to_rfc3339(),
-            promoted_to_federated: false,
-        })
-        .unwrap();
-    let _ = state
-        .create_session(
-            Some("sess-mitosis-live".to_string()),
-            None,
-            None,
-            None,
-            None,
-        )
-        .await;
-
-    // Start continuous background traffic hitting /api/v1/health & /api/v1/noema/topology
-    // throughout the entire Living Mitosis hot upgrade!
     let stop_flag = Arc::new(AtomicBool::new(false));
     let ok_count = Arc::new(AtomicU64::new(0));
     let err_count = Arc::new(AtomicU64::new(0));

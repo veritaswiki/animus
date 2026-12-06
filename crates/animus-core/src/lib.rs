@@ -39,9 +39,9 @@ pub mod self_improve;
 use std::path::{Path, PathBuf};
 
 use animus_protocol::{
-    AiMemoryFrame, CausalMemoryEdge, Channel, ChannelSpec, GeneComponent, MemoryDecayReport,
-    MemoryDecayRequest, MemoryGraphResponse, ProfileConfig, ProtocolError, SelfCritiqueDefect,
-    SelfImproveRequest, SelfImproveResponse, SelfPrRun, SkillIndexEntry,
+    AiMemoryFrame, Channel, ChannelSpec, GeneComponent, MemoryDecayReport, MemoryDecayRequest,
+    MemoryGraphResponse, ProfileConfig, ProtocolError, SelfCritiqueDefect, SelfImproveRequest,
+    SelfImproveResponse, SelfPrRun, SkillIndexEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -262,28 +262,50 @@ impl CoreRuntime {
         )
     }
 
-    /// Opens this runtime's Layer 2 out-of-repo [`ai_memory::CausalGraphStore`].
-    pub fn open_causal_graph(&self) -> Result<ai_memory::CausalGraphStore, CoreError> {
-        ai_memory::CausalGraphStore::open(profile::memory_dir_for(&self.spec))
+    /// Builds Layer 1 identity slots from committed always-on [`gene_store::GeneStore`] blobs.
+    fn collect_identity_slots(&self) -> Vec<animus_protocol::AttentionFrameSlot> {
+        let mut identity_slots = Vec::new();
+        if let Ok(store) = self.open_gene_store() {
+            if let Ok(Some(manifest)) = store.head() {
+                for (path, entry) in &manifest.entries {
+                    if !entry.component.is_always_on() {
+                        continue;
+                    }
+                    if let Ok(bytes) = store.get_blob(&entry.blob_sha256) {
+                        let text = String::from_utf8_lossy(&bytes).trim().to_string();
+                        if !text.is_empty() {
+                            identity_slots.push(ai_memory::build_identity_slot(
+                                format!("gene-{path}"),
+                                text,
+                                100,
+                                Some(format!("gene://{path}")),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if identity_slots.is_empty() {
+            identity_slots.push(ai_memory::build_identity_slot(
+                "slot-identity-core",
+                format!(
+                    "Animus ({}) invariant: isolate dev/stable out-of-repo profiles, forbid unsafe code, and require Guarded Diff approval.",
+                    self.spec.channel
+                ),
+                100,
+                Some("core://identity".to_string()),
+            ));
+        }
+        identity_slots
     }
 
-    /// Opens this runtime's Layer 3 out-of-repo [`ai_memory::SkillIndexStore`].
-    pub fn open_skill_index(&self) -> Result<ai_memory::SkillIndexStore, CoreError> {
-        ai_memory::SkillIndexStore::open(profile::memory_dir_for(&self.spec))
-    }
-
-    /// Synchronizes Harness² `c6` progressive skills committed in [`gene_store::GeneStore`]
-    /// into Layer 3 [`ai_memory::SkillIndexStore`] (`0600` atomic JSON) without clobbering
-    /// existing `tier_loaded` / `usage_count` state or churning disk when already up to date.
-    pub fn sync_gene_skills_to_index(&self) -> Result<usize, CoreError> {
+    /// Scans committed Harness² `c6` progressive skills directly in memory (zero `skill-index.json`).
+    pub fn list_gene_skills(&self) -> Result<Vec<SkillIndexEntry>, CoreError> {
         let store = self.open_gene_store()?;
         let Some(manifest) = store.head()? else {
-            return Ok(0);
+            return Ok(Vec::new());
         };
-
-        let mut skills = self.open_skill_index()?;
-        let mut pending = Vec::new();
-
+        let mut skills = Vec::new();
         for entry in manifest
             .entries
             .values()
@@ -305,160 +327,75 @@ impl CoreRuntime {
                 .clone()
                 .filter(|d| !d.trim().is_empty())
                 .unwrap_or_else(|| format!("Progressive skill at {}", entry.path));
-            let l2_uri = Some(format!("gene://{}", entry.path));
-            let already_synced = skills.list_skills().iter().any(|existing| {
-                existing.name.eq_ignore_ascii_case(&name)
-                    && existing.l0_summary == l0_summary
-                    && existing.triggers == entry.autotrigger
-                    && existing.l2_uri == l2_uri
-            });
-            if already_synced {
-                continue;
-            }
             let hash_prefix = entry.blob_sha256.get(..12).unwrap_or(&entry.blob_sha256);
-            pending.push(SkillIndexEntry {
+            skills.push(SkillIndexEntry {
                 skill_id: format!("skill-{hash_prefix}"),
                 name,
                 l0_summary,
                 triggers: entry.autotrigger.clone(),
                 l1_outline: None,
-                l2_uri,
+                l2_uri: Some(format!("gene://{}", entry.path)),
                 tier_loaded: 0,
                 usage_count: 0,
             });
         }
-
-        skills.upsert_skills_batch(pending)
+        Ok(skills)
     }
 
-    /// Compiles a KV-cache-stable [`AiMemoryFrame`] bounded strictly by `max_bytes`
+    /// Opens a lock-free [`memory::MemoryRouter`] backed by a zero-dependency Layer 1
+    /// [`memory::SessionFrameProvider`] fallback and optional configured external provider.
+    pub fn open_memory_router(
+        &self,
+        workspace_root: Option<std::path::PathBuf>,
+    ) -> Result<memory::MemoryRouter, CoreError> {
+        let fallback = std::sync::Arc::new(
+            memory::SessionFrameProvider::new(self.collect_identity_slots(), workspace_root)
+                .with_max_bytes(self.config.memory.always_on_max_bytes),
+        );
+        let secret_store = self.open_secret_store(true).unwrap_or_default();
+        memory::MemoryRouter::from_configs(
+            &self.config.memory.providers,
+            &self.config.security.varlock,
+            &secret_store,
+            fallback,
+        )
+    }
+
+    /// Compiles a KV-cache-stable Layer 1 [`AiMemoryFrame`] bounded strictly by `max_bytes`
     /// (defaults to `config.memory.always_on_max_bytes`, i.e., `3072` bytes).
     pub fn compile_ai_memory_frame(
         &self,
         max_bytes: Option<usize>,
         active_goal: Option<&str>,
-        task_hint: Option<&str>,
+        _task_hint: Option<&str>,
     ) -> Result<AiMemoryFrame, CoreError> {
         let budget = max_bytes.unwrap_or(self.config.memory.always_on_max_bytes);
-        let _ = self.sync_gene_skills_to_index()?;
-        let mut identity_slots = Vec::new();
-
-        if let Ok(store) = self.open_gene_store() {
-            if let Ok(Some(manifest)) = store.head() {
-                for (path, entry) in &manifest.entries {
-                    if !entry.component.is_always_on() {
-                        continue;
-                    }
-                    if let Ok(bytes) = store.get_blob(&entry.blob_sha256) {
-                        let text = String::from_utf8_lossy(&bytes).trim().to_string();
-                        if !text.is_empty() {
-                            identity_slots.push(ai_memory::build_identity_slot(
-                                format!("gene-{path}"),
-                                text,
-                                100,
-                                Some(format!("gene://{path}")),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-
-        if identity_slots.is_empty() {
-            identity_slots.push(ai_memory::build_identity_slot(
-                "slot-identity-core",
-                format!(
-                    "Animus ({}) invariant: isolate dev/stable out-of-repo profiles, forbid unsafe code, and require Guarded Diff approval.",
-                    self.spec.channel
-                ),
-                100,
-                Some("core://identity".to_string()),
-            ));
-        }
-
-        let graph = self.open_causal_graph()?;
-        let mut skills = self.open_skill_index()?;
-        ai_memory::compile_cognitive_frame(
-            identity_slots,
-            active_goal,
-            &graph,
-            &mut skills,
-            task_hint,
-            Vec::new(),
-            budget,
-        )
+        let identity_slots = self.collect_identity_slots();
+        let skills = self.list_gene_skills().unwrap_or_default();
+        ai_memory::compile_session_frame(identity_slots, active_goal, &skills, Vec::new(), budget)
     }
 
-    /// Lists all Layer 2 [`CausalMemoryEdge`] entries stored in this profile.
-    pub fn list_causal_edges(&self) -> Result<Vec<CausalMemoryEdge>, CoreError> {
-        Ok(self.open_causal_graph()?.list_edges().to_vec())
-    }
-
-    /// Records or deduplicates/merges a [`CausalMemoryEdge`] into the profile causal graph.
-    pub fn record_causal_edge(
-        &self,
-        edge: CausalMemoryEdge,
-    ) -> Result<CausalMemoryEdge, CoreError> {
-        let mut graph = self.open_causal_graph()?;
-        graph.record_edge(edge)
-    }
-
-    /// Recalls matching high-value [`CausalMemoryEdge`] entries by hybrid query ranking.
-    pub fn recall_causal_edges(
-        &self,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<CausalMemoryEdge>, CoreError> {
-        let mut graph = self.open_causal_graph()?;
-        graph.recall_and_touch(query, limit)
-    }
-
-    /// Runs Layer 2 exponential half-life decay and pruning (honoring `req.dry_run`).
+    /// Returns a zero-op [`MemoryDecayReport`] (local Layer 2 Ebbinghaus decay has been retired;
+    /// external [`memory::MemoryProvider`]s own long-term memory lifecycle).
     pub fn decay_ai_memory(
         &self,
         req: &MemoryDecayRequest,
     ) -> Result<MemoryDecayReport, CoreError> {
-        let mut graph = self.open_causal_graph()?;
-        graph.run_decay_and_prune(req)
+        Ok(MemoryDecayReport {
+            evaluated_edges: 0,
+            decayed_edges: 0,
+            pruned_edges: 0,
+            preserved_invariants: 0,
+            avg_utility_before: 0.0,
+            avg_utility_after: 0.0,
+            dry_run: req.dry_run,
+        })
     }
 
-    /// Lists all Layer 3 progressive [`SkillIndexEntry`] records in this profile.
-    pub fn list_skill_index(&self) -> Result<Vec<SkillIndexEntry>, CoreError> {
-        Ok(self.open_skill_index()?.list_skills().to_vec())
-    }
-
-    /// Inserts or updates a Layer 3 progressive [`SkillIndexEntry`] in this profile.
-    pub fn upsert_skill_index(&self, entry: SkillIndexEntry) -> Result<SkillIndexEntry, CoreError> {
-        let mut skills = self.open_skill_index()?;
-        skills.upsert_skill(entry)
-    }
-
-    /// Matches Layer 3 skills by query triggers and elevates matches from L0 -> L1 on demand.
-    pub fn match_skills_l1(
-        &self,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<SkillIndexEntry>, CoreError> {
-        let mut skills = self.open_skill_index()?;
-        skills.match_skills_l1(query, limit)
-    }
-
-    /// Returns the combined [`MemoryGraphResponse`] (edges + progressive skill index + summary stats).
+    /// Returns the [`MemoryGraphResponse`] DTO (in-memory `c6` skills, zero local Layer 2/3 files).
     pub fn memory_graph_snapshot(&self) -> Result<MemoryGraphResponse, CoreError> {
-        let _ = self.sync_gene_skills_to_index()?;
-        let graph = self.open_causal_graph()?;
-        let skills = self.open_skill_index()?;
-        Ok(ai_memory::build_memory_graph_response(&graph, &skills))
-    }
-
-    /// Layer 4 gated bridge: validates and marks `edge_id` for federated memory writeback.
-    pub fn promote_causal_edge_to_federated(
-        &self,
-        edge_id: &str,
-        space_id: Option<String>,
-    ) -> Result<ai_memory::FederatedPromotionPayload, CoreError> {
-        let mut graph = self.open_causal_graph()?;
-        ai_memory::promote_to_federated(&mut graph, edge_id, &self.config.memory, space_id)
+        let skills = self.list_gene_skills()?;
+        Ok(ai_memory::build_memory_graph_response(skills))
     }
 
     /// Opens the production [`self_improve::SelfImproveOrchestrator`] for this profile.
@@ -530,8 +467,8 @@ impl CoreRuntime {
     ) -> Result<noema::NoemaCognitiveCheckpoint, CoreError> {
         let root_store = self.noema_root_keystore()?;
         let memory_frame = self.compile_ai_memory_frame(None, None, None)?;
-        let causal_edges = self.list_causal_edges()?;
-        let skill_index = self.list_skill_index()?;
+        let causal_edges = Vec::new();
+        let skill_index = self.list_gene_skills()?;
         let self_pr_runs = self.list_self_improve_runs()?;
         noema::NoemaCognitiveCheckpoint::build(
             source_locus_id,

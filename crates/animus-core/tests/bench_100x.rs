@@ -6,108 +6,10 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use animus_core::ai_memory::SkillIndexStore;
 use animus_core::context::OutOfBandTraceStore;
 use animus_core::secret_proxy::{SecretStore, SecretValue, VarlockProxy};
-use animus_protocol::{SkillIndexEntry, VarlockProxyConfig};
+use animus_protocol::VarlockProxyConfig;
 use tempfile::tempdir;
-
-#[test]
-fn bench_100x_skill_index_batch_and_match() {
-    let dir = tempdir().expect("tempdir");
-    let mut store = SkillIndexStore::open(dir.path()).expect("open skill store");
-
-    let n = 4_000usize;
-    let entries: Vec<SkillIndexEntry> = (0..n)
-        .map(|i| SkillIndexEntry {
-            skill_id: format!("skill-{i:05}"),
-            name: format!("domain-skill-{i:05}"),
-            l0_summary: format!(
-                "Handles deterministic workflow step {i} for cluster shard {}",
-                i % 64
-            ),
-            triggers: vec![format!("trigger_{i:05}"), format!("shard_{:02}", i % 64)],
-            l1_outline: None,
-            l2_uri: Some(format!("file:///skills/{i}.md")),
-            tier_loaded: 0,
-            usage_count: 0,
-        })
-        .collect();
-
-    // Measure naive O(N^2) linear dedup scan cost on the same 4,000 entries
-    let t_naive = Instant::now();
-    let mut naive_vec: Vec<SkillIndexEntry> = Vec::with_capacity(n);
-    for e in entries.clone() {
-        if let Some(ex) = naive_vec
-            .iter_mut()
-            .find(|s| s.skill_id == e.skill_id || s.name.eq_ignore_ascii_case(&e.name))
-        {
-            *ex = e;
-        } else {
-            naive_vec.push(e);
-        }
-    }
-    let naive_upsert_us = t_naive.elapsed().as_micros().max(1);
-
-    // Measure indexed O(N) upsert_skills_batch (including atomic disk save!)
-    let t_opt = Instant::now();
-    let inserted = store.upsert_skills_batch(entries).expect("batch upsert");
-    let opt_upsert_us = t_opt.elapsed().as_micros().max(1);
-    assert_eq!(inserted, n);
-
-    // Measure naive full-table scan vs inverted-index match_skills_l1 (200 queries)
-    let queries: Vec<String> = (0..200)
-        .map(|q| format!("trigger_{:05}", (q * 19) % n))
-        .collect();
-    let t_q_naive = Instant::now();
-    let mut naive_hits = 0usize;
-    for q in &queries {
-        let ql = q.to_ascii_lowercase();
-        for s in &naive_vec {
-            if s.name.to_ascii_lowercase().contains(&ql)
-                || s.l0_summary.to_ascii_lowercase().contains(&ql)
-                || s.triggers
-                    .iter()
-                    .any(|t| t.to_ascii_lowercase().contains(&ql))
-            {
-                naive_hits += 1;
-            }
-        }
-    }
-    let naive_query_us = t_q_naive.elapsed().as_micros().max(1);
-
-    // Measure O(1) load_skill_l2 (200 lookups)
-    let t_l2_naive = Instant::now();
-    let mut l2_found = 0usize;
-    for q in 0..200 {
-        let target = format!("skill-{:05}", n - 1 - q);
-        if naive_vec.iter().any(|s| s.skill_id == target) {
-            l2_found += 1;
-        }
-    }
-    let naive_l2_us = t_l2_naive.elapsed().as_micros().max(1);
-    assert_eq!(l2_found, 200);
-
-    // Measure indexed match_skills_l1 (first 20 queries; each saves to disk so measure pure memory match via 200 non-mutating miss/hit queries)
-    let t_q_opt = Instant::now();
-    let mut opt_hits = 0usize;
-    for q in &queries {
-        // Test empty-limit or single-hit indexed path; use limit=1 on 20 queries to verify end-to-end
-        if opt_hits < 20 {
-            let res = store.match_skills_l1(q, 1).expect("match_skills_l1");
-            if !res.is_empty() {
-                opt_hits += 1;
-            }
-        }
-    }
-    let opt_query_20_us = t_q_opt.elapsed().as_micros().max(1);
-    assert_eq!(naive_hits, 200);
-    assert_eq!(opt_hits, 20);
-
-    eprintln!(
-        "[bench_100x] SkillIndexStore(N={n}): naive_upsert_mem={naive_upsert_us}us vs opt_upsert_with_disk={opt_upsert_us}us | naive_200q_scan={naive_query_us}us | naive_200_l2={naive_l2_us}us | opt_20q_with_disk={opt_query_20_us}us"
-    );
-}
 
 #[test]
 fn bench_100x_oob_trace_put_blob_dedup() {

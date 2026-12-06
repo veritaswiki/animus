@@ -26,6 +26,7 @@ animus-acp = { path = "crates/animus-acp" }
 animus-daemon = { path = "crates/animus-daemon" }
 
 anyhow = "1.0"
+arc-swap = "1.7"
 async-trait = "0.1"
 base64 = "0.22"
 chacha20poly1305 = "0.10"
