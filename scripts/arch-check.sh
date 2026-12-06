@@ -504,7 +504,7 @@ def gate_3_rust_hygiene() -> list[str]:
         "crates/animus-protocol/src/error.rs",
         "crates/animus-acp/src/config.rs",
         "crates/animus-acp/src/error.rs",
-        "crates/animus-core/src/gene_store.rs",
+        "crates/animus-core/src/gene_store/validation.rs",
         "crates/animus-cli/src/cmd/doctor.rs",
     }
     unwrap_re = re.compile(r"\.(?:unwrap|expect)\s*\(")
@@ -921,8 +921,6 @@ def gate_8_god_file_limit() -> list[str]:
     #   - Existing ratcheted files may NEVER grow beyond their pinned ceiling.
     #   - Once a ratcheted file drops to <= 750 prod LOC, remove it here to lock in the reduction.
     RATCHET_CEILINGS = {
-        "crates/animus-core/src/gene_store.rs": 785,
-        "crates/animus-core/src/evolution.rs": 772,
         "web/app/src/shared/a2a.ts": 764,
     }
 
