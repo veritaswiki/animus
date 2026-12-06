@@ -433,7 +433,8 @@ fn resolve_safe_hostname() -> String {
             return trimmed.chars().take(64).collect();
         }
     }
-    if let Ok(raw) = std::fs::read_to_string("/etc/hostname") {
+    let host_raw = std::fs::read_to_string("/etc/hostname"); // ASYNC-SYNC-OK: startup probe
+    if let Ok(raw) = host_raw {
         let trimmed = raw.trim();
         if !trimmed.is_empty() && !trimmed.contains('/') {
             return trimmed.chars().take(64).collect();

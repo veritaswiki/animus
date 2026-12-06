@@ -173,6 +173,7 @@ impl RelayConnector {
         &self,
         shutdown_rx: &mut watch::Receiver<bool>,
     ) -> Result<DisconnectReason, DaemonError> {
+        validate_relay_url(&self.config.relay_url)?;
         let mut ws_req = self
             .config
             .relay_url
@@ -230,6 +231,13 @@ impl RelayConnector {
                 )));
             }
         };
+        if challenge_text.len() > MAX_RELAY_FRAME_BYTES {
+            return Err(DaemonError::BadRequest(format!(
+                "relay auth.challenge frame exceeded {} byte cap (got {} bytes)",
+                MAX_RELAY_FRAME_BYTES,
+                challenge_text.len()
+            )));
+        }
         let challenge_env: RelayEnvelope = serde_json::from_str(&challenge_text)?;
         let (nonce, hub_origin) = match challenge_env.frame {
             RelayFrame::AuthChallenge {
@@ -292,6 +300,13 @@ impl RelayConnector {
                 )));
             }
         };
+        if ok_text.len() > MAX_RELAY_FRAME_BYTES {
+            return Err(DaemonError::BadRequest(format!(
+                "relay auth.ok frame exceeded {} byte cap (got {} bytes)",
+                MAX_RELAY_FRAME_BYTES,
+                ok_text.len()
+            )));
+        }
         let ok_env: RelayEnvelope = serde_json::from_str(&ok_text)?;
         let (epoch, hub_key_id, hub_pub_key_b64, heartbeat_ms) = match ok_env.frame {
             RelayFrame::AuthOk {
@@ -701,7 +716,7 @@ pub fn validate_relay_url(raw: &str) -> Result<Url, DaemonError> {
         "wss" => Ok(parsed),
         "ws" => {
             let host = parsed.host_str().unwrap_or_default();
-            if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+            if host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]" {
                 Ok(parsed)
             } else {
                 Err(DaemonError::SecurityViolation(format!(
@@ -714,3 +729,7 @@ pub fn validate_relay_url(raw: &str) -> Result<Url, DaemonError> {
         ))),
     }
 }
+
+#[cfg(test)]
+#[path = "relay_test.rs"]
+mod relay_test;

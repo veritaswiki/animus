@@ -94,7 +94,11 @@ impl NoemaFieldSupervisor {
         let now = Utc::now();
         let issued_at = now.to_rfc3339();
         let expires_at = (now + Duration::seconds(DEFAULT_SOVEREIGNTY_LEASE_TTL_SECS)).to_rfc3339();
-        let initial_lease_id = format!("lease-e1-{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let lease_uuid = Uuid::new_v4().simple().to_string();
+        let initial_lease_id = format!(
+            "lease-e1-{}",
+            lease_uuid.get(..12).unwrap_or(lease_uuid.as_str())
+        );
         let initial_lease = sign_sovereignty_lease(
             root_keystore.keypair(),
             &root_chain,
@@ -382,7 +386,8 @@ impl NoemaFieldSupervisor {
 
         for idx in 0..req.count {
             let child_kp = NoemaKeypair::generate()?;
-            let suffix = &Uuid::new_v4().simple().to_string()[..8];
+            let child_uuid = Uuid::new_v4().simple().to_string();
+            let suffix = child_uuid.get(..8).unwrap_or(child_uuid.as_str());
             let child_id = format!("locus-d{next_depth}-{:02}-{suffix}", idx + 1);
             let child_ed_b64 = child_kp.ed25519_public_key_b64();
             let child_x_b64 = child_kp.x25519_public_key_b64();

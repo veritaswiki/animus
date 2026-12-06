@@ -45,7 +45,7 @@ const ROOT_IDENTITY_FILE_VERSION: u32 = 1;
 /// (prefix preserved for strict v0.3.0 wire & persisted keystore backwards compatibility).
 pub fn derive_field_root_id(root_ed25519_pk: &[u8; 32]) -> String {
     let digest = sha256_hex(root_ed25519_pk);
-    format!("noema-field-{}", &digest[..16])
+    format!("noema-field-{}", digest.get(..16).unwrap_or(&digest))
 }
 
 /// Parameters for issuing a custom self-signed root (`lineage_depth = 0`) [`LocusLineageCert`].
@@ -230,7 +230,7 @@ impl NoemaKeypair {
                     )
                     .as_bytes(),
                 );
-                format!("cert-root-{}", &short[..12])
+                format!("cert-root-{}", short.get(..12).unwrap_or(&short))
             }
         };
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Idle-Window Incremental Update Timer for Animus (03:30 Beijing / 19:30 UTC)
+
+[Timer]
+OnCalendar=*-*-* 19:30:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+Unit=animus-update.service
+
+[Install]
+WantedBy=timers.target

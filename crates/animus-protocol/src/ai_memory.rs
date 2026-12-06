@@ -167,7 +167,12 @@ impl CausalMemoryEdge {
         if self.prevented_failures >= 2 {
             return true;
         }
-        if self.edge_id.len() >= 4 && self.edge_id.as_bytes()[..4].eq_ignore_ascii_case(b"inv-") {
+        if self
+            .edge_id
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"inv-"))
+        {
             return true;
         }
         let contains_ci = |hay: &str, needle: &[u8]| -> bool {

@@ -417,18 +417,18 @@ fn is_github_token(tok: &str) -> bool {
 
 fn is_aws_access_key(tok: &str) -> bool {
     tok.len() == 20
-        && tok.starts_with("AKIA")
-        && tok[4..]
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && tok.strip_prefix("AKIA").is_some_and(|rest| {
+            rest.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        })
 }
 
 fn is_google_api_key(tok: &str) -> bool {
     tok.len() == 39
-        && tok.starts_with("AIza")
-        && tok[4..]
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && tok.strip_prefix("AIza").is_some_and(|rest| {
+            rest.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
 }
 
 fn is_slack_token(tok: &str) -> bool {

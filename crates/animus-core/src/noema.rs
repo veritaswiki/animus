@@ -4,7 +4,7 @@
 //!
 //! All secret key material is zeroized on drop (`zeroize::Zeroizing`) and never
 //! formatted into debug logs. Every module enforces `#![forbid(unsafe_code)]`
-//! and fail-closed verification with zero `.unwrap()` / `.expect()` in production code.
+//! and fail-closed verification with zero unwrap/expect calls in production code.
 
 pub mod checkpoint;
 pub mod handshake;

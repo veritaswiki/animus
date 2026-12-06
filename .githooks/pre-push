@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+GUARD="${HOME}/Workspaces/canon/scripts/git-pre-push-guard.sh"
+if [[ ! -x "$GUARD" ]]; then
+  echo "[pre-push] ERROR: missing executable guard at $GUARD" >&2
+  exit 1
+fi
+exec "$GUARD" "$@"

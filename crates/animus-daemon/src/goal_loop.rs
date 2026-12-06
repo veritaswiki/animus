@@ -454,7 +454,7 @@ fn tail_utf8_bytes(text: &str, max_bytes: usize) -> String {
     while start < text.len() && !text.is_char_boundary(start) {
         start += 1;
     }
-    text[start..].to_string()
+    text.get(start..).unwrap_or("").to_string()
 }
 
 async fn record_goal_causal_memory(

@@ -1,182 +1,179 @@
-//! Main GPUI desktop shell (`AnimusWorkbenchApp`):
-//! - Left minimalist navigation rail (6 live views + live/offline indicator +
-//!   theme switcher + `Cmd+K` trigger)
-//! - Central active view stage (0ms instant switch)
-//! - Right progressive-disclosure inspector (shown on demand, no nested cards)
-//! - Bottom Toast / Coyote-Time overlay + `Cmd+K` command palette overlay
+//! Shell chrome rendering: top bar, connection banner, navigation rail,
+//! progressive-disclosure inspector drawer, and toast overlay.
 
-use animus_protocol::{Channel, LocusRole, UiThemeMode};
-use gpui::prelude::FluentBuilder;
+use animus_protocol::{LocusRole, UiThemeMode};
 use gpui::{
-    div, px, AnyElement, Context, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window,
+    div, px, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled,
 };
 
-use crate::command_palette::{render_command_palette, CommandPaletteState, PaletteAction};
-use crate::state::{
-    ActiveView, ConnectionState, InlineConfirmAction, InspectorTarget, ToastSeverity,
-    WorkbenchState,
-};
+use crate::state::{ActiveView, ConnectionState, InspectorTarget, ToastSeverity};
 use crate::text_util::truncate_middle;
 use crate::theme::{meta_divider, status_dot, zero_shift_row, TabularNumsExt, Theme, RADIUS_SM};
-use crate::views::{
-    acp_workbench::render_acp_workbench_view, approvals_diff::render_approvals_diff_view,
-    dag_evolution::render_dag_evolution_view, field_topology::render_field_topology_view,
-    memory_inspector::render_memory_inspector_view,
-    security_observability::render_security_observability_view,
-};
 
-pub struct AnimusWorkbenchApp {
-    pub state: WorkbenchState,
-    pub palette: CommandPaletteState,
-    pub focus_handle: FocusHandle,
-}
+use super::AnimusWorkbenchApp;
 
 impl AnimusWorkbenchApp {
-    pub fn new(channel: Channel, cx: &mut Context<Self>) -> Self {
-        let state = WorkbenchState::offline_demo(
-            channel,
-            "Local daemon offline; showing live-schema demo snapshot.",
-        );
-        let palette = CommandPaletteState::new();
-        let focus_handle = cx.focus_handle();
-        Self {
-            state,
-            palette,
-            focus_handle,
-        }
+    pub(super) fn render_top_bar(&self, theme: &Theme) -> AnyElement {
+        let (version_meta, endpoint_meta) = match &self.state.connection {
+            ConnectionState::Connected { daemon_version, .. } => {
+                let ver = if daemon_version.is_empty() {
+                    "connected".to_string()
+                } else {
+                    format!("v{daemon_version}")
+                };
+                let addr = if self.state.snapshot.health.bind_addr.is_empty() {
+                    self.state.endpoint_label.clone()
+                } else {
+                    self.state.snapshot.health.bind_addr.clone()
+                };
+                (ver, addr)
+            }
+            ConnectionState::Connecting {
+                endpoint_label,
+                attempt,
+                ..
+            } => (format!("connecting #{attempt}"), endpoint_label.clone()),
+            ConnectionState::Disconnected { endpoint_label, .. } => {
+                ("disconnected".to_string(), endpoint_label.clone())
+            }
+        };
+
+        div()
+            .h(px(42.0))
+            .px(px(16.0))
+            .bg(theme.bg_surface)
+            .border_b_1()
+            .border_color(theme.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_primary)
+                            .child(self.state.active_view.title()),
+                    )
+                    .child(meta_divider(theme))
+                    .child(
+                        div()
+                            .text_xs()
+                            .tabular_nums()
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(version_meta)),
+                    )
+                    .child(meta_divider(theme))
+                    .child(
+                        div()
+                            .text_xs()
+                            .tabular_nums()
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(endpoint_meta)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child("⌘1–⌘6 Views")
+                    .child("⌘K Commands")
+                    .child("⌘⇧T Theme"),
+            )
+            .into_any_element()
     }
 
-    pub fn execute_palette_action(&mut self, action: PaletteAction) {
-        match action {
-            PaletteAction::SwitchView(v) => self.state.switch_view(v),
-            PaletteAction::SpawnLocus(role) => {
-                self.state.apply_optimistic_spawn(role);
-            }
-            PaletteAction::TriggerMitosis => {
-                self.state.switch_view(ActiveView::FieldTopology);
-                self.state.inline_confirm = Some(InlineConfirmAction::TriggerMitosis);
-            }
-            PaletteAction::MemoryDecay => {
-                self.state.switch_view(ActiveView::MemoryInspector);
-                self.state.inline_confirm = Some(InlineConfirmAction::RunMemoryDecay);
-                self.state
-                    .toasts
-                    .push(ToastSeverity::Info, "Queued memory decay preview");
-            }
-            PaletteAction::AcpRollover => {
-                self.state.switch_view(ActiveView::AcpWorkbench);
-                if let Some(sid) = self.state.selected_session_id.clone() {
-                    self.state.inline_confirm =
-                        Some(InlineConfirmAction::RolloverSession { session_id: sid });
-                }
-            }
-            PaletteAction::ToggleTheme => {
-                let next = self.state.cycle_theme();
-                self.state
-                    .toasts
-                    .push(ToastSeverity::Info, format!("Theme -> {next:?}"));
-            }
-            PaletteAction::SetTheme(mode) => {
-                self.state.theme_mode = mode;
-                self.state.snapshot.preferences.theme = mode;
-            }
-            PaletteAction::ToggleInspector => {
-                self.state.inspector_visible = !self.state.inspector_visible;
-            }
-            PaletteAction::RefreshSnapshot => {
-                self.state
-                    .toasts
-                    .push(ToastSeverity::Success, "Snapshot synchronized");
-            }
-        }
-    }
-
-    fn handle_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        _window: &mut Window,
+    pub(super) fn render_connection_banner(
+        &self,
+        theme: &Theme,
         cx: &mut Context<Self>,
-    ) {
-        let key = event.keystroke.key.as_str();
-        let cmd = event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+    ) -> Option<AnyElement> {
+        let (dot_color, border_color, summary_text) = match &self.state.connection {
+            ConnectionState::Connected { .. } => return None,
+            ConnectionState::Connecting {
+                endpoint_label,
+                attempt,
+                ..
+            } => (
+                theme.status_warn,
+                theme.status_warn,
+                format!("Connecting to animus-daemon ({endpoint_label}) — attempt #{attempt}"),
+            ),
+            ConnectionState::Disconnected {
+                endpoint_label,
+                reason,
+                ..
+            } => (
+                theme.status_err,
+                theme.status_err,
+                format!("Daemon disconnected ({endpoint_label}): {reason}"),
+            ),
+        };
 
-        if cmd && key.eq_ignore_ascii_case("k") {
-            if self.palette.is_open {
-                self.palette.close();
-            } else {
-                self.palette.open(&self.state);
-            }
-            cx.notify();
-            return;
-        }
-
-        if self.palette.is_open {
-            match key {
-                "escape" => self.palette.close(),
-                "down" => self.palette.move_next(),
-                "up" => self.palette.move_prev(),
-                "backspace" => self.palette.pop_char(),
-                "enter" => {
-                    if let Some(action) = self.palette.selected_action() {
-                        self.palette.close();
-                        self.execute_palette_action(action);
-                    }
-                }
-                _ => {
-                    if let Some(ch_str) = &event.keystroke.key_char {
-                        for ch in ch_str.chars() {
-                            if !ch.is_control() {
-                                self.palette.push_char(ch);
-                            }
-                        }
-                    }
-                }
-            }
-            cx.notify();
-            return;
-        }
-
-        if cmd {
-            match key {
-                "1" => self.state.switch_view(ActiveView::FieldTopology),
-                "2" => self.state.switch_view(ActiveView::MemoryInspector),
-                "3" => self.state.switch_view(ActiveView::AcpWorkbench),
-                "4" => self.state.switch_view(ActiveView::DagEvolution),
-                "5" => self.state.switch_view(ActiveView::ApprovalsDiff),
-                "6" => self.state.switch_view(ActiveView::SecurityObservability),
-                "t" if event.keystroke.modifiers.shift => {
-                    self.state.cycle_theme();
-                }
-                "\\" if event.keystroke.modifiers.shift => {
-                    self.state.inspector_visible = !self.state.inspector_visible;
-                }
-                _ => return,
-            }
-            cx.notify();
-        } else if key == "escape" {
-            if self.state.inline_confirm.is_some() {
-                self.state.inline_confirm = None;
-                cx.notify();
-            } else if self.state.inspector_visible
-                && self.state.inspector_target != InspectorTarget::None
-            {
-                self.state.inspector_target = InspectorTarget::None;
-                cx.notify();
-            }
-        }
+        Some(
+            div()
+                .px(px(16.0))
+                .py(px(8.0))
+                .bg(theme.bg_elevated)
+                .border_b_1()
+                .border_color(border_color)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .min_w_0()
+                        .child(status_dot(dot_color))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.text_primary)
+                                .truncate()
+                                .child(SharedString::from(summary_text)),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("reconnect-daemon-btn")
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(RADIUS_SM))
+                        .bg(theme.bg_surface)
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .flex_shrink_0()
+                        .hover(|s| s.bg(theme.bg_hover))
+                        .on_click(cx.listener(|this, _ev, _win, cx| {
+                            this.reconnect(cx);
+                        }))
+                        .child("Reconnect"),
+                )
+                .into_any_element(),
+        )
     }
 
-    fn render_nav_rail(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_nav_rail(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let conn_color = match &self.state.connection {
             ConnectionState::Connected { .. } => theme.status_ok,
-            ConnectionState::Connecting { .. } | ConnectionState::Reconnecting { .. } => {
-                theme.status_warn
-            }
-            ConnectionState::OfflineDemo { .. } => theme.status_info,
+            ConnectionState::Connecting { .. } => theme.status_warn,
+            ConnectionState::Disconnected { .. } => theme.status_err,
         };
-        let channel_label = self.state.snapshot.health.channel.as_str();
+        let channel_label = self.state.connection.channel().as_str();
 
         let mut nav_items = div().flex().flex_col().gap(px(2.0)).flex_1();
         for view in ActiveView::ALL {
@@ -344,7 +341,7 @@ impl AnimusWorkbenchApp {
             .into_any_element()
     }
 
-    fn render_inspector_drawer(&self, theme: &Theme) -> Option<AnyElement> {
+    pub(super) fn render_inspector_drawer(&self, theme: &Theme) -> Option<AnyElement> {
         if !self.state.inspector_visible {
             return None;
         }
@@ -403,7 +400,7 @@ impl AnimusWorkbenchApp {
         )
     }
 
-    fn render_toasts(&self, theme: &Theme) -> Option<AnyElement> {
+    pub(super) fn render_toasts(&self, theme: &Theme) -> Option<AnyElement> {
         let items = self.state.toasts.items();
         if items.is_empty() {
             return None;
@@ -444,110 +441,5 @@ impl AnimusWorkbenchApp {
             );
         }
         Some(stack.into_any_element())
-    }
-}
-
-impl Focusable for AnimusWorkbenchApp {
-    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for AnimusWorkbenchApp {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::resolve(self.state.theme_mode, window.appearance());
-
-        let stage_view: AnyElement = match self.state.active_view {
-            ActiveView::FieldTopology => render_field_topology_view(&self.state, &theme),
-            ActiveView::MemoryInspector => render_memory_inspector_view(&self.state, &theme),
-            ActiveView::AcpWorkbench => render_acp_workbench_view(&self.state, &theme),
-            ActiveView::DagEvolution => render_dag_evolution_view(&self.state, &theme),
-            ActiveView::ApprovalsDiff => render_approvals_diff_view(&self.state, &theme),
-            ActiveView::SecurityObservability => {
-                render_security_observability_view(&self.state, &theme)
-            }
-        };
-
-        let top_bar = div()
-            .h(px(42.0))
-            .px(px(16.0))
-            .bg(theme.bg_surface)
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_primary)
-                            .child(self.state.active_view.title()),
-                    )
-                    .child(meta_divider(&theme))
-                    .child(
-                        div()
-                            .text_xs()
-                            .tabular_nums()
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(format!(
-                                "v{}",
-                                self.state.snapshot.health.version
-                            ))),
-                    )
-                    .child(meta_divider(&theme))
-                    .child(
-                        div()
-                            .text_xs()
-                            .tabular_nums()
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(
-                                self.state.snapshot.health.bind_addr.clone(),
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .child("⌘1–⌘6 Views")
-                    .child("⌘K Commands")
-                    .child("⌘⇧T Theme"),
-            );
-
-        let inspector = self.render_inspector_drawer(&theme);
-        let toasts = self.render_toasts(&theme);
-
-        div()
-            .relative()
-            .size_full()
-            .flex()
-            .bg(theme.bg_canvas)
-            .text_color(theme.text_primary)
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::handle_key_down))
-            .child(self.render_nav_rail(&theme, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(top_bar)
-                    .child(div().flex_1().min_w_0().child(stage_view)),
-            )
-            .when_some(inspector, |el, drawer| el.child(drawer))
-            .when_some(toasts, |el, overlay| el.child(overlay))
-            .when(self.palette.is_open, |el| {
-                el.child(render_command_palette(&self.palette, &theme))
-            })
     }
 }

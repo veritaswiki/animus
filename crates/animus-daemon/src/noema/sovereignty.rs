@@ -130,9 +130,10 @@ impl NoemaFieldSupervisor {
         let next_epoch = prev_epoch.checked_add(1).ok_or_else(|| {
             DaemonError::Internal("NOEMA fencing epoch counter overflow".to_string())
         })?;
+        let lease_uuid = Uuid::new_v4().simple().to_string();
         let lease_id = format!(
             "lease-e{next_epoch}-{}",
-            &Uuid::new_v4().simple().to_string()[..12]
+            lease_uuid.get(..12).unwrap_or(lease_uuid.as_str())
         );
         let reason = req
             .reason

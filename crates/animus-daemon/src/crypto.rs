@@ -88,7 +88,11 @@ impl DeviceIdentity {
 
         let pub_bytes = signing_key.verifying_key().to_bytes();
         let fp = sha256_hex(&pub_bytes);
-        let key_id = format!("animus-{}-{}", channel.as_str(), &fp[..12]);
+        let key_id = format!(
+            "animus-{}-{}",
+            channel.as_str(),
+            fp.get(..12).unwrap_or(fp.as_str())
+        );
 
         Ok(Self {
             signing_key,
@@ -106,7 +110,11 @@ impl DeviceIdentity {
         let fp = sha256_hex(&signing_key.verifying_key().to_bytes());
         Ok(Self {
             signing_key,
-            key_id: format!("animus-{}-{}", channel.as_str(), &fp[..12]),
+            key_id: format!(
+                "animus-{}-{}",
+                channel.as_str(),
+                fp.get(..12).unwrap_or(fp.as_str())
+            ),
             key_path: PathBuf::from("<ephemeral>"),
         })
     }

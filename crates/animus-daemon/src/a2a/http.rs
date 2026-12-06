@@ -130,7 +130,8 @@ pub async fn get_agent_card(State(state): State<Arc<DaemonState>>, headers: Head
                 Err(err) => return http_a2a_error_response(err),
             };
             let body_str = serde_json::to_string(&card).unwrap_or_else(|_| "{}".to_string());
-            let etag = format!("\"{}\"", &sha256_hex(body_str.as_bytes())[..16]);
+            let digest = sha256_hex(body_str.as_bytes());
+            let etag = format!("\"{}\"", digest.get(..16).unwrap_or(digest.as_str()));
             let entry = crate::state::CachedAgentCard {
                 body: axum::body::Bytes::from(body_str),
                 etag,

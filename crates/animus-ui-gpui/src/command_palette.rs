@@ -297,7 +297,7 @@ impl CommandPaletteState {
             }
         }
         let tokens: &[&str] = if overflow_tokens.is_empty() {
-            &stack_tokens[..tok_count]
+            stack_tokens.get(..tok_count).unwrap_or(&[])
         } else {
             &overflow_tokens
         };
@@ -498,7 +498,7 @@ mod tests {
 
     #[test]
     fn command_palette_fuzzy_matches_english_and_chinese_and_wraps_selection() {
-        let state = WorkbenchState::offline_demo(Channel::Stable, "offline");
+        let state = WorkbenchState::new(Channel::Stable, "http://127.0.0.1:17420");
         let mut pal = CommandPaletteState::new();
         pal.open(&state);
         assert!(pal.filtered.len() >= 14);

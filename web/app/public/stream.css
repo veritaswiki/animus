@@ -373,8 +373,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: nowrap;
+  gap: 6px 8px;
+  flex-wrap: wrap;
   padding: 2px 4px;
   min-width: 0;
 }
@@ -382,7 +382,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -393,7 +393,8 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex-shrink: 0;
+  white-space: nowrap;
+  flex-shrink: 1;
 }
 .dock-select-wrap {
   position: relative;
@@ -457,7 +458,7 @@
   color: var(--text);
 }
 .dock-seg-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.composer-actions-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.composer-actions-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: auto; }
 .composer-actions-right .btn { border-radius: var(--radius-sm); padding: 5px 14px; }
 
 /* GenUI Structured Output Blocks (Hairline Architecture, Zero Nested Cages) */

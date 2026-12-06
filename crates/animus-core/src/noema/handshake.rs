@@ -438,8 +438,9 @@ fn derive_initial_session_keys(
     let pq_digest = pq_hasher.finalize();
 
     let mut ikm = Zeroizing::new([0u8; 64]);
-    ikm[..32].copy_from_slice(&**dh_shared);
-    ikm[32..].copy_from_slice(&pq_digest);
+    let (ikm_dh, ikm_pq) = ikm.split_at_mut(32);
+    ikm_dh.copy_from_slice(&**dh_shared);
+    ikm_pq.copy_from_slice(&pq_digest);
 
     let hk = Hkdf::<Sha256>::new(Some(salt_hex.as_bytes()), &*ikm);
     let i2r_root = hkdf_expand_32(&hk, HKDF_INFO_ROOT_I2R)?;

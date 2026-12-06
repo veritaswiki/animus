@@ -1,0 +1,9 @@
+[Unit]
+Description=Animus Isolated Signed Incremental Self-Updater
+After=animus-daemon.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/animus-update.sh --install-dir %h/.local/share/animus --bin-dir %h/.local/bin --health-url http://127.0.0.1:4800/healthz --keep 3
+NoNewPrivileges=true
+PrivateTmp=true

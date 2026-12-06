@@ -315,7 +315,7 @@ impl CoreRuntime {
             if already_synced {
                 continue;
             }
-            let hash_prefix = &entry.blob_sha256[..12.min(entry.blob_sha256.len())];
+            let hash_prefix = entry.blob_sha256.get(..12).unwrap_or(&entry.blob_sha256);
             pending.push(SkillIndexEntry {
                 skill_id: format!("skill-{hash_prefix}"),
                 name,

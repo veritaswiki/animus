@@ -376,7 +376,13 @@ fn extract_request_id(val: &serde_json::Value) -> String {
         .or_else(|| val.get("dispatchId"))
         .and_then(serde_json::Value::as_str)
         .map(ToString::to_string)
-        .unwrap_or_else(|| format!("noema-req-{}", &Uuid::new_v4().simple().to_string()[..12]))
+        .unwrap_or_else(|| {
+            let req_uuid = Uuid::new_v4().simple().to_string();
+            format!(
+                "noema-req-{}",
+                req_uuid.get(..12).unwrap_or(req_uuid.as_str())
+            )
+        })
 }
 
 fn extract_locus_id(val: &serde_json::Value) -> Option<String> {

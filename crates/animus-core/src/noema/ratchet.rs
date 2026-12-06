@@ -587,8 +587,9 @@ fn kdf_root(
         .map_err(|err| CoreError::NoemaCrypto(format!("HKDF DH ratchet expand failure: {err}")))?;
     let mut next_root = Zeroizing::new([0u8; 32]);
     let mut next_chain = Zeroizing::new([0u8; 32]);
-    next_root.copy_from_slice(&okm[..32]);
-    next_chain.copy_from_slice(&okm[32..]);
+    let (okm_root, okm_chain) = okm.split_at(32);
+    next_root.copy_from_slice(okm_root);
+    next_chain.copy_from_slice(okm_chain);
     Ok((next_root, next_chain))
 }
 
@@ -602,9 +603,11 @@ fn kdf_chain(chain_key: &SecretKey32, step: u64) -> Result<ChainStepKeys, CoreEr
     let mut next_chain = Zeroizing::new([0u8; 32]);
     let mut msg_key = Zeroizing::new([0u8; 32]);
     let mut nonce = [0u8; NOEMA_AEAD_NONCE_BYTES];
-    next_chain.copy_from_slice(&okm[..32]);
-    msg_key.copy_from_slice(&okm[32..64]);
-    nonce.copy_from_slice(&okm[64..76]);
+    let (okm_chain, okm_rest) = okm.split_at(32);
+    let (okm_msg, okm_nonce) = okm_rest.split_at(32);
+    next_chain.copy_from_slice(okm_chain);
+    msg_key.copy_from_slice(okm_msg);
+    nonce.copy_from_slice(okm_nonce);
     Ok(ChainStepKeys {
         next_chain,
         msg_key,

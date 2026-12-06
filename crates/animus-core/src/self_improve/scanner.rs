@@ -437,7 +437,7 @@ fn deduplicate_and_rank(raw_items: Vec<RawDefect>) -> Vec<SelfCritiqueDefect> {
                 item.description.trim()
             );
             let evidence_hash = sha256_hex(evidence_input.as_bytes());
-            let defect_id = format!("def-{}", &evidence_hash[..12]);
+            let defect_id = format!("def-{}", evidence_hash.get(..12).unwrap_or(&evidence_hash));
             let score = compute_defect_score(
                 item.severity,
                 item.recurrence_count,

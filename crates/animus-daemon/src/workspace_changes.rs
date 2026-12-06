@@ -206,8 +206,8 @@ fn parse_porcelain_line(line: &str) -> Option<(String, &'static str)> {
     if line.len() < 4 || !line.is_char_boundary(3) {
         return None;
     }
-    let xy = &line[..2];
-    let raw_path = line[3..].trim();
+    let xy = line.get(..2)?;
+    let raw_path = line.get(3..)?.trim();
     if raw_path.is_empty() {
         return None;
     }

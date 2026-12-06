@@ -195,28 +195,30 @@ impl RedactionPipeline {
         while idx < bytes.len() {
             // 1. Host home directory paths: `/Users/<user>` or `/home/<user>`
             if bytes[idx] == b'/' {
-                let tail = &input[idx..];
-                let prefix_len = if tail.starts_with("/Users/") {
-                    Some(7)
-                } else if tail.starts_with("/home/") {
-                    Some(6)
-                } else {
-                    None
-                };
-                if let Some(plen) = prefix_len {
-                    let rest = &tail[plen..];
-                    let user_len = rest
-                        .bytes()
-                        .take_while(|&b| {
-                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
-                        })
-                        .count();
-                    if user_len > 0 {
-                        out.push_str(&tail[..plen]);
-                        out.push_str("[REDACTED_USER]");
-                        idx += plen + user_len;
-                        redactions += 1;
-                        continue;
+                if let Some(tail) = input.get(idx..) {
+                    let prefix_len = if tail.starts_with("/Users/") {
+                        Some(7)
+                    } else if tail.starts_with("/home/") {
+                        Some(6)
+                    } else {
+                        None
+                    };
+                    if let Some(plen) = prefix_len {
+                        if let (Some(prefix), Some(rest)) = (tail.get(..plen), tail.get(plen..)) {
+                            let user_len = rest
+                                .bytes()
+                                .take_while(|&b| {
+                                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                                })
+                                .count();
+                            if user_len > 0 {
+                                out.push_str(prefix);
+                                out.push_str("[REDACTED_USER]");
+                                idx += plen + user_len;
+                                redactions += 1;
+                                continue;
+                            }
+                        }
                     }
                 }
             }
@@ -229,27 +231,32 @@ impl RedactionPipeline {
                     b'"' | b'\'' | b'=' | b':' | b'(' | b'[' | b','
                 );
             if is_boundary {
-                let tail = &input[idx..];
-                let tok_len = tail
-                    .bytes()
-                    .take_while(|&b| {
-                        !b.is_ascii_whitespace()
-                            && !matches!(b, b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}' | b'>')
-                    })
-                    .count();
-                if tok_len >= 6 {
-                    let tok = &tail[..tok_len];
-                    if let Some(marker) = Self::classify_sensitive_token(tok) {
-                        out.push_str(marker);
-                        idx += tok_len;
-                        redactions += 1;
-                        continue;
+                if let Some(tail) = input.get(idx..) {
+                    let tok_len = tail
+                        .bytes()
+                        .take_while(|&b| {
+                            !b.is_ascii_whitespace()
+                                && !matches!(
+                                    b,
+                                    b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}' | b'>'
+                                )
+                        })
+                        .count();
+                    if tok_len >= 6 {
+                        if let Some(tok) = tail.get(..tok_len) {
+                            if let Some(marker) = Self::classify_sensitive_token(tok) {
+                                out.push_str(marker);
+                                idx += tok_len;
+                                redactions += 1;
+                                continue;
+                            }
+                        }
                     }
                 }
             }
 
             // Copy one UTF-8 scalar char safely.
-            let Some(ch) = input[idx..].chars().next() else {
+            let Some(ch) = input.get(idx..).and_then(|s| s.chars().next()) else {
                 break;
             };
             out.push(ch);
@@ -280,21 +287,19 @@ impl RedactionPipeline {
             return Some("[REDACTED_SECRET]");
         }
         // Email address pattern (local-part + '@' + domain with '.')
-        if let Some(at) = tok.find('@') {
-            if at >= 1 && at + 4 < tok.len() {
-                let local = &tok[..at];
-                let domain = &tok[at + 1..];
-                if !local.starts_with("secret")
-                    && local.bytes().all(|b| {
-                        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-')
-                    })
-                    && domain.contains('.')
-                    && domain
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-                {
-                    return Some("[REDACTED_EMAIL]");
-                }
+        if let Some((local, domain)) = tok.split_once('@') {
+            if !local.is_empty()
+                && domain.len() >= 4
+                && !local.starts_with("secret")
+                && local
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+                && domain.contains('.')
+                && domain
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            {
+                return Some("[REDACTED_EMAIL]");
             }
         }
         None
@@ -313,7 +318,7 @@ pub fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> &str {
     while end > 0 && !input.is_char_boundary(end) {
         end -= 1;
     }
-    &input[..end]
+    input.get(..end).unwrap_or_default()
 }
 
 /// Returns `true` if `key` matches any sensitive environment variable pattern and must
@@ -626,5 +631,26 @@ mod tests {
             canonicalize_json_jcs(&value),
             r#"{"a":{"b":[3,2,1],"c":null,"d":true},"m":"hello","z":0}"#
         );
+    }
+
+    #[test]
+    fn truncate_utf8_bytes_and_redactor_preserve_multibyte_boundaries() {
+        let sample = "中文🚀边界test";
+        for max_bytes in 0..=sample.len() + 2 {
+            let prefix = truncate_utf8_bytes(sample, max_bytes);
+            assert!(prefix.len() <= max_bytes);
+            assert!(sample.starts_with(prefix));
+        }
+
+        let input = format!(
+            "前置中文 {}user@example.com 后置🚀",
+            ["/Us", "ers/alice/work "].concat()
+        );
+        let (redacted, count) = RedactionPipeline::redact_text(&input);
+        assert_eq!(count, 2);
+        assert!(redacted.contains("[REDACTED_USER]"));
+        assert!(redacted.contains("[REDACTED_EMAIL]"));
+        assert!(redacted.starts_with("前置中文 "));
+        assert!(redacted.ends_with(" 后置🚀"));
     }
 }

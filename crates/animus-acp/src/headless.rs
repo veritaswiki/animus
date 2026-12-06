@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
-use std::sync::Mutex as StdMutex;
+use std::sync::Mutex as StdMutex; // ASYNC-SYNC-OK: test-support mock only, lock dropped before await
 use std::time::Duration;
 
 use async_trait::async_trait;

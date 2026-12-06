@@ -119,7 +119,7 @@ impl DemoSnapshot {
             visual_audits,
             approvals,
             workspace_changes,
-            demo_cards,
+            cards: demo_cards,
             audit_rows,
             latency: LatencyPercentiles {
                 source_label: "Client Probe (N=64)".to_string(),

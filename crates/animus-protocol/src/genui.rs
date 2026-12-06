@@ -340,7 +340,11 @@ pub fn validate_tier2_html(html: &str) -> Result<(), ProtocolError> {
         let limit = bytes.len() - nlen;
         while i <= limit {
             let b = bytes[i];
-            if (b == first_lo || b == first_hi) && bytes[i..i + nlen].eq_ignore_ascii_case(needle) {
+            if (b == first_lo || b == first_hi)
+                && bytes
+                    .get(i..i + nlen)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(needle))
+            {
                 return true;
             }
             i += 1;

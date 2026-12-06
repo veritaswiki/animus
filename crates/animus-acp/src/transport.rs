@@ -4,10 +4,10 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
-use std::sync::Mutex as StdMutex;
+use std::sync::Mutex as StdMutex; // ASYNC-SYNC-OK: test-support mock only, lock dropped before await
 
 use async_trait::async_trait;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, Mutex};
 
@@ -38,6 +38,47 @@ pub trait AcpTransportFactory: Send + Sync {
 
 /// Bounded channel capacity for ACP subprocess stdout frames (propagates OS pipe backpressure).
 pub const ACP_STDOUT_CHANNEL_CAPACITY: usize = 256;
+
+/// Maximum NDJSON frame size read from an ACP subprocess stdout pipe (4 MiB) to prevent OOM DoS.
+pub const MAX_ACP_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum stderr line size drained from an ACP subprocess (64 KiB).
+const MAX_ACP_STDERR_LINE_BYTES: usize = 64 * 1024;
+
+/// Reads a single newline-delimited UTF-8 frame from `reader` with a hard upper bound of
+/// `max_bytes`, preventing unbounded memory growth on runaway/malicious subprocess output.
+pub(crate) async fn read_bounded_line<R>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, AcpError>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut buf = Vec::new();
+    let limit = max_bytes.saturating_add(1) as u64;
+    let n = reader
+        .take(limit)
+        .read_until(b'\n', &mut buf)
+        .await
+        .map_err(|err| AcpError::Transport(format!("ACP stdout read error: {err}")))?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes {
+        return Err(AcpError::Transport(format!(
+            "ACP frame exceeded maximum size of {max_bytes} bytes"
+        )));
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|err| AcpError::Transport(format!("ACP stdout invalid UTF-8: {err}")))
+}
 
 /// Real subprocess stdio transport launching `agy acp --stdio ...`.
 pub struct StdioAcpTransport {
@@ -88,9 +129,9 @@ impl StdioAcpTransport {
         // Drain stdout NDJSON lines into bounded channel (backpressure propagates to child pipe).
         let alive_stdout = Arc::clone(&alive);
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+            let mut reader = BufReader::new(stdout);
             loop {
-                match lines.next_line().await {
+                match read_bounded_line(&mut reader, MAX_ACP_FRAME_BYTES).await {
                     Ok(Some(line)) => {
                         let trimmed = line.trim();
                         if trimmed.is_empty() {
@@ -113,22 +154,20 @@ impl StdioAcpTransport {
                     }
                     Err(err) => {
                         alive_stdout.store(false, Ordering::SeqCst);
-                        let _ = tx
-                            .send(Err(AcpError::Transport(format!(
-                                "ACP stdout read error: {err}"
-                            ))))
-                            .await;
+                        let _ = tx.send(Err(err)).await;
                         break;
                     }
                 }
             }
         });
 
-        // Drain stderr so the child never blocks on a full pipe buffer.
+        // Drain stderr so the child never blocks on a full pipe buffer (bounded per line).
         if let Some(stderr) = stderr {
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                let mut reader = BufReader::new(stderr);
+                while let Ok(Some(line)) =
+                    read_bounded_line(&mut reader, MAX_ACP_STDERR_LINE_BYTES).await
+                {
                     if !line.trim().is_empty() {
                         tracing::debug!(target: "animus_acp::stderr", "{line}");
                     }
@@ -505,5 +544,57 @@ impl AcpTransportFactory for MockTransportFactory {
         let _ = config.build_args()?;
         self.spawn_count.fetch_add(1, Ordering::SeqCst);
         Ok(MockAcpTransport::standard_antigravity_mock())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_bounded_line_handles_lf_crlf_and_eof_without_newline() {
+        let data =
+            b"{\"jsonrpc\":\"2.0\",\"id\":1}\n{\"jsonrpc\":\"2.0\",\"id\":2}\r\n{\"tail\":true}";
+        let mut reader = BufReader::new(&data[..]);
+
+        let first = read_bounded_line(&mut reader, 1024).await.unwrap();
+        assert_eq!(first.as_deref(), Some(r#"{"jsonrpc":"2.0","id":1}"#));
+
+        let second = read_bounded_line(&mut reader, 1024).await.unwrap();
+        assert_eq!(second.as_deref(), Some(r#"{"jsonrpc":"2.0","id":2}"#));
+
+        let third = read_bounded_line(&mut reader, 1024).await.unwrap();
+        assert_eq!(third.as_deref(), Some(r#"{"tail":true}"#));
+
+        let eof = read_bounded_line(&mut reader, 1024).await.unwrap();
+        assert_eq!(eof, None);
+    }
+
+    #[tokio::test]
+    async fn read_bounded_line_rejects_oversized_frame() {
+        let oversized = [b'a'; 128];
+        let mut reader = BufReader::new(&oversized[..]);
+
+        let err = read_bounded_line(&mut reader, 64)
+            .await
+            .expect_err("oversized frame must return AcpError::Transport");
+        assert!(
+            matches!(err, AcpError::Transport(ref msg) if msg.contains("exceeded maximum size")),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_bounded_line_rejects_invalid_utf8() {
+        let invalid: &[u8] = &[0xFF, 0xFE, b'\n'];
+        let mut reader = BufReader::new(invalid);
+
+        let err = read_bounded_line(&mut reader, 64)
+            .await
+            .expect_err("invalid UTF-8 must return AcpError::Transport");
+        assert!(
+            matches!(err, AcpError::Transport(ref msg) if msg.contains("invalid UTF-8")),
+            "unexpected error: {err:?}"
+        );
     }
 }
