@@ -49,10 +49,8 @@
     root.setAttribute("data-inspector", "visible");
   }
 
-  if (resolvedLocale !== "en") {
-    root.setAttribute("data-i18n-loading", "1");
-    setTimeout(function () {
-      root.removeAttribute("data-i18n-loading");
-    }, 350);
-  }
+  root.setAttribute("data-i18n-loading", "1");
+  setTimeout(function () {
+    root.removeAttribute("data-i18n-loading");
+  }, 350);
 })();

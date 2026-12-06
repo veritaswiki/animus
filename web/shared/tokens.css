@@ -69,6 +69,8 @@
   --z-topbar: 50;
   --z-popover: 55;
   --z-modal: 60;
+  --z-toast: 70;
+  --z-skip: 90;
 }
 
 :root[data-theme="light"] { color-scheme: light; }

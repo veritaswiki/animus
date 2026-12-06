@@ -307,7 +307,7 @@
   right: auto;
   bottom: calc(100% + 10px);
   transform: translateX(-50%);
-  z-index: 20;
+  z-index: var(--z-sticky);
   display: inline-flex;
   align-items: center;
   gap: 6px;

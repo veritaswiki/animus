@@ -1,4 +1,4 @@
-/* Animus Core Shell, Left Rail & Empty Stage (inherits semantic palette from tokens.css) */
+
 
 :root {
   --text-display: clamp(1.625rem, 2.5vw, 2rem);
@@ -21,7 +21,7 @@ html, body {
   text-rendering: optimizeLegibility;
   overflow-x: hidden;
 }
-:root[data-i18n-loading="1"] body { opacity: 0; }
+:root[data-i18n-loading="1"] body { visibility: hidden; }
 code, pre { font-family: var(--mono); }
 button, input, select, textarea { font-family: inherit; color: inherit; }
 a { color: var(--accent); text-decoration: none; }
@@ -34,7 +34,7 @@ p, li { text-wrap: pretty; }
 .ui-icon { display: inline-block; flex-shrink: 0; vertical-align: middle; }
 html body .hidden, [hidden] { display: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.skip-link { position: fixed; top: -48px; left: 12px; z-index: 90; padding: 8px 14px; border-radius: var(--radius-sm); background: var(--accent); color: var(--on-accent); font-size: var(--text-sm); font-weight: 600; text-decoration: none; transition: top 120ms var(--ease-out-quint); }
+.skip-link { position: fixed; top: -48px; left: 12px; z-index: var(--z-skip); padding: 8px 14px; border-radius: var(--radius-sm); background: var(--accent); color: var(--on-accent); font-size: var(--text-sm); font-weight: 600; text-decoration: none; transition: top 120ms var(--ease-out-quint); }
 .skip-link:focus-visible { top: 12px; }
 .show-mobile-inline { display: none; }
 .muted { color: var(--text-muted); font-size: var(--text-sm); line-height: 1.5; text-wrap: pretty; }
@@ -42,7 +42,7 @@ html body .hidden, [hidden] { display: none; }
 .mono { font-family: var(--mono); font-size: var(--text-sm); }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
-/* Semantic 6px Status Dots */
+
 .status-dot {
   width: 6px;
   height: 6px;
@@ -56,7 +56,7 @@ html body .hidden, [hidden] { display: none; }
 .status-dot.warn, .status-dot.approval { background: var(--warn-fg); }
 .status-dot.danger, .status-dot.error { background: var(--danger-fg); }
 
-/* Tactile Hairline Controls */
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -131,10 +131,10 @@ html body .hidden, [hidden] { display: none; }
   overflow: hidden;
 }
 
-/* Single-Row Architectural Topbar */
+
 .topbar {
   position: relative;
-  z-index: 50;
+  z-index: var(--z-topbar);
   height: 48px;
   display: flex;
   align-items: center;
@@ -209,24 +209,13 @@ html body .hidden, [hidden] { display: none; }
   box-shadow: 0 0 0 2px var(--bg);
 }
 
-/* Dismissible Error / Warning Banner */
-.app-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--border);
-  font-size: var(--text-sm);
-  flex-shrink: 0;
-}
+.app-banner { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); width: min(720px, calc(100vw - 24px)); z-index: var(--z-toast); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--modal-shadow); font-size: var(--text-sm); }
 .app-banner.banner-error { background: var(--danger-bg); color: var(--danger-fg); }
 .app-banner.banner-warn { background: var(--warn-bg); color: var(--warn-fg); }
 .app-banner-copy { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; flex: 1 1 220px; }
 .app-banner-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
-/* 3-Column Desktop Grid */
+
 .app-body {
   flex: 1;
   min-height: 0;
@@ -239,7 +228,7 @@ html body .hidden, [hidden] { display: none; }
 .app-body.right-collapsed { grid-template-columns: 260px minmax(0, 1fr) 0px; }
 .app-body.left-collapsed.right-collapsed { grid-template-columns: 0px minmax(0, 1fr) 0px; }
 
-/* Left Sessions Rail */
+
 .sidebar-left {
   display: flex;
   flex-direction: column;
@@ -249,7 +238,7 @@ html body .hidden, [hidden] { display: none; }
   border-right: 1px solid var(--border);
   overflow: hidden;
 }
-.app-body.left-collapsed .sidebar-left { border-right: none; }
+@media (min-width: 769px) { .app-body.left-collapsed .sidebar-left { border-right: none; visibility: hidden; pointer-events: none; } }
 .sidebar-top {
   padding: 12px 10px 10px;
   display: flex;
@@ -415,7 +404,7 @@ html body .hidden, [hidden] { display: none; }
 }
 @media (hover: hover) and (pointer: fine) { .conn-indicator:hover { background: var(--surface-3); color: var(--text); } }
 
-/* Center Editorial Canvas */
+
 .canvas-pane {
   display: flex;
   flex-direction: column;
@@ -443,7 +432,7 @@ html body .hidden, [hidden] { display: none; }
   min-width: 0;
 }
 
-/* Centered Architectural Empty Session Stage */
+
 .chat-empty {
   margin: auto;
   padding: 2vh 0 8vh;
@@ -520,7 +509,7 @@ html body .hidden, [hidden] { display: none; }
 }
 @media (hover: hover) and (pointer: fine) { .text-link-btn:hover { text-decoration: underline; text-underline-offset: 3px; } }
 
-/* Message Turns (Flush Editorial Assistant Prose + Quiet User Bubble) */
+
 .msg-turn {
   display: flex;
   flex-direction: column;
