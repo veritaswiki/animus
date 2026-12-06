@@ -76,7 +76,7 @@ export function updateTopbarContext() {
   const titleEl = $("active-session-title");
   const metaEl = $("active-session-meta");
   if (titleEl) {
-    titleEl.textContent = sess?.title || host?.displayName || t("app.title");
+    titleEl.textContent = sess?.title || host?.displayName || host?.harnessId || t("app.title");
     titleEl.title = titleEl.textContent;
   }
   if (metaEl) {

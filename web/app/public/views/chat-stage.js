@@ -1,7 +1,7 @@
 // Empty Session Stage, Inline Approval Gate Cards, Live Run Status & Inline Error Blocks.
 import { renderDiffPreview } from "../genui.js";
 import { t } from "../i18n/index.js";
-import { el, state } from "../store.js";
+import { cleanLabel, el, state } from "../store.js";
 import { classifyAgentReadiness, formatProviderLabel, getHostAgents } from "./mesh.js";
 
 const STARTER_KEYS = ["chat.starterWorkspace", "chat.starterChecks", "chat.starterArchitecture"];
@@ -90,11 +90,13 @@ export function renderEmptyStage(col, onGenUiAction) {
   let statusText = t("chat.emptyStatusDisconnected");
   if (host) {
     const ready = getHostAgents(host.harnessId).filter((a) => classifyAgentReadiness(a).isReady);
-    const label = host.displayName || host.harnessId;
-    online = ready.length > 0 || host.status === "online";
-    statusText = ready.length > 0
-      ? t("chat.emptyStatusReady", { host: label, count: ready.length, agents: ready.map((a) => formatProviderLabel(a.provider)).join(", ") })
-      : t("chat.emptyStatusNoReadyAgent", { host: label });
+    const label = cleanLabel(host.displayName) || cleanLabel(host.harnessId) || cleanLabel(host.hostId);
+    online = Boolean(label) && (ready.length > 0 || host.status === "online");
+    statusText = !label
+      ? t("chat.emptyStatusDisconnected")
+      : ready.length > 0
+        ? t("chat.emptyStatusReady", { host: label, count: ready.length, agents: ready.map((a) => formatProviderLabel(a.provider)).join(", ") })
+        : t("chat.emptyStatusNoReadyAgent", { host: label });
   }
   const statusRow = el("p", "chat-empty-status");
   statusRow.append(el("span", `status-dot ${online ? "online" : ""}`.trim()), el("span", "", statusText));

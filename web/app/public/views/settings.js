@@ -1,25 +1,9 @@
-/**
- * Restrained Searchable Settings Center (`⌘,` + Left Sidebar Bottom Gear).
- *
- * 5 clear sections:
- * 1. Appearance & Language (System/Dark/Light, System/简体中文/English)
- * 2. Output & Thinking Display (auto_collapse / always_hide / always_expand, Workbench visibility)
- * 3. Connection & Channel (Endpoint, live status, Demo switch, Pair device)
- * 4. Security & Approvals (Policy summary, isolated preview status, pending count)
- * 5. Advanced (collapsed by default — technical diagnostics, AgentCard, ACL, cross-host delegation)
- */
+// Searchable Settings Center (`⌘,` + Sidebar Gear).
 
 import { t } from "../i18n/index.js";
-import { $, state } from "../store.js";
+import { $, el, state } from "../store.js";
 import { createIcon } from "./icons.js";
 import { getPendingApprovalCount } from "./workbench.js";
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
-}
 
 function makeSegmented(options, activeValue, onSelect) {
   const seg = el("div", "dock-seg");
@@ -303,10 +287,12 @@ export function renderSettingsBody(query = "", handlers = {}) {
             tgtSel.className = "select";
             tgtSel.id = "a2a-target";
             for (const h of state.harnesses) {
-              const o1 = el("option", "", `${h.harnessId} (${h.channel})`);
-              o1.value = h.harnessId;
-              const o2 = el("option", "", `${h.harnessId} (${h.channel})`);
-              o2.value = h.harnessId;
+              const hostLabel = h.displayName || h.harnessId || t("composer.noHost");
+              const optText = h.channel ? `${hostLabel} (${h.channel})` : hostLabel;
+              const o1 = el("option", "", optText);
+              o1.value = h.harnessId || "";
+              const o2 = el("option", "", optText);
+              o2.value = h.harnessId || "";
               srcSel.appendChild(o1);
               tgtSel.appendChild(o2);
             }

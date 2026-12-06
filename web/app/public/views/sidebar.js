@@ -1,12 +1,7 @@
-/**
- * Minimalist Left Sessions Sidebar:
- * - 6px semantic status dot + single-line title + muted secondary line
- * - Live running indicator synchronized with active run stopwatch
- * - Hover/focus `⋯` action menu including Rename, Fork, Health, Reconnect, and Delete session
- */
+// Left Sessions Sidebar: status dot, title, live run timer & action popover.
 
 import { t } from "../i18n/index.js";
-import { $, el, state } from "../store.js";
+import { $, cleanLabel, el, state } from "../store.js";
 import { formatElapsedTenths } from "./chat.js";
 import { createIcon } from "./icons.js";
 
@@ -197,8 +192,10 @@ export function renderSessionsSidebar(handlers = {}) {
         });
       }
     } else {
-      const titleEl = el("div", "session-row-title", sess.title || sess.id);
-      titleEl.title = sess.title || sess.id;
+      const id = cleanLabel(sess.id);
+      const safeTitle = cleanLabel(sess.title) || (id && id !== "sess-undefined" ? id : t("sidebar.newSession"));
+      const titleEl = el("div", "session-row-title", safeTitle);
+      titleEl.title = safeTitle;
       main.appendChild(titleEl);
     }
 

@@ -88,6 +88,12 @@ export function createEmptyContextMeter() {
 /**
  * Derives a clean, concise session title from the first user prompt line.
  */
+export const cleanLabel = (v) => {
+  if (typeof v !== "string") return "";
+  const s = v.trim();
+  return s && s !== "undefined" && s !== "null" ? s : "";
+};
+
 export function deriveSessionTitle(promptText, maxChars = 44) {
   const firstLine = String(promptText || "")
     .split(/\r?\n/)
