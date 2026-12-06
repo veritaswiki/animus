@@ -23,7 +23,6 @@ use animus_acp::{
     AcpClient, AcpError, AcpProcessConfig, AcpTransport, AcpTransportFactory, AcpWarmPool,
     MockTransportFactory,
 };
-use animus_core::ai_memory::CausalGraphStore;
 use animus_core::profile::{init_profile, memory_dir_for};
 use animus_daemon::{start_dual_server, DaemonState};
 use animus_protocol::{
@@ -1077,12 +1076,10 @@ async fn autonomous_goal_loop_self_repairs_across_turns_until_verify_passes() {
         prompts[1]
     );
 
-    // Confirm causal memory edge was persisted on completion.
-    let causal_store = CausalGraphStore::open(memory_dir_for(&state.spec)).unwrap();
-    assert!(
-        !causal_store.list_edges().is_empty(),
-        "completed autonomous goal must record causal memory edge"
-    );
+    // Confirm legacy causal-graph.json is no longer created (routed via MemoryRouter SPI).
+    assert!(!memory_dir_for(&state.spec)
+        .join("causal-graph.json")
+        .exists());
 
     srv.shutdown().await;
 }

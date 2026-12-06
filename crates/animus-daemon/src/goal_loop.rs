@@ -13,13 +13,11 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use animus_core::ai_memory::CausalGraphStore;
 use animus_core::context::{JournalAuthor, JournalEntryKind};
-use animus_core::profile::memory_dir_for;
 use animus_protocol::security::{scrub_env, truncate_utf8_bytes};
 use animus_protocol::{
-    AcpPermissionPolicy, AcpProviderKind, AttributionVerdict, CausalMemoryEdge, GoalRunRequest,
-    GoalRunResult, GoalTurnLog,
+    AcpPermissionPolicy, AcpProviderKind, AttributionVerdict, GoalRunRequest, GoalRunResult,
+    GoalTurnLog, LearningEdge,
 };
 use axum::extract::{Path, State};
 use axum::Json;
@@ -463,37 +461,38 @@ async fn record_goal_causal_memory(
     verify_cmd: Option<&str>,
     result: &GoalRunResult,
 ) {
-    let _guard = state.memory_store_lock.lock().await;
-    let mem_dir = memory_dir_for(&state.spec);
-    let Ok(mut store) = CausalGraphStore::open(&mem_dir) else {
+    let Ok(router) = state.live_core_runtime().open_memory_router(None) else {
         return;
     };
-    let now = Utc::now().to_rfc3339();
-    let edge = CausalMemoryEdge {
-        edge_id: format!("goal-edge-{}", Uuid::new_v4().simple()),
-        symptom: format!("Goal: {}", truncate_utf8_bytes(goal, 180)),
-        root_cause: format!(
-            "Completed autonomously in {} turn(s) via persistent ACP session",
-            result.turns_executed
-        ),
-        invariant: format!(
-            "Verified outcome: {}",
-            truncate_utf8_bytes(&result.final_summary, 200)
-        ),
-        verification: verify_cmd
-            .map(|c| format!("verify_command `{c}` exited 0"))
-            .unwrap_or_else(|| "ACP turn converged cleanly".to_string()),
-        blast_radius: "workspace".to_string(),
-        utility_score: 0.78,
-        surprise_weight: if result.turns_executed > 1 { 0.85 } else { 0.5 },
-        prevented_failures: result.turns_executed.saturating_sub(1),
-        hit_count: 1,
-        created_at: now.clone(),
-        last_used_at: now,
-        attribution_verdict: AttributionVerdict::Attributed,
-        promoted_to_federated: false,
+    let symptom = format!("Goal: {}", truncate_utf8_bytes(goal, 180));
+    let root_cause = format!(
+        "Completed autonomously in {} turn(s) via persistent ACP session",
+        result.turns_executed
+    );
+    let invariant = format!(
+        "Verified outcome: {}",
+        truncate_utf8_bytes(&result.final_summary, 200)
+    );
+    let evidence = verify_cmd
+        .map(|c| format!("verify_command `{c}` exited 0"))
+        .unwrap_or_else(|| "ACP turn converged cleanly".to_string());
+    let candidate = animus_core::memory::MemoryWriteCandidate {
+        title: symptom.clone(),
+        cue: symptom.clone(),
+        lesson: invariant.clone(),
+        evidence,
+        confidence: 0.78,
+        cas_hash: None,
+        verdict: AttributionVerdict::Attributed,
+        learning_edge: Some(LearningEdge {
+            failure_pattern: symptom,
+            root_cause,
+            splitter_rule_update: invariant,
+        }),
+        space_id: None,
+        tags: vec!["animus".to_string(), "goal-loop".to_string()],
     };
-    if let Err(err) = store.record_edge(edge) {
-        tracing::warn!(goal_id = %result.goal_id, error = %err, "failed to record goal causal memory edge");
+    if let Err(err) = router.assert_learning(&candidate).await {
+        tracing::warn!(goal_id = %result.goal_id, error = %err, "failed to record goal learning candidate");
     }
 }

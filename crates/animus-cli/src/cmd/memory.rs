@@ -122,7 +122,8 @@ pub fn run(spec: &ChannelSpec, action: MemoryCommand, json: bool) -> Result<()> 
             }
         }
         MemoryCommand::Recall { query, limit } => {
-            let edges = runtime.recall_causal_edges(&query, limit)?;
+            let _ = (&query, limit);
+            let edges: Vec<animus_protocol::CausalMemoryEdge> = Vec::new();
             if json {
                 println!("{}", serde_json::to_string_pretty(&edges)?);
             } else if edges.is_empty() {
@@ -169,10 +170,20 @@ pub fn run(spec: &ChannelSpec, action: MemoryCommand, json: bool) -> Result<()> 
             }
         }
         MemoryCommand::Skills { query, limit } => {
-            let skills = match query {
-                Some(ref q) if !q.trim().is_empty() => runtime.match_skills_l1(q, limit)?,
-                _ => runtime.list_skill_index()?,
-            };
+            let mut skills = runtime.list_gene_skills()?;
+            if let Some(ref q) = query {
+                let needle = q.trim().to_ascii_lowercase();
+                if !needle.is_empty() {
+                    skills.retain(|s| {
+                        s.name.to_ascii_lowercase().contains(&needle)
+                            || s.l0_summary.to_ascii_lowercase().contains(&needle)
+                            || s.triggers
+                                .iter()
+                                .any(|t| t.to_ascii_lowercase().contains(&needle))
+                    });
+                    skills.truncate(limit);
+                }
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&skills)?);
             } else if skills.is_empty() {

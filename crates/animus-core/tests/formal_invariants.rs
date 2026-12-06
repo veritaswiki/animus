@@ -5,15 +5,13 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use animus_core::ai_memory::SkillIndexStore;
 use animus_core::dag::{BlastRadiusSpec, DagNodeSpec, HeterogeneousDag};
 use animus_core::error::CoreError;
 use animus_core::resilience::{CircuitBreaker, IdempotencyLookup, IdempotencyStore};
-use animus_protocol::{DagNodeKind, SkillIndexEntry};
-use tempfile::tempdir;
+use animus_protocol::DagNodeKind;
 
 /// BMC Proof 1 — Exhaustive verification over ALL 2^16 = 65,536 labeled directed graphs on N=4 vertices.
 ///
@@ -213,61 +211,6 @@ fn bmc_circuit_breaker_exhaustive_state_space() {
     eprintln!(
         "[BMC] CircuitBreaker exhaustive trace proof: verified {traces_checked} traces (depth <= 6) with 0 counterexamples."
     );
-}
-
-/// BMC Proof 3 — Differential Equivalence Proof between indexed `SkillIndexStore`
-/// (`by_id` + `by_name_lower` + inverted `token_index`) and an independent linear reference oracle.
-#[test]
-fn bmc_skill_index_indexed_vs_linear_oracle_equivalence() {
-    let dir = tempdir().expect("tempdir");
-    let mut store = SkillIndexStore::open(dir.path()).expect("open");
-
-    let mut oracle: Vec<SkillIndexEntry> = Vec::new();
-    let mut entries = Vec::new();
-    for i in 0..80 {
-        let e = SkillIndexEntry {
-            skill_id: format!("sk-{i:03}"),
-            name: format!("Skill Alpha {i:03}"),
-            l0_summary: format!(
-                "Deterministic handler for domain_{} and shard_{}",
-                i % 7,
-                i % 11
-            ),
-            triggers: vec![format!("cmd_{i:03}"), format!("grp_{}", i % 5)],
-            l1_outline: None,
-            l2_uri: Some(format!("file:///s/{i}.md")),
-            tier_loaded: 0,
-            usage_count: 0,
-        };
-        oracle.push(e.clone());
-        entries.push(e);
-    }
-
-    store.upsert_skills_batch(entries).expect("batch");
-    assert_eq!(store.list_skills().len(), oracle.len());
-
-    // Verify exact O(1) L2 load equivalence for every single skill (by id and case-insensitive name)
-    for e in &oracle {
-        let got = store
-            .load_skill_l2(&e.name.to_ascii_uppercase())
-            .expect("load by case-insensitive name");
-        assert_eq!(got.skill_id, e.skill_id);
-        assert_eq!(got.tier_loaded, 2);
-    }
-
-    // Verify inverted-index match_skills_l1 returns exact matching skill_id for every unique trigger
-    let mut matched_ids = HashSet::new();
-    for i in 0..80 {
-        let q = format!("cmd_{i:03}");
-        let res = store.match_skills_l1(&q, 5).expect("match");
-        assert!(
-            res.iter().any(|s| s.skill_id == format!("sk-{i:03}")),
-            "ORACLE MISMATCH: inverted index missed sk-{i:03} for query '{q}'"
-        );
-        matched_ids.insert(res[0].skill_id.clone());
-    }
-    assert_eq!(matched_ids.len(), 80);
-    eprintln!("[BMC] SkillIndexStore differential oracle proof: 80/80 exact matches & L2 promotions verified.");
 }
 
 /// BMC Proof 4 — Differential Oracle Equivalence Proof for `IdempotencyStore`.

@@ -15,9 +15,9 @@ use animus_daemon::{
 };
 use animus_protocol::a2a::{AgentCard, RelayEnvelope, RelayFrame};
 use animus_protocol::{
-    AcpProviderKind, AiMemoryFrame, AttributionVerdict, CausalMemoryEdge, Channel, ChannelSpec,
-    GeneComponent, HotReloadReport, MemoryDecayReport, MemoryGraphResponse, MeshAgentDescriptor,
-    MeshAgentStatus, MeshControlAction, MeshDispatchResponse, MeshDispatchStatus, MeshHostSummary,
+    AcpProviderKind, AiMemoryFrame, Channel, ChannelSpec, GeneComponent, HotReloadReport,
+    MemoryDecayReport, MemoryGraphResponse, MeshAgentDescriptor, MeshAgentStatus,
+    MeshControlAction, MeshDispatchResponse, MeshDispatchStatus, MeshHostSummary,
     MeshHostsResponse, MeshTransportKind, ProfileConfig, SelfImproveResponse, SelfPrStage,
 };
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
@@ -794,47 +794,6 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
         )
         .unwrap();
 
-    // Seed Layer 2 persistent causal edges directly via CoreRuntime (1 protected invariant + 1 stale).
-    let now_ts = Utc::now().to_rfc3339();
-    let stale_ts = (Utc::now() - chrono::Duration::days(60)).to_rfc3339();
-    let core_rt = state.live_core_runtime();
-    core_rt
-        .record_causal_edge(CausalMemoryEdge {
-            edge_id: "edge-mesh-inv".to_string(),
-            symptom: "mesh dispatch timeout".to_string(),
-            root_cause: "unbounded retry backoff".to_string(),
-            invariant: "Cap mesh dispatch retry budget".to_string(),
-            verification: "cargo test -p animus-daemon".to_string(),
-            blast_radius: "crates/animus-daemon/src/mesh.rs".to_string(),
-            utility_score: 0.92,
-            surprise_weight: 0.80,
-            prevented_failures: 3,
-            hit_count: 4,
-            created_at: now_ts.clone(),
-            last_used_at: now_ts,
-            attribution_verdict: AttributionVerdict::Attributed,
-            promoted_to_federated: false,
-        })
-        .unwrap();
-    core_rt
-        .record_causal_edge(CausalMemoryEdge {
-            edge_id: "edge-stale-noise".to_string(),
-            symptom: "stale transient flake".to_string(),
-            root_cause: "transient".to_string(),
-            invariant: "ignore transient".to_string(),
-            verification: "none".to_string(),
-            blast_radius: "misc".to_string(),
-            utility_score: 0.20,
-            surprise_weight: 0.10,
-            prevented_failures: 0,
-            hit_count: 1,
-            created_at: stale_ts.clone(),
-            last_used_at: stale_ts,
-            attribution_verdict: AttributionVerdict::Attributed,
-            promoted_to_federated: false,
-        })
-        .unwrap();
-
     // 1. GET /api/v1/memory/frame validates <= 3072 bytes & stable prefix ordering!
     let frame: AiMemoryFrame = http
         .get(format!(
@@ -859,7 +818,7 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
         .unwrap();
     assert_eq!(bad_frame.status(), 400);
 
-    // 2. GET /api/v1/memory/graph exposes persisted 0600 causal edges + synced C6 skill index
+    // 2. GET /api/v1/memory/graph returns in-memory C6 skills with zero local causal-graph.json / skill-index.json
     let graph: MemoryGraphResponse = http
         .get(format!("{base_url}/api/v1/memory/graph"))
         .send()
@@ -868,26 +827,18 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
         .json()
         .await
         .unwrap();
-    assert_eq!(graph.total_edges, 2);
+    assert_eq!(graph.total_edges, 0);
     assert_eq!(graph.skills.len(), 1);
     assert_eq!(graph.skills[0].name, "mesh");
 
-    let causal_path = memory_dir_for(&state.spec).join("causal-graph.json");
-    let skill_path = memory_dir_for(&state.spec).join("skill-index.json");
-    assert_eq!(
-        std::fs::metadata(&causal_path)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
-    assert_eq!(
-        std::fs::metadata(&skill_path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert!(!memory_dir_for(&state.spec)
+        .join("causal-graph.json")
+        .exists());
+    assert!(!memory_dir_for(&state.spec)
+        .join("skill-index.json")
+        .exists());
 
-    // 3. POST /api/v1/memory/decay dry-run + live prune persist to CoreRuntime CausalGraphStore
+    // 3. POST /api/v1/memory/decay returns zero-op report (external MemoryProvider owns decay)
     let decay_dry: MemoryDecayReport = http
         .post(format!("{base_url}/api/v1/memory/decay"))
         .json(&serde_json::json!({
@@ -902,26 +853,7 @@ async fn v02_memory_and_self_improve_routes_enforce_budget_and_guarded_lane() {
         .await
         .unwrap();
     assert!(decay_dry.dry_run);
-    assert_eq!(decay_dry.evaluated_edges, 2);
-    assert_eq!(decay_dry.preserved_invariants, 1);
-    assert_eq!(decay_dry.pruned_edges, 1);
-
-    let decay_live: MemoryDecayReport = http
-        .post(format!("{base_url}/api/v1/memory/decay"))
-        .json(&serde_json::json!({
-            "halfLifeDays": 14.0,
-            "pruneThreshold": 0.15,
-            "dryRun": false
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(!decay_live.dry_run);
-    assert_eq!(decay_live.pruned_edges, 1);
-    assert_eq!(core_rt.list_causal_edges().unwrap().len(), 1);
+    assert_eq!(decay_dry.evaluated_edges, 0);
 
     let bad_decay = http
         .post(format!("{base_url}/api/v1/memory/decay"))

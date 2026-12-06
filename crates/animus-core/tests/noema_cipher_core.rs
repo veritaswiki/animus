@@ -18,10 +18,10 @@ use animus_core::self_improve::SelfPrRunStore;
 use animus_core::{profile, CoreError, CoreRuntime};
 use animus_protocol::security::sha256_hex;
 use animus_protocol::{
-    AcpProviderKind, AttributionVerdict, CausalMemoryEdge, Channel, DefectSeverity, DefectSource,
+    AcpProviderKind, AttributionVerdict, Channel, DefectSeverity, DefectSource,
     LocusCapabilityMask, LocusLineageCert, NoemaHandshakeAck, NoemaHandshakeInit,
     NoemaSealedEnvelope, ProfileConfig, SelfCritiqueDefect, SelfPrRun, SelfPrStage,
-    SkillIndexEntry, SovereigntyLease, VerificationLayerKind, VerificationLayerResult,
+    SovereigntyLease, VerificationLayerKind, VerificationLayerResult,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -658,58 +658,7 @@ fn encrypted_cognitive_checkpoint_roundtrip_and_higher_utility_merge() {
     let shadow_rt =
         CoreRuntime::bootstrap(Channel::Dev, &shadow_home, ProfileConfig::default()).unwrap();
 
-    // Populate Prime runtime with causal edges, progressive skills, and self-PR runs.
-    prime_rt
-        .record_causal_edge(CausalMemoryEdge {
-            edge_id: "edge-shared-upgrade".to_string(),
-            symptom: "Stale epoch accepted during failover".to_string(),
-            root_cause: "Missing monotonic fencing epoch check".to_string(),
-            invariant: "Reject any envelope with fencing_epoch < active_epoch".to_string(),
-            verification: "cargo test -p animus-core".to_string(),
-            blast_radius: "noema-cipher".to_string(),
-            utility_score: 0.91,
-            surprise_weight: 0.80,
-            prevented_failures: 3,
-            hit_count: 5,
-            created_at: "2026-06-01T10:00:00Z".to_string(),
-            last_used_at: "2026-06-01T12:00:00Z".to_string(),
-            attribution_verdict: AttributionVerdict::Attributed,
-            promoted_to_federated: true,
-        })
-        .unwrap();
-    prime_rt
-        .record_causal_edge(CausalMemoryEdge {
-            edge_id: "edge-lower-on-prime".to_string(),
-            symptom: "UDS socket permission drift".to_string(),
-            root_cause: "Missing chmod 0600 after bind".to_string(),
-            invariant: "Always enforce 0600 on private sockets".to_string(),
-            verification: "verify_private_file_mode".to_string(),
-            blast_radius: "security".to_string(),
-            utility_score: 0.55,
-            surprise_weight: 0.40,
-            prevented_failures: 1,
-            hit_count: 2,
-            created_at: "2026-06-01T10:00:00Z".to_string(),
-            last_used_at: "2026-06-01T11:00:00Z".to_string(),
-            attribution_verdict: AttributionVerdict::Attributed,
-            promoted_to_federated: false,
-        })
-        .unwrap();
-    prime_rt
-        .upsert_skill_index(SkillIndexEntry {
-            skill_id: "skill-mitosis-ops".to_string(),
-            name: "living-mitosis-ops".to_string(),
-            l0_summary: "Zero-downtime shadow handover protocol".to_string(),
-            triggers: vec!["mitosis".to_string(), "upgrade".to_string()],
-            l1_outline: Some(
-                "Spawn shadow -> stream encrypted checkpoint -> flip lease".to_string(),
-            ),
-            l2_uri: Some("gene://skills/mitosis.md".to_string()),
-            tier_loaded: 1,
-            usage_count: 4,
-        })
-        .unwrap();
-
+    // Populate Prime runtime with self-PR runs (Layer 2/3 local stores retired).
     let mut prime_runs = SelfPrRunStore::open(profile::evolution_dir_for(&prime_rt.spec)).unwrap();
     prime_runs
         .upsert_run(sample_self_pr_run(
@@ -717,44 +666,6 @@ fn encrypted_cognitive_checkpoint_roundtrip_and_higher_utility_merge() {
             "2026-06-01T12:30:00Z",
             "Verified NOEMA checkpoint merge",
         ))
-        .unwrap();
-
-    // Seed Shadow runtime with overlapping edges (one lower utility, one higher utility!).
-    shadow_rt
-        .record_causal_edge(CausalMemoryEdge {
-            edge_id: "edge-shared-upgrade".to_string(),
-            symptom: "Stale epoch accepted during failover".to_string(),
-            root_cause: "Missing monotonic fencing epoch check".to_string(),
-            invariant: "Reject any envelope with fencing_epoch < active_epoch".to_string(),
-            verification: "cargo test -p animus-core".to_string(),
-            blast_radius: "noema-cipher".to_string(),
-            utility_score: 0.42, // LOWER than Prime's 0.91 -> Prime must win!
-            surprise_weight: 0.30,
-            prevented_failures: 1,
-            hit_count: 1,
-            created_at: "2026-06-01T09:00:00Z".to_string(),
-            last_used_at: "2026-06-01T09:30:00Z".to_string(),
-            attribution_verdict: AttributionVerdict::Attributed,
-            promoted_to_federated: false,
-        })
-        .unwrap();
-    shadow_rt
-        .record_causal_edge(CausalMemoryEdge {
-            edge_id: "edge-lower-on-prime".to_string(),
-            symptom: "UDS socket permission drift".to_string(),
-            root_cause: "Missing chmod 0600 after bind".to_string(),
-            invariant: "Always enforce 0600 on private sockets".to_string(),
-            verification: "verify_private_file_mode".to_string(),
-            blast_radius: "security".to_string(),
-            utility_score: 0.88, // HIGHER than Prime's 0.55 -> Shadow must preserve 0.88!
-            surprise_weight: 0.70,
-            prevented_failures: 2,
-            hit_count: 6,
-            created_at: "2026-06-01T09:00:00Z".to_string(),
-            last_used_at: "2026-06-01T12:15:00Z".to_string(),
-            attribution_verdict: AttributionVerdict::Attributed,
-            promoted_to_federated: false,
-        })
         .unwrap();
 
     // Export cognitive checkpoint from Prime.
@@ -765,8 +676,7 @@ fn encrypted_cognitive_checkpoint_roundtrip_and_higher_utility_merge() {
             vec!["sess-live-01".to_string(), "sess-live-02".to_string()],
         )
         .unwrap();
-    assert_eq!(checkpoint.causal_edges.len(), 2);
-    assert_eq!(checkpoint.skill_index.len(), 1);
+    assert!(checkpoint.causal_edges.is_empty());
     assert_eq!(checkpoint.self_pr_runs.len(), 1);
     assert_eq!(checkpoint.active_session_ids.len(), 2);
 
@@ -847,41 +757,12 @@ fn encrypted_cognitive_checkpoint_roundtrip_and_higher_utility_merge() {
     .unwrap();
     assert_eq!(opened, checkpoint);
 
-    // Import into Shadow runtime and verify lossless deduplicated merge preserving higher utility_score!
+    // Import into Shadow runtime and verify SelfPrRun merge + 0600 last-checkpoint.json.
     let report = shadow_rt.import_cognitive_checkpoint(&opened).unwrap();
-    assert_eq!(report.causal_edges_total, 2);
-    assert_eq!(report.skills_merged, 1);
+    assert_eq!(report.causal_edges_total, 0);
+    assert_eq!(report.skills_merged, 0);
     assert_eq!(report.self_pr_runs_merged, 1);
     assert_eq!(report.active_sessions_restored, 2);
-
-    let shadow_edges = shadow_rt.list_causal_edges().unwrap();
-    assert_eq!(shadow_edges.len(), 2);
-
-    let edge_upgrade = shadow_edges
-        .iter()
-        .find(|e| e.edge_id == "edge-shared-upgrade")
-        .unwrap();
-    assert!(
-        edge_upgrade.utility_score >= 0.91,
-        "higher Prime utility_score (0.91) must replace Shadow's 0.42; got {}",
-        edge_upgrade.utility_score
-    );
-    assert!(edge_upgrade.promoted_to_federated);
-
-    let edge_uds = shadow_edges
-        .iter()
-        .find(|e| e.edge_id == "edge-lower-on-prime")
-        .unwrap();
-    assert!(
-        edge_uds.utility_score >= 0.88,
-        "higher Shadow utility_score (0.88) must be preserved over Prime's 0.55; got {}",
-        edge_uds.utility_score
-    );
-
-    let shadow_skills = shadow_rt.list_skill_index().unwrap();
-    assert!(shadow_skills
-        .iter()
-        .any(|s| s.skill_id == "skill-mitosis-ops"));
 
     let shadow_runs = shadow_rt.list_self_improve_runs().unwrap();
     assert!(shadow_runs.iter().any(|r| r.run_id == "selfpr-noema-01"));
