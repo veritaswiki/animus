@@ -1,0 +1,38 @@
+{
+  "suite": "p0-2-owasp-ast10-redteam-chaos",
+  "generated_at_utc": "2026-12-06T11:04:37.939116+00:00",
+  "commit_sha": "b942242aae894180e07652f222fe143165a544ce",
+  "hardware": {
+    "os": "Linux",
+    "kernel": "6.14.0-37-generic",
+    "arch": "x86_64",
+    "cpu_model": "Intel Xeon Processor (Skylake, IBRS)",
+    "cpu_cores": 32,
+    "ram_mib": 64295.9
+  },
+  "offline_suite": {
+    "status": "passed",
+    "passed": 7,
+    "failed": 0,
+    "ignored": 0
+  },
+  "isolated_norma_v0_4_0": {
+    "status": "passed",
+    "cycles": 5,
+    "circuit_break_ms": {
+      "p50": 46.878,
+      "p95": 58.592,
+      "p99": 58.592
+    },
+    "recovery_ms": {
+      "p50": 144.508,
+      "p95": 145.177,
+      "p99": 145.177
+    }
+  },
+  "live_edge_probe": {
+    "status": "passed",
+    "http_status": 401,
+    "expected_http_status": 401
+  }
+}
