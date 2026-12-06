@@ -558,115 +558,6 @@ def gate_3_rust_hygiene() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Gate 4: Desktop Go Architecture & Purity
-# ---------------------------------------------------------------------------
-
-def gate_4_desktop_go() -> list[str]:
-    violations: list[str] = []
-    desktop_dir = REPO_ROOT / "desktop"
-    pure_view_files = {
-        "desktop/internal/uiapp/rail.go",
-        "desktop/internal/uiapp/canvas.go",
-        "desktop/internal/uiapp/activity_view.go",
-        "desktop/internal/uiapp/composer_view.go",
-        "desktop/internal/uiapp/cards.go",
-        "desktop/internal/uiapp/components.go",
-        "desktop/internal/uiapp/icons.go",
-        "desktop/internal/uiapp/inspector.go",
-        "desktop/internal/uiapp/inspector_changes.go",
-        "desktop/internal/uiapp/inspector_field.go",
-        "desktop/internal/uiapp/inspector_approvals.go",
-        "desktop/internal/uiapp/settings_view.go",
-        "desktop/internal/uiapp/command_palette.go",
-        "desktop/internal/uiapp/theme.go",
-    }
-    allowed_desktop_dag = {
-        "internal/channel": set(),
-        "internal/i18n": set(),
-        "internal/protocol": {"internal/channel"},
-        "internal/updater": {"internal/channel"},
-        "internal/widget": {"internal/protocol"},
-        "internal/daemon": {"internal/channel", "internal/protocol"},
-        "internal/uiapp": {
-            "internal/channel",
-            "internal/i18n",
-            "internal/protocol",
-            "internal/daemon",
-            "internal/updater",
-            "internal/widget",
-        },
-        "assets": set(),
-        "cmd/animus-desktop": {
-            "assets",
-            "internal/channel",
-            "internal/i18n",
-            "internal/protocol",
-            "internal/daemon",
-            "internal/updater",
-            "internal/widget",
-            "internal/uiapp",
-        },
-    }
-    mod_prefix = "github.com/veritaswiki/animus/desktop/"
-
-    for go_file in sorted(desktop_dir.rglob("*.go")):
-        f_rel = rel(go_file)
-        text = go_file.read_text(encoding="utf-8")
-        raw_lines = text.splitlines()
-        code_lines = strip_c_like_comments_line_preserving(text)
-        pkg_rel = go_file.parent.relative_to(desktop_dir).as_posix()
-
-        # Check raw lines for // #cgo directives
-        for ln, raw in enumerate(raw_lines, start=1):
-            if re.search(r"//\s*#cgo\b", raw):
-                violations.append(f"{f_rel}:{ln}: forbidden CGO directive: {raw.strip()}")
-
-        in_import_block = False
-        for ln, code in code_lines:
-            s = code.strip()
-            if re.match(r'^import\s+"C"\b', s):
-                violations.append(f'{f_rel}:{ln}: forbidden import "C" (CGO_ENABLED=0 invariant)')
-            if re.match(r"^import\s*\(", s):
-                in_import_block = True
-            elif in_import_block:
-                if s.startswith(")"):
-                    in_import_block = False
-                elif re.match(r'^(?:[A-Za-z0-9_.]+\s+)?"C"$', s):
-                    violations.append(f'{f_rel}:{ln}: forbidden import "C" (CGO_ENABLED=0 invariant)')
-
-            # ui.Hex( only permitted in desktop/internal/uiapp/theme.go
-            if f_rel.startswith("desktop/internal/uiapp/") and f_rel != "desktop/internal/uiapp/theme.go":
-                if "ui.Hex(" in code:
-                    violations.append(
-                        f"{f_rel}:{ln}: ui.Hex(...) is only permitted in desktop/internal/uiapp/theme.go"
-                    )
-
-            # Pure view files must never spawn goroutines
-            if f_rel in pure_view_files and re.search(r"\bgo\s+func\s*\(", code):
-                violations.append(
-                    f"{f_rel}:{ln}: forbidden 'go func(' inside pure view file {f_rel}"
-                )
-
-            # Zero static "fence-card" key collision
-            if f_rel.startswith("desktop/internal/uiapp/") and '"fence-card"' in code:
-                violations.append(
-                    f'{f_rel}:{ln}: forbidden static key "fence-card" (causes duplicate fence key collision)'
-                )
-
-            # Enforce Desktop internal Go package DAG (non-test files)
-            if not go_file.name.endswith("_test.go") and pkg_rel in allowed_desktop_dag:
-                for m in re.finditer(r'"(' + re.escape(mod_prefix) + r'[^"]+)"', code):
-                    target_pkg = m.group(1)[len(mod_prefix) :]
-                    if target_pkg not in allowed_desktop_dag[pkg_rel]:
-                        violations.append(
-                            f"{f_rel}:{ln}: forbidden Desktop Go import '{pkg_rel}' -> '{target_pkg}' "
-                            f"(allowed: {sorted(allowed_desktop_dag[pkg_rel])})"
-                        )
-
-    return violations
-
-
-# ---------------------------------------------------------------------------
 # Gate 5: Web & GenUI Security & Design Invariants
 # ---------------------------------------------------------------------------
 
@@ -800,7 +691,6 @@ def gate_6_golden_contracts() -> list[str]:
 
     required_tests = [
         "crates/animus-protocol/tests/golden_contracts.rs",
-        "desktop/internal/protocol/golden_test.go",
         "web/app/tests/golden-contracts.test.ts",
     ]
     for test_rel in required_tests:
@@ -839,37 +729,6 @@ def gate_7_version_ssot() -> list[str]:
             if m:
                 return ln, m
         return 1, None
-
-    # 1. desktop/cmd/animus-desktop/main.go
-    go_main = REPO_ROOT / "desktop/cmd/animus-desktop/main.go"
-    ln, m = find_line(go_main, r'const\s+defaultVersion\s*=\s*"([^"]+)"')
-    if not m:
-        violations.append(f"{rel(go_main)}:1: missing `const defaultVersion = \"...\"`")
-    elif m.group(1) != ws_ver:
-        violations.append(
-            f"{rel(go_main)}:{ln}: version mismatch: got '{m.group(1)}', expected '{ws_ver}' (from Cargo.toml)"
-        )
-
-    # 2. desktop/mygo.config.ts
-    mygo_cfg = REPO_ROOT / "desktop/mygo.config.ts"
-    ln, m = find_line(
-        mygo_cfg,
-        r'isDev\s*\?\s*"([0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+)"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)"',
-    )
-    if not m:
-        violations.append(
-            f"{rel(mygo_cfg)}:1: missing dual-channel default version ternary `isDev ? \"X.Y.Z-dev.N\" : \"X.Y.Z\"`"
-        )
-    else:
-        dev_ver, stable_ver = m.group(1), m.group(2)
-        if stable_ver != ws_ver:
-            violations.append(
-                f"{rel(mygo_cfg)}:{ln}: stable version mismatch: got '{stable_ver}', expected '{ws_ver}'"
-            )
-        if not dev_ver.startswith(f"{ws_ver}-dev."):
-            violations.append(
-                f"{rel(mygo_cfg)}:{ln}: dev version mismatch: got '{dev_ver}', expected prefix '{ws_ver}-dev.'"
-            )
 
     # 3 & 4. web/app/package.json & web/docs/package.json
     for pkg_rel in ("web/app/package.json", "web/docs/package.json"):
@@ -926,11 +785,6 @@ def gate_8_god_file_limit() -> list[str]:
 
     for p in sorted((REPO_ROOT / "crates").rglob("src/**/*.rs")):
         scanned[rel(p)] = len(extract_rust_prod_lines(p.read_text(encoding="utf-8")))
-
-    for p in sorted((REPO_ROOT / "desktop").rglob("*.go")):
-        if p.name.endswith("_test.go"):
-            continue
-        scanned[rel(p)] = len(p.read_text(encoding="utf-8").splitlines())
 
     for p in sorted((REPO_ROOT / "web/app/src").rglob("*.ts")):
         scanned[rel(p)] = len(p.read_text(encoding="utf-8").splitlines())
@@ -1296,18 +1150,17 @@ def gate_12_rust_l1_security() -> list[str]:
 # ---------------------------------------------------------------------------
 
 GATES = [
-    ("1/12 Rust Crate DAG & animus-hook <2ms Red Line", gate_1_rust_dag),
-    ("2/12 Cargo Workspace Dependency Governance", gate_2_workspace_deps),
-    ("3/12 Rust Production Hygiene (.unwrap/.expect/--agent)", gate_3_rust_hygiene),
-    ("4/12 Desktop Go Architecture & Purity", gate_4_desktop_go),
-    ("5/12 Web & GenUI Security & Design Invariants", gate_5_web_security),
-    ("6/12 Cross-Language Golden Contract SSOT", gate_6_golden_contracts),
-    ("7/12 Product Version Single Source of Truth", gate_7_version_ssot),
-    ("8/12 Anti-God-File Production Line Ceiling", gate_8_god_file_limit),
-    ("9/12 Rust Memory Safety (#![forbid(unsafe_code)])", gate_9_rust_forbid_unsafe),
-    ("10/12 OpenAPI 3.1 & JSON Schema Contracts", gate_10_contracts_syntax),
-    ("11/12 GitHub Actions 40-Hex Commit SHA Pinning", gate_11_workflows_sha_pinning),
-    ("12/12 Rust L1 Security Ratchet (scripts/check-rust-l1.sh)", gate_12_rust_l1_security),
+    ("1/11 Rust Crate DAG & animus-hook <2ms Red Line", gate_1_rust_dag),
+    ("2/11 Cargo Workspace Dependency Governance", gate_2_workspace_deps),
+    ("3/11 Rust Production Hygiene (.unwrap/.expect/--agent)", gate_3_rust_hygiene),
+    ("4/11 Web & GenUI Security & Design Invariants", gate_5_web_security),
+    ("5/11 Cross-Language Golden Contract SSOT", gate_6_golden_contracts),
+    ("6/11 Product Version Single Source of Truth", gate_7_version_ssot),
+    ("7/11 Anti-God-File Production Line Ceiling", gate_8_god_file_limit),
+    ("8/11 Rust Memory Safety (#![forbid(unsafe_code)])", gate_9_rust_forbid_unsafe),
+    ("9/11 OpenAPI 3.1 & JSON Schema Contracts", gate_10_contracts_syntax),
+    ("10/11 GitHub Actions 40-Hex Commit SHA Pinning", gate_11_workflows_sha_pinning),
+    ("11/11 Rust L1 Security Ratchet (scripts/check-rust-l1.sh)", gate_12_rust_l1_security),
 ]
 
 total_violations = 0

@@ -1,6 +1,6 @@
 //! Canonical cross-client Daemon HTTP/UDS Control API DTOs (`/api/v1/...`).
 //!
-//! Shared SSOT across Rust (`animus-daemon`, `animus-cli`), Go (`desktop/internal/daemon`),
+//! Shared SSOT across Rust (`animus-daemon`, `animus-cli`), GPUI Desktop (`animus-ui-gpui`),
 //! and TypeScript (`web/app`), eliminating wire field divergence (e.g. `actionId`,
 //! `diffSha256`, `nonce`, `oldSessionId`).
 

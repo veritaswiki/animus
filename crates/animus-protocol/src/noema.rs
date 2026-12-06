@@ -9,7 +9,7 @@
 //!   strict v0.3.0 backwards compatibility.
 //!
 //! Shared SSOT across Rust (`animus-core`, `animus-daemon`, `animus-cli`),
-//! Go Desktop (`desktop/internal/protocol`), and Web/Cloudflare Relay
+//! GPUI Desktop (`animus-ui-gpui`), and Web/Cloudflare Relay
 //! (`web/app/src/shared`), enforcing:
 //! - Monotonic capability attenuation across offline Ed25519 lineage delegation;
 //! - Monotonic Fencing Epoch sovereignty leases preventing split-brain writes;

@@ -18,11 +18,11 @@ fi
 if [[ "${CHANNEL}" == "dev" ]]; then
   APP_NAME="Animus Dev"
   BUNDLE_ID="wiki.veritas.animus.dev"
-  ICON_SRC="desktop/assets/icon-dev.png"
+  ICON_SRC="crates/animus-ui-gpui/assets/icon-dev.png"
 else
   APP_NAME="Animus"
   BUNDLE_ID="wiki.veritas.animus"
-  ICON_SRC="desktop/assets/icon.png"
+  ICON_SRC="crates/animus-ui-gpui/assets/icon.png"
 fi
 
 APP_DIR="${OUT_DIR}/${APP_NAME}.app"

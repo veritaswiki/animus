@@ -58,7 +58,7 @@ mod tests {
         ]));
         assert!(touches_ui_surface(&["web/app/public/app.js".to_string()]));
         assert!(touches_ui_surface(&[
-            "desktop/internal/uiapp/canvas.go".to_string()
+            "crates/animus-ui-gpui/src/state/workbench.rs".to_string()
         ]));
         assert!(touches_ui_surface(&[
             "crates/animus-protocol/src/genui.rs".to_string()
@@ -197,9 +197,9 @@ mod tests {
             EvolutionConfig::default(),
             Arc::new(
                 MockPatchExecutor::with_diff(
-                    "--- a/desktop/internal/uiapp/cards.go\n+++ b/desktop/internal/uiapp/cards.go\n@@ -1 +1 @@\n-old\n+new\n",
+                    "--- a/crates/animus-ui-gpui/src/state/snapshot.rs\n+++ b/crates/animus-ui-gpui/src/state/snapshot.rs\n@@ -1 +1 @@\n-old\n+new\n",
                 )
-                .with_changed_files(vec!["desktop/internal/uiapp/cards.go".to_string()])
+                .with_changed_files(vec!["crates/animus-ui-gpui/src/state/snapshot.rs".to_string()])
                 .with_ui_visual_audit(bad_evidence),
             ),
             Arc::new(MockGateRunner::all_pass()),
@@ -215,7 +215,9 @@ mod tests {
                         target_defect_id: None,
                     },
                     &SelfCritiqueInput {
-                        manual_defects: vec![sample_defect_for("desktop/internal/uiapp/cards.go")],
+                        manual_defects: vec![sample_defect_for(
+                            "crates/animus-ui-gpui/src/state/snapshot.rs",
+                        )],
                         ..Default::default()
                     },
                 )
