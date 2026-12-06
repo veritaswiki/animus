@@ -26,8 +26,13 @@ export function closeDrawers() {
 export function syncLayoutVisibility() {
   const body = $("app-body");
   if (!body) return;
-  body.classList.toggle("left-collapsed", Boolean(state.leftCollapsed));
-  body.classList.toggle("right-collapsed", !state.preferences.inspectorVisible);
+  const lc = Boolean(state.leftCollapsed);
+  const rc = !state.preferences.inspectorVisible;
+  body.classList.toggle("left-collapsed", lc);
+  body.classList.toggle("right-collapsed", rc);
+  const setHidden = (id, h) => { const el = $(id); if (el) { el.inert = h; el.setAttribute("aria-hidden", String(h)); } };
+  setHidden("sidebar-left", !isMobileViewport() && lc);
+  setHidden("pane-workbench", !isNarrowDesktop() && rc);
 
   const wbBtn = $("workbench-toggle-btn");
   if (wbBtn) {

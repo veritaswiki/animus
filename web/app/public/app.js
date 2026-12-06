@@ -662,8 +662,10 @@ async function boot() {
 
   if (wantDemo) {
     await runtime.enableDemoMode(true, { stress: wantStress });
+    document.documentElement.removeAttribute("data-i18n-loading");
     return;
   }
+  document.documentElement.removeAttribute("data-i18n-loading");
 
   void fetchPreferences().then(async (remote) => {
     if (!remote || typeof remote !== "object") return;

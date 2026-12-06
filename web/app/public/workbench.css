@@ -10,7 +10,7 @@
   border-left: 1px solid var(--border);
   overflow: hidden;
 }
-.app-body.right-collapsed .workbench-right { border-left: none; }
+@media (min-width: 1280px) { .app-body.right-collapsed .workbench-right { border-left: none; visibility: hidden; pointer-events: none; } }
 
 .wb-tabs {
   display: grid;
@@ -290,7 +290,7 @@
   right: 0;
   bottom: 0;
   width: min(560px, 94vw);
-  z-index: 45;
+  z-index: var(--z-sticky-bar);
   background: var(--surface);
   border-left: 1px solid var(--border-strong);
   box-shadow: var(--modal-shadow);
@@ -333,7 +333,7 @@
   position: fixed;
   inset: 48px 0 0 0;
   background: var(--backdrop);
-  z-index: 35;
+  z-index: var(--z-backdrop);
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
@@ -351,7 +351,7 @@
   position: fixed;
   inset: 0;
   background: var(--backdrop);
-  z-index: 60;
+  z-index: var(--z-modal);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -497,7 +497,7 @@
 /* Anchored Session Context Menu Popover */
 .popover-menu {
   position: fixed;
-  z-index: 55;
+  z-index: var(--z-popover);
   min-width: 184px;
   background: var(--surface);
   border: 1px solid var(--border-strong);

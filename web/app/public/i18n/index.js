@@ -128,9 +128,7 @@ export async function setLanguagePreference(preference) {
   activeCatalog = catalog;
 
   applyI18nToDom();
-  if (typeof document !== "undefined") {
-    document.documentElement?.removeAttribute("data-i18n-loading");
-  }
+
 
   for (const fn of listeners) {
     try {
