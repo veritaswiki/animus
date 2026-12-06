@@ -54,13 +54,25 @@ pub(super) fn redact_single_pass(
 }
 
 pub(super) fn percent_encode_basic(raw: &str) -> String {
+    percent_encode_with_case(raw, true)
+}
+
+pub(super) fn percent_encode_basic_lower(raw: &str) -> String {
+    percent_encode_with_case(raw, false)
+}
+
+fn percent_encode_with_case(raw: &str, uppercase_hex: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     for b in raw.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);
         } else {
             use std::fmt::Write as _;
-            let _ = write!(&mut out, "%{b:02X}");
+            if uppercase_hex {
+                let _ = write!(&mut out, "%{b:02X}");
+            } else {
+                let _ = write!(&mut out, "%{b:02x}");
+            }
         }
     }
     out

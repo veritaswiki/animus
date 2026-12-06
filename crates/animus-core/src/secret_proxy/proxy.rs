@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::error::CoreError;
 
-use super::redaction::{percent_encode_basic, redact_single_pass};
+use super::redaction::{percent_encode_basic, percent_encode_basic_lower, redact_single_pass};
 use super::store::{SecretStore, SecretValue};
 
 /// Outbound HTTP request carrying optional `@secret:<name>` placeholders before boundary signing.
@@ -234,10 +234,17 @@ impl VarlockProxy {
                 self.config.placeholder_prefix,
                 secret.name()
             );
-            let url_enc = percent_encode_basic(raw);
+            let url_enc_upper = percent_encode_basic(raw);
+            let url_enc_lower = percent_encode_basic_lower(raw);
             let b64_std = BASE64_STD.encode(raw.as_bytes());
             let b64_url = BASE64_URL.encode(raw.as_bytes());
-            for cand in [raw.to_string(), url_enc, b64_std, b64_url] {
+            for cand in [
+                raw.to_string(),
+                url_enc_upper,
+                url_enc_lower,
+                b64_std,
+                b64_url,
+            ] {
                 if cand.len() >= 4 && !patterns.iter().any(|(p, _)| p == &cand) {
                     patterns.push((cand, marker.clone()));
                 }

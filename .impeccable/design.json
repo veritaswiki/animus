@@ -1,0 +1,39 @@
+{
+  "$schema": "https://veritaswiki.dev/schemas/design-activation.v2.json",
+  "version": "2.0.0",
+  "repository": "animus",
+  "designContract": "DESIGN.md",
+  "themes": {
+    "default": "white-studio",
+    "supported": ["white-studio", "warm-paper", "carbon-noir"],
+    "surfaces": {
+      "white-studio": {
+        "canvas": "#F7F7F7",
+        "sheet": "#FFFFFF",
+        "inkPrimary": "#141414",
+        "border": "#E6E6E4"
+      },
+      "warm-paper": {
+        "canvas": "#F7F5F0",
+        "sheet": "#FCFBF8",
+        "inkPrimary": "#1F1E1C",
+        "border": "#DFDBD1"
+      },
+      "carbon-noir": {
+        "canvas": "#0B0D0C",
+        "surface": "#121614",
+        "inkPrimary": "#ECEAE0",
+        "border": "#242B27"
+      }
+    }
+  },
+  "accent": {
+    "name": "Kuro Pine / Phosphor Emerald",
+    "singleVoice": true,
+    "light": "#166534",
+    "dark": "#34D399"
+  },
+  "gates": {
+    "designMdL1": "node $CANON_ROOT/l1-gates/check-design-md.mjs DESIGN.md"
+  }
+}
