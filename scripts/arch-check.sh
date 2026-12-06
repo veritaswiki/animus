@@ -920,9 +920,7 @@ def gate_8_god_file_limit() -> list[str]:
     #   - No new files may ever be added here (all new/refactored files MUST be <= 750 prod LOC).
     #   - Existing ratcheted files may NEVER grow beyond their pinned ceiling.
     #   - Once a ratcheted file drops to <= 750 prod LOC, remove it here to lock in the reduction.
-    RATCHET_CEILINGS = {
-        "web/app/src/shared/a2a.ts": 764,
-    }
+    RATCHET_CEILINGS: dict[str, int] = {}
 
     scanned: dict[str, int] = {}
 

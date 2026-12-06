@@ -177,4 +177,50 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn validate_provider_args_rejects_nul_bytes_and_antigravity_agent_flag_variants() {
+        // NUL byte injection must be rejected across all provider kinds.
+        let nul_args = vec!["--model".to_string(), "ok\0injected".to_string()];
+        assert!(matches!(
+            validate_provider_args(AcpProviderKind::Codex, &nul_args),
+            Err(AcpError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            validate_provider_args(AcpProviderKind::Antigravity, &nul_args),
+            Err(AcpError::InvalidConfig(_))
+        ));
+
+        // Antigravity unconditionally rejects custom agent CLI flags.
+        let agent_flag = vec!["--agent=custom".to_string()];
+        assert!(validate_provider_args(AcpProviderKind::Antigravity, &agent_flag).is_err());
+
+        // Clean arguments pass validation.
+        let clean = vec!["acp".to_string(), "--stdio".to_string()];
+        assert!(validate_provider_args(AcpProviderKind::Antigravity, &clean).is_ok());
+    }
+
+    #[test]
+    fn sanitize_version_output_strips_paths_caps_32_chars_and_handles_empty_or_multibyte() {
+        assert_eq!(sanitize_version_output(""), None);
+        assert_eq!(sanitize_version_output("   \n\t\n"), None);
+        assert_eq!(sanitize_version_output("no-version-token-here"), None);
+
+        // Path-like tokens must be skipped; valid semver token extracted cleanly.
+        assert_eq!(
+            sanitize_version_output("/usr/local/bin/agy (v1.5.22-rc.1)\nextra line"),
+            Some("1.5.22-rc.1".to_string())
+        );
+
+        // Oversized version tokens are capped at <= 32 chars.
+        let long_ver = format!("cli v1.2.3-{}", "a".repeat(60));
+        let sanitized = sanitize_version_output(&long_ver).expect("version parsed");
+        assert_eq!(sanitized.len(), 32);
+
+        // Multibyte prefix noise does not break parsing.
+        assert_eq!(
+            sanitize_version_output("版本信息🚀 v2.10.0+build.9"),
+            Some("2.10.0+build.9".to_string())
+        );
+    }
 }
