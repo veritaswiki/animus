@@ -149,4 +149,12 @@ pub enum CoreError {
     /// NOEMA-CIPHER v1 (NSRP) handshake, replay, epoch, prefix binding, or AEAD rejection.
     #[error("NOEMA cipher rejection: {0}")]
     NoemaCipherRejected(String),
+
+    /// Pluggable secret provider error (invalid URI, unsupported scheme, upstream error, timeout).
+    #[error("secret provider error: {0}")]
+    SecretProviderError(String),
+
+    /// Fail-closed 401 identity verification or token revocation rejection.
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
 }
