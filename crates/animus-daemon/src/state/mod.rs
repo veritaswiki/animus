@@ -150,6 +150,7 @@ pub struct DaemonState {
     pub mesh: MeshRegistry,
     pub noema: NoemaFieldSupervisor,
     pub memory_store_lock: AsyncMutex<()>,
+    pub memory_router: Arc<animus_core::memory::MemoryRouter>,
     pub self_improve_store_lock: AsyncMutex<()>,
     pub preferences_store_lock: AsyncMutex<()>,
     self_improve_override: StdRwLock<Option<Arc<SelfImproveOrchestrator>>>,
@@ -245,6 +246,11 @@ impl DaemonState {
             last_error: None,
         };
 
+        let memory_router = Arc::new(core.open_memory_router(None).unwrap_or_else(|_| {
+            animus_core::memory::MemoryRouter::fallback_only(Arc::new(
+                animus_core::memory::SessionFrameProvider::default(),
+            ))
+        }));
         let state = Arc::new(Self {
             core,
             spec,
@@ -262,6 +268,7 @@ impl DaemonState {
             mesh,
             noema,
             memory_store_lock: AsyncMutex::new(()),
+            memory_router,
             self_improve_store_lock: AsyncMutex::new(()),
             preferences_store_lock: AsyncMutex::new(()),
             self_improve_override: StdRwLock::new(None),
