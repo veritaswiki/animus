@@ -352,7 +352,6 @@ fn bmc_idempotency_store_differential_oracle_equivalence() {
                 stored_at: now,
             });
         }
-
     }
 
     struct DetRng(u64);

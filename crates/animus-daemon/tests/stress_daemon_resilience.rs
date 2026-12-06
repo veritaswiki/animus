@@ -215,7 +215,10 @@ async fn concurrent_multi_session_sse_audit_idempotency_and_cancel_stability(
             let now = Instant::now();
             {
                 let mut guard = idem.lock().await;
-                assert!(matches!(guard.check(&key, &fp, now), IdempotencyLookup::New));
+                assert!(matches!(
+                    guard.check(&key, &fp, now),
+                    IdempotencyLookup::New
+                ));
                 guard.store(key.clone(), fp.clone(), 200, b"ok".to_vec(), now);
                 assert!(matches!(
                     guard.check(&key, &fp, now),

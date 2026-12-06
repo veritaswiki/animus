@@ -81,9 +81,10 @@ impl WorkbenchState {
         };
         let channel = snapshot.health.channel;
 
-        let session_still_exists = self.selected_session_id.as_deref().is_some_and(|id| {
-            snapshot.sessions.iter().any(|s| s.session_id == id)
-        });
+        let session_still_exists = self
+            .selected_session_id
+            .as_deref()
+            .is_some_and(|id| snapshot.sessions.iter().any(|s| s.session_id == id));
         if !session_still_exists {
             self.selected_session_id = snapshot.sessions.first().map(|s| s.session_id.clone());
         }
@@ -101,15 +102,12 @@ impl WorkbenchState {
                 .map(|a| a.challenge.approval_id.clone());
         }
 
-        let run_still_exists = self.selected_run_id.as_deref().is_some_and(|id| {
-            snapshot.self_improve.runs.iter().any(|r| r.run_id == id)
-        });
+        let run_still_exists = self
+            .selected_run_id
+            .as_deref()
+            .is_some_and(|id| snapshot.self_improve.runs.iter().any(|r| r.run_id == id));
         if !run_still_exists {
-            self.selected_run_id = snapshot
-                .self_improve
-                .runs
-                .first()
-                .map(|r| r.run_id.clone());
+            self.selected_run_id = snapshot.self_improve.runs.first().map(|r| r.run_id.clone());
         }
 
         self.theme_mode = snapshot.preferences.theme;

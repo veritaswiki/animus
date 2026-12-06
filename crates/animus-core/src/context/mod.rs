@@ -449,7 +449,11 @@ pub fn read_skill_section(
         let trimmed = line.trim_start();
         if trimmed.starts_with('#') {
             let level = trimmed.bytes().take_while(|&b| b == b'#').count();
-            let title = trimmed.get(level..).unwrap_or("").trim().to_ascii_lowercase();
+            let title = trimmed
+                .get(level..)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             if capturing && level <= section_level {
                 break;
             }

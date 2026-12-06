@@ -8,9 +8,7 @@ use animus_protocol::{
     SelfImproveResponse, ToolActivityStep, UiPreferences, UnitReworkTicket,
 };
 
-use crate::client::{
-    ApprovalRecordDto, DaemonMetricsDto, SessionRecordDto, WorkspaceChangesDto,
-};
+use crate::client::{ApprovalRecordDto, DaemonMetricsDto, SessionRecordDto, WorkspaceChangesDto};
 use crate::text_util::ChainVerifyState;
 
 /// Verified SHA-384 tamper-evident audit row for View 6.

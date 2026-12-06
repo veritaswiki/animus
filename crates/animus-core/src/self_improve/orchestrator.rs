@@ -11,20 +11,15 @@ use animus_protocol::{
 };
 use chrono::{Duration, Utc};
 
-use super::executors::{
-    AcpHeadlessPatchExecutor, GateRunner, PatchExecutor, WorkspaceGateRunner,
-};
+use super::executors::{AcpHeadlessPatchExecutor, GateRunner, PatchExecutor, WorkspaceGateRunner};
 use super::publisher::{format_pr_evidence_card_with_visual_audit, GhPrPublisher, PrPublisher};
 use super::run_store::SelfPrRunStore;
 use super::scanner::{SelfCritiqueInput, SelfCritiqueScanner};
 use super::ui_visual_gate::{
-    extract_diff_changed_paths, touches_ui_surface, validate_ui_visual_audit,
-    UiVisualAuditEvidence,
+    extract_diff_changed_paths, touches_ui_surface, validate_ui_visual_audit, UiVisualAuditEvidence,
 };
 use super::watchdog::{evaluate_post_reload_watchdog as eval_watchdog, WatchdogEvaluation};
-use super::worktree::{
-    collect_worktree_diff, commit_worktree_changes, prepare_isolated_worktree,
-};
+use super::worktree::{collect_worktree_diff, commit_worktree_changes, prepare_isolated_worktree};
 use crate::error::CoreError;
 use crate::evolution::EvolutionEngine;
 use crate::fs_util::sanitize_identifier;

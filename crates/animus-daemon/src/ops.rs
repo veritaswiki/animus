@@ -334,10 +334,7 @@ fn record_gene_rollback_telemetry(
 
     let (proposal_id, component) = match matched {
         Some(rec) => (rec.proposal.proposal_id, rec.proposal.component),
-        None => (
-            format!("rollback-{prev_short}"),
-            GeneComponent::C1,
-        ),
+        None => (format!("rollback-{prev_short}"), GeneComponent::C1),
     };
 
     if let Err(err) = state

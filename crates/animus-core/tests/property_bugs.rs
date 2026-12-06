@@ -477,8 +477,14 @@ fn prop_audit_hash_chain_no_delimiter_injection_and_seq_max_rejection() {
     let d_ab_c = AuditHashChain::compute_digest(1, &zero_prev, "2026", "a|b", "c");
     let d_a_bc = AuditHashChain::compute_digest(1, &zero_prev, "2026", "a", "b|c");
     let d_ts_split = AuditHashChain::compute_digest(1, &zero_prev, "2026|a", "b", "c");
-    assert_ne!(d_ab_c, d_a_bc, "delimiter injection collision: op vs detail");
-    assert_ne!(d_ab_c, d_ts_split, "delimiter injection collision: ts vs op");
+    assert_ne!(
+        d_ab_c, d_a_bc,
+        "delimiter injection collision: op vs detail"
+    );
+    assert_ne!(
+        d_ab_c, d_ts_split,
+        "delimiter injection collision: ts vs op"
+    );
     assert_ne!(
         d_a_bc, d_ts_split,
         "delimiter injection collision: ts vs detail"

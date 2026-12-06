@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod tests {
     use animus_protocol::{
-        ApprovalLane, AttributionVerdict, CardBlock, CardSchema, Channel, DagNodeKind,
-        DagNodeState, DaemonStreamEvent, EvolutionProposal, GenUiMode, GeneComponent, LocusRole,
+        ApprovalLane, AttributionVerdict, CardBlock, CardSchema, Channel, DaemonStreamEvent,
+        DagNodeKind, DagNodeState, EvolutionProposal, GenUiMode, GeneComponent, LocusRole,
         ANIMUS_VERSION,
     };
     use chrono::{Duration, Utc};

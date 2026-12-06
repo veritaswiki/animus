@@ -553,7 +553,8 @@ mod tests {
 
     #[tokio::test]
     async fn read_bounded_line_handles_lf_crlf_and_eof_without_newline() {
-        let data = b"{\"jsonrpc\":\"2.0\",\"id\":1}\n{\"jsonrpc\":\"2.0\",\"id\":2}\r\n{\"tail\":true}";
+        let data =
+            b"{\"jsonrpc\":\"2.0\",\"id\":1}\n{\"jsonrpc\":\"2.0\",\"id\":2}\r\n{\"tail\":true}";
         let mut reader = BufReader::new(&data[..]);
 
         let first = read_bounded_line(&mut reader, 1024).await.unwrap();

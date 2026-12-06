@@ -54,7 +54,10 @@ impl MitosisHotUpgradeOrchestrator {
     ) -> Result<MitosisUpgradeRun, DaemonError> {
         let _mitosis_guard = state.noema.mitosis_lock().lock().await;
         let run_uuid = Uuid::new_v4().simple().to_string();
-        let run_id = format!("mitosis-{}", run_uuid.get(..12).unwrap_or(run_uuid.as_str()));
+        let run_id = format!(
+            "mitosis-{}",
+            run_uuid.get(..12).unwrap_or(run_uuid.as_str())
+        );
         let started_at = Utc::now().to_rfc3339();
         let field_root_id = state.noema.field_root_id().to_string();
 
