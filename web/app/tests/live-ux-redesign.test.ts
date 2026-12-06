@@ -164,21 +164,32 @@ test("Visual Redesign Tokens: Swiss/Operate Obsidian Dark & Warm Ceramic Light S
   const workbenchCss = readFileSync(resolve(PUBLIC_DIR, "workbench.css"), "utf8");
   const streamCss = readFileSync(resolve(PUBLIC_DIR, "stream.css"), "utf8");
 
-  // Warm Ceramic Light & Swiss/Operate Obsidian Dark exact SSOT tokens
-  assert.ok(tokensCss.includes("#f6f4ef"), "Light canvas #f6f4ef required");
-  assert.ok(tokensCss.includes("#efece5"), "Light rail #efece5 required");
-  assert.ok(tokensCss.includes("#dfdbd1"), "Light hairline #dfdbd1 required");
-  assert.ok(tokensCss.includes("#0f172a"), "Primary slate ink / dark canvas #0f172a required");
-  assert.ok(tokensCss.includes("#475569"), "Light secondary ink #475569 required");
-  assert.ok(tokensCss.includes("#166534"), "Light accent #166534 required");
+  // VeritasWiki DESIGN.md v2.0 three-theme SSOT tokens (Crisp White / Warm Paper / Carbon Noir)
+  assert.ok(tokensCss.includes("#f7f7f7"), "Crisp White canvas #f7f7f7 required");
+  assert.ok(tokensCss.includes("#fafaf8"), "Crisp White shell #fafaf8 required");
+  assert.ok(tokensCss.includes("#e6e6e4"), "Crisp White hairline #e6e6e4 required");
+  assert.ok(tokensCss.includes("#141414"), "Crisp White primary ink #141414 required");
+  assert.ok(tokensCss.includes("#166534"), "Kuro Pine light accent #166534 required");
+  assert.ok(tokensCss.includes("#f7f5f0"), "Warm Paper canvas #f7f5f0 required");
 
-  assert.ok(tokensCss.includes("#162032"), "Dark surface #162032 required");
-  assert.ok(tokensCss.includes("#1e293b"), "Dark rail #1e293b required");
-  assert.ok(tokensCss.includes("#263449"), "Dark hover #263449 required");
-  assert.ok(tokensCss.includes("#263347"), "Dark hairline #263347 required");
-  assert.ok(tokensCss.includes("#f8fafc"), "Dark ivory ink #f8fafc required");
-  assert.ok(tokensCss.includes("#94a3b8"), "Dark secondary ink #94a3b8 required");
-  assert.ok(tokensCss.includes("#22c55e"), "Dark accent #22c55e required");
+  assert.ok(tokensCss.includes("#0b0d0c"), "Carbon Noir canvas #0b0d0c required");
+  assert.ok(tokensCss.includes("#121614"), "Carbon Noir surface #121614 required");
+  assert.ok(tokensCss.includes("#182a1f"), "Kuro Pine dark wash #182a1f required");
+  assert.ok(tokensCss.includes("#242b27"), "Carbon Noir hairline #242b27 required");
+  assert.ok(tokensCss.includes("#eceae0"), "Carbon Noir parchment ink #eceae0 required");
+  assert.ok(tokensCss.includes("#34d399"), "Phosphor Emerald dark accent #34d399 required");
+
+  // Zero !important across all stylesheets + @container responsive composer
+  for (const [name, css] of [
+    ["tokens.css", tokensCss],
+    ["styles.css", stylesCss],
+    ["stream.css", streamCss],
+    ["workbench.css", workbenchCss],
+  ] as const) {
+    assert.equal(css.includes("!important"), false, `${name} must contain zero !important`);
+    assert.equal(css.includes("100vh"), false, `${name} must use 100dvh instead of 100vh`);
+  }
+  assert.ok(streamCss.includes("@container composer"), "stream.css must define @container composer query");
 
   // 3-size body discipline: 15px (0.9375rem) body, 13px (0.8125rem) secondary UI
   assert.ok(stylesCss.includes("--text-body: 0.9375rem;"));

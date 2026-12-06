@@ -1,6 +1,6 @@
 # Animus
 
-**Self-Evolving Generative UI & Multi-Harness Agent Runtime** built with **Rust**, **MyGo GPU Desktop UI**, **Agent Client Protocol (ACP)**, and **Google A2A**.
+**Self-Evolving Generative UI & Multi-Harness Agent Runtime** built with **Rust**, **GPUI Native Desktop UI**, **Web Console**, **Agent Client Protocol (ACP)**, and **Google A2A**.
 
 - **Docs & Releases**: `https://animus.wiki`
 - **Multi-Harness Relay & Web Console**: `https://app.animus.wiki`
@@ -20,9 +20,9 @@
    - **AI-Native 4-Layer Cognitive Memory Fabric**: KV-cache-stable `<= 3 KB` Hot Working Attention Frame (`prefixHash`), persistent `0600` Episodic Causal Graph with exponential half-life decay & invariant protection, Progressive L0/L1/L2 Skill Index, and Federated Gated Writeback (`AttributionVerdict::Attributed` + 3-field `LearningEdge`).
    - **Autonomous Self-Critique & Self-PR Loop**: diagnoses transcript/revert/`IMPOSSIBLE.md`/arch defects, patches in isolated git worktrees, enforces 4-layer verification gates (`PrivacyScan`, `ArchCheck`, `UnitAndContractTests`, `ShadowReplay`), a **permanent fail-closed UI/UX Visual Audit Gate** ([`docs/architecture/UI_VISUAL_GATE.md`](docs/architecture/UI_VISUAL_GATE.md)), and post-reload watchdog auto-revert.
    - **Dual-Plane MCP & FreeHand Four-Track Context**: Control Plane HTTP MCP (`<= 2` tools, `< 900` tokens), Data-Plane `0600` UDS `animus mcp` CLI (zero schema tax), externalized `.animus/working_context.md`, isolated CAS traces, append-only `journal.jsonl`, `[animus-meter]`, and `context_rollover`.
-3. **MyGo Zero-CGO Native GPU Desktop Shell (`desktop/`)**
-   - Native GPU shell featuring the **Animus Field & Living Mitosis Workbench**, Multi-ACP Mesh Workbench, AI Memory Dashboard, Self-PR Evidence Center, and embedded untrusted `ui.WebView` for Tier 2 interactive micro-apps, cross-compiled cleanly from Linux to macOS Apple Silicon `.app`.
-   - Connects over local UDS or remote HTTPS/SSE / Cloudflare A2A Relay without tying the daemon lifecycle to the desktop window.
+3. **GPUI Native Desktop Workbench (`crates/animus-ui-gpui/`) & Web Console (`web/app/`)**
+   - Native Rust/GPUI desktop workbench and strict-CSP Web Console featuring the **Animus Field & Living Mitosis Workbench**, Multi-ACP Mesh Workbench, AI Memory Dashboard, Self-PR Evidence Center, and sandboxed Tier 2 interactive micro-apps.
+   - Connects over local UDS or remote HTTPS/SSE / Cloudflare A2A Relay without tying the daemon lifecycle to any UI window.
 4. **Always-On Tiered Generative UI (`strict_genui` / `compact` / `plain`)**
    - **Tier 1 (~80–85%)**: typed declarative `CardSchema` JSON (`Summary`, `KpiRow`, `CompareTable`, `DiffApproval`, `DagStatus`, `CodeBlock`, `ActionBar`) with zero XSS and low token cost.
    - **Tier 2 (~15–20%)**: pre-packaged `ui://` templates and sandboxed self-contained HTML widgets whose raw HTML is stored out-of-band (`UiArtifactRef` stores only `{ui_artifact_id, summary}` in trajectories).
@@ -52,15 +52,15 @@
 
 ```text
 animus/
-├── Cargo.toml                      # Rust workspace (6 crates)
+├── Cargo.toml                      # Rust workspace (7 crates)
 ├── crates/
 │   ├── animus-protocol/            # Shared wire, channel, GenUI, A2A, Harness² & DAG contracts
 │   ├── animus-core/                # Context engine, CAS gene store, DAG & evolution runtime
 │   ├── animus-acp/                 # Isolated ACP process pool & Dual-Plane MCP bridge
 │   ├── animus-daemon/              # Persistent daemon (UDS / HTTP2+SSE / A2A Relay client)
 │   ├── animus-hook/                # Low-latency ACP hook thin client
-│   └── animus-cli/                 # `animus` CLI & `animus mcp` data-plane client
-├── desktop/                        # MyGo native GPU desktop client
+│   ├── animus-cli/                 # `animus` CLI & `animus mcp` data-plane client
+│   └── animus-ui-gpui/             # Native Rust GPUI desktop workbench
 ├── web/
 │   ├── docs/                       # Open-source documentation site (animus.wiki)
 │   └── app/                        # Multi-harness web console & A2A relay (app.animus.wiki)

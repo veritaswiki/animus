@@ -2,6 +2,7 @@
 name: Animus Design System (VeritasWiki v2.0)
 description: Three-theme visual and micro-interaction contract fusing Heptabase (Crisp White Desk, 7-color spatial cards, zoom-invariant sections) and Amp (Chalk White ink buttons, Carbon Noir workbench, Kuro Forest tints, tactile OKLCH micro-interactions) for lectio.wiki, cardo.wiki, clavis.wiki, animus, and norma.
 colors:
+  primary: "#166534"
   white-shell: "#FAFAF8"
   white-canvas: "#F7F7F7"
   white-board: "#EEEDED"
