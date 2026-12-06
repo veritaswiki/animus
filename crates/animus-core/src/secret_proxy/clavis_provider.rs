@@ -1,6 +1,6 @@
 //! First-class default [`ClavisSecretProvider`] connecting to Clavis Agent Gateway
-//! (`/api/gateway/agent/status`, `/api/gateway/invoke`, `/api/gateway/lease`,
-//! `/api/gateway/approvals/:id/status`) with zero local plaintext persistence.
+//! (`/api/v1/gateway/agent/status`, `/api/v1/gateway/invoke`, `/api/v1/gateway/lease`,
+//! `/api/v1/gateway/approvals/:id/status`) with zero local plaintext persistence.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -19,7 +19,7 @@ use crate::secret_proxy::spi::{
     SecretProviderCaps, MAX_LEASE_TTL_SECS,
 };
 
-/// Approval poll response from `GET /api/gateway/approvals/:id/status`.
+/// Approval poll response from `GET /api/v1/gateway/approvals/:id/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClavisApprovalStatus {
@@ -94,7 +94,7 @@ impl ClavisSecretProvider {
         format!("Bearer {}", self.agent_token.as_str())
     }
 
-    /// Queries `GET /api/gateway/approvals/:id/status` for a pending HITL approval ticket.
+    /// Queries `GET /api/v1/gateway/approvals/:id/status` for a pending HITL approval ticket.
     pub async fn check_approval_status(
         &self,
         approval_id: &str,
@@ -105,7 +105,7 @@ impl ClavisSecretProvider {
                 "invalid approval_id".to_string(),
             ));
         }
-        let url = self.endpoint(&format!("/api/gateway/approvals/{approval_id}/status"))?;
+        let url = self.endpoint(&format!("/api/v1/gateway/approvals/{approval_id}/status"))?;
         let resp = self
             .http
             .get(url)
@@ -170,7 +170,7 @@ impl SecretProvider for ClavisSecretProvider {
     }
 
     async fn health(&self) -> Result<bool, CoreError> {
-        let url = self.endpoint("/api/gateway/agent/status")?;
+        let url = self.endpoint("/api/v1/gateway/agent/status")?;
         let resp = self
             .http
             .get(url)
@@ -210,7 +210,7 @@ impl SecretProvider for ClavisSecretProvider {
             )));
         };
 
-        let url = self.endpoint("/api/gateway/lease")?;
+        let url = self.endpoint("/api/v1/gateway/lease")?;
         let payload = serde_json::json!({
             "service": service,
             "credentialRef": credential,
@@ -295,7 +295,7 @@ impl SecretProvider for ClavisSecretProvider {
         &self,
         req: &BlindProxyRequest,
     ) -> Result<SanitizedHttpResponse, CoreError> {
-        let url = self.endpoint("/api/gateway/invoke")?;
+        let url = self.endpoint("/api/v1/gateway/invoke")?;
         let resp = self
             .http
             .post(url)
