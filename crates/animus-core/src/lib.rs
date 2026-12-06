@@ -28,6 +28,7 @@ pub mod error;
 pub mod evolution;
 pub mod fs_util;
 pub mod gene_store;
+pub mod identity;
 pub mod mcp_gateway;
 pub mod memory;
 pub mod noema;
