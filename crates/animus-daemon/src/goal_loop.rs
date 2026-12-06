@@ -461,9 +461,7 @@ async fn record_goal_causal_memory(
     verify_cmd: Option<&str>,
     result: &GoalRunResult,
 ) {
-    let Ok(router) = state.live_core_runtime().open_memory_router(None) else {
-        return;
-    };
+    let router = &state.memory_router;
     let symptom = format!("Goal: {}", truncate_utf8_bytes(goal, 180));
     let root_cause = format!(
         "Completed autonomously in {} turn(s) via persistent ACP session",

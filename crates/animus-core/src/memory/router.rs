@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 
 use crate::error::CoreError;
 use crate::memory::http_provider::HttpMemoryProvider;
+use crate::memory::norma_provider::NormaMemoryProvider;
 use crate::memory::session_frame::SessionFrameProvider;
 use crate::memory::spi::{
     redact_write_candidate, validate_writeback_gate, CompiledMemoryFrame, MemoryCompileInput,
@@ -66,6 +67,15 @@ pub struct MemoryRouter {
 }
 
 impl MemoryRouter {
+    /// Creates a [`MemoryRouter`] with first-class [`NormaMemoryProvider`] as primary and
+    /// [`SessionFrameProvider`] as zero-dependency fallback.
+    pub fn with_norma_default(
+        norma: Arc<NormaMemoryProvider>,
+        fallback: Arc<SessionFrameProvider>,
+    ) -> Self {
+        Self::new(Some(norma), fallback, MemoryRouterConfig::default())
+    }
+
     /// Creates a fallback-only [`MemoryRouter`] backed by [`SessionFrameProvider`].
     pub fn fallback_only(fallback: Arc<SessionFrameProvider>) -> Self {
         Self::new(None, fallback, MemoryRouterConfig::default())
@@ -99,11 +109,21 @@ impl MemoryRouter {
         fallback: Arc<SessionFrameProvider>,
     ) -> Result<Self, CoreError> {
         let mut primary: Option<Arc<dyn MemoryProvider>> = None;
+        // First-class priority: prefer NormaMemoryProvider if declared.
         for cfg in configs {
-            if matches!(cfg.kind, MemoryProviderKind::HttpMemory) {
-                let provider = HttpMemoryProvider::from_config(cfg, varlock_cfg, secret_store)?;
+            if NormaMemoryProvider::matches_config(cfg) {
+                let provider = NormaMemoryProvider::from_config(cfg, varlock_cfg, secret_store)?;
                 primary = Some(Arc::new(provider));
                 break;
+            }
+        }
+        if primary.is_none() {
+            for cfg in configs {
+                if matches!(cfg.kind, MemoryProviderKind::HttpMemory) {
+                    let provider = HttpMemoryProvider::from_config(cfg, varlock_cfg, secret_store)?;
+                    primary = Some(Arc::new(provider));
+                    break;
+                }
             }
         }
         Ok(Self::new(primary, fallback, MemoryRouterConfig::default()))

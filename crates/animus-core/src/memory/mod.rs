@@ -3,14 +3,19 @@
 //! memory adapter (zero hardcoded endpoints, zero retired dialects).
 
 mod http_provider;
+mod norma_client;
+mod norma_provider;
 mod router;
 mod session_frame;
 mod spi;
 
 #[cfg(test)]
 mod memory_test;
+#[cfg(test)]
+mod norma_test;
 
 pub use http_provider::{HttpMemoryDialect, HttpMemoryProvider};
+pub use norma_provider::{NormaMemoryProvider, NormaProviderConfig};
 pub use router::{ActiveMemoryBinding, MemoryRouter, MemoryRouterConfig};
 pub use session_frame::{SessionFrameProvider, WORKING_CONTEXT_REF_URI};
 pub use spi::{

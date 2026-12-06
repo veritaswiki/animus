@@ -210,9 +210,15 @@ mod tests {
         assert_eq!(principal.cardo_roles, vec!["operator"]);
 
         // Negative Case 2: Bad signature / wrong audience / expired token -> all 401 Unauthorized.
-        let mut tampered = valid_jwt.clone();
-        tampered.pop();
-        tampered.push('A');
+        // Deterministically corrupt the first byte of the signature segment (never a trailing padding char).
+        let jwt_parts: Vec<&str> = valid_jwt.split('.').collect();
+        let flipped_first = if jwt_parts[2].starts_with('A') {
+            'B'
+        } else {
+            'A'
+        };
+        let tampered_sig = format!("{flipped_first}{}", &jwt_parts[2][1..]);
+        let tampered = format!("{}.{}.{}", jwt_parts[0], jwt_parts[1], tampered_sig);
         assert!(matches!(
             clavis_oidc
                 .verify_bearer(&tampered, "animus")

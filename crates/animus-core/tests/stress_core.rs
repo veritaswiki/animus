@@ -85,7 +85,9 @@ fn stress_causal_memory_10k_build_query_decay() -> Result<(), Box<dyn std::error
     }
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    let rt = tokio::runtime::Runtime::new()?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
     rt.block_on(async {
         let fallback = Arc::new(SessionFrameProvider::new(
             vec![build_identity_slot(
