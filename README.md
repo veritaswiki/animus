@@ -80,6 +80,7 @@ Copy `config.example.toml` to `~/.animus/config.toml` (`stable`) or `~/.animus-d
 
 - [docs/architecture/ANIMUS_FIRST_PRINCIPLES.md](docs/architecture/ANIMUS_FIRST_PRINCIPLES.md) — Polycentric Field theory, fluid sovereignty, Living Mitosis, and `noema-cipher/v1` E2EE specification.
 - [docs/FORMAL_INVARIANTS.md](docs/FORMAL_INVARIANTS.md) — Bounded model checks (`INV-1`–`INV-8`), property proofs, and adversarial counterexample log.
+- [BENCHMARKS.md](BENCHMARKS.md) — Authoritative cross-system OWASP AST10 red-team & chaos fault-injection suite (`Animus ↔ Norma v0.4.0 ↔ Clavis-Test`).
 - [docs/architecture/UI_VISUAL_GATE.md](docs/architecture/UI_VISUAL_GATE.md) — Fail-closed dual-theme multi-viewport UI/UX visual audit gate.
 - [docs/architecture/ARCHITECTURE_MAP.md](docs/architecture/ARCHITECTURE_MAP.md) — Subsystem topology, cross-language golden contracts, and machine-enforced gates.
 - [DESIGN.md](DESIGN.md) — VeritasWiki v2.0 three-theme visual system (Crisp White Studio, Warm Paper Editorial, Carbon Noir Workbench).

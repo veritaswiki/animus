@@ -237,12 +237,22 @@ impl NormaHttpTransport {
         Ok(sid)
     }
 
+    pub(crate) async fn current_mcp_session_id(&self) -> Option<String> {
+        self.mcp_session_id.lock().await.clone()
+    }
+
+    async fn invalidate_mcp_session(&self, stale_sid: &str) {
+        let mut guard = self.mcp_session_id.lock().await;
+        if guard.as_deref() == Some(stale_sid) {
+            *guard = None;
+        }
+    }
+
     pub(crate) async fn call_mcp_tool(
         &self,
         tool_name: &str,
         arguments: serde_json::Value,
     ) -> Result<serde_json::Value, CoreError> {
-        let sid = self.ensure_mcp_session().await?;
         let url = self.endpoint("/mcp")?;
         let rpc = serde_json::json!({
             "jsonrpc": "2.0",
@@ -250,49 +260,75 @@ impl NormaHttpTransport {
             "method": "tools/call",
             "params": { "name": tool_name, "arguments": arguments }
         });
-        let resp = self
-            .with_auth(
-                self.http
-                    .post(url)
-                    .timeout(self.write_timeout)
-                    .header("Mcp-Session-Id", sid)
-                    .json(&rpc),
-            )
-            .send()
-            .await
-            .map_err(|e| CoreError::MemoryError(format!("norma mcp {tool_name} failed: {e}")))?;
-        let status = resp.status().as_u16();
-        if !(200..300).contains(&status) {
-            return Err(self.map_status(tool_name, status));
-        }
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| CoreError::MemoryError(format!("invalid norma mcp JSON: {e}")))?;
-        if let Some(err) = body.get("error") {
-            let code = err.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
-            let msg = err
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("norma mcp tool error");
-            if code == -32003 {
-                return Err(CoreError::Unauthorized(format!("norma {tool_name}: {msg}")));
+
+        for attempt in 0..2 {
+            let sid = self.ensure_mcp_session().await?;
+            let resp = match self
+                .with_auth(
+                    self.http
+                        .post(url.clone())
+                        .timeout(self.write_timeout)
+                        .header("Mcp-Session-Id", &sid)
+                        .json(&rpc),
+                )
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(e) => {
+                    self.invalidate_mcp_session(&sid).await;
+                    return Err(CoreError::MemoryError(format!(
+                        "norma mcp {tool_name} failed: {e}"
+                    )));
+                }
+            };
+
+            let status = resp.status().as_u16();
+            if attempt == 0 && matches!(status, 400 | 404 | 410) {
+                self.invalidate_mcp_session(&sid).await;
+                continue;
             }
-            return Err(CoreError::MemoryError(format!(
-                "norma {tool_name} error ({code}): {msg}"
-            )));
+            if !(200..300).contains(&status) {
+                return Err(self.map_status(tool_name, status));
+            }
+
+            let body: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| CoreError::MemoryError(format!("invalid norma mcp JSON: {e}")))?;
+            if let Some(err) = body.get("error") {
+                let code = err.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
+                let msg = err
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("norma mcp tool error");
+                if attempt == 0 && msg.to_ascii_lowercase().contains("session") {
+                    self.invalidate_mcp_session(&sid).await;
+                    continue;
+                }
+                if code == -32003 {
+                    return Err(CoreError::Unauthorized(format!("norma {tool_name}: {msg}")));
+                }
+                return Err(CoreError::MemoryError(format!(
+                    "norma {tool_name} error ({code}): {msg}"
+                )));
+            }
+            if body
+                .get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                return Err(CoreError::MemoryError(format!(
+                    "norma {tool_name} returned isError=true"
+                )));
+            }
+            return Ok(body);
         }
-        if body
-            .get("result")
-            .and_then(|r| r.get("isError"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            return Err(CoreError::MemoryError(format!(
-                "norma {tool_name} returned isError=true"
-            )));
-        }
-        Ok(body)
+
+        Err(CoreError::MemoryError(format!(
+            "norma mcp {tool_name} failed after session rebuild retry"
+        )))
     }
 }
 

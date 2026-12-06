@@ -52,6 +52,11 @@ impl NormaMemoryProvider {
         let transport = NormaHttpTransport::new(&config)?;
         Ok(Self { config, transport })
     }
+
+    /// Returns the currently cached Streamable HTTP `Mcp-Session-Id`, if initialized.
+    pub async fn current_mcp_session_id(&self) -> Option<String> {
+        self.transport.current_mcp_session_id().await
+    }
 }
 
 #[async_trait]
