@@ -37,7 +37,7 @@
   overflow: hidden;
   border-bottom: 2px solid transparent;
 }
-.wb-tab:hover { color: var(--text); }
+@media (hover: hover) and (pointer: fine) { .wb-tab:hover { color: var(--text); } }
 .wb-tab[aria-selected="true"] {
   color: var(--text);
   border-bottom-color: var(--accent);
@@ -151,7 +151,7 @@
   text-align: left;
   min-width: 0;
 }
-.file-row-btn:hover { background: var(--surface-3); border-radius: var(--radius-xs); }
+@media (hover: hover) and (pointer: fine) { .file-row-btn:hover { background: var(--surface-3); border-radius: var(--radius-xs); } }
 .file-row-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; color: var(--text-muted); }
 .file-git-code { font-family: var(--mono); font-size: var(--text-sm); font-weight: 600; flex-shrink: 0; color: var(--text-muted); }
 .file-git-code.st-a { color: var(--ok-fg); }
@@ -277,7 +277,7 @@
   gap: 6px;
 }
 .tech-details summary::-webkit-details-marker { display: none; }
-.tech-details summary:hover { color: var(--text); }
+@media (hover: hover) and (pointer: fine) { .tech-details summary:hover { color: var(--text); } }
 .tech-details-chev { transition: transform 140ms var(--ease-out-quint); }
 .tech-details[open] .tech-details-chev { transform: rotate(90deg); }
 .tech-details-body { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
@@ -478,7 +478,8 @@
   text-align: left;
   cursor: pointer;
 }
-.cmd-item.active, .cmd-item:hover { background: var(--surface-2); }
+.cmd-item.active { background: var(--surface-2); }
+@media (hover: hover) and (pointer: fine) { .cmd-item:hover { background: var(--surface-2); } }
 .cmd-item-left { display: inline-flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
 .cmd-item-icon { color: var(--text-muted); }
 .cmd-item-sub { font-size: var(--text-sm); color: var(--text-muted); flex-shrink: 0; }
@@ -520,7 +521,7 @@
   text-align: left;
   cursor: pointer;
 }
-.popover-item:hover { background: var(--surface-2); }
+@media (hover: hover) and (pointer: fine) { .popover-item:hover { background: var(--surface-2); } }
 .popover-item.danger { color: var(--danger-fg); }
 
 .sse-log {
