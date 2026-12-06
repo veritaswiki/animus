@@ -701,7 +701,7 @@ pub fn validate_relay_url(raw: &str) -> Result<Url, DaemonError> {
         "wss" => Ok(parsed),
         "ws" => {
             let host = parsed.host_str().unwrap_or_default();
-            if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+            if host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]" {
                 Ok(parsed)
             } else {
                 Err(DaemonError::SecurityViolation(format!(
@@ -714,3 +714,7 @@ pub fn validate_relay_url(raw: &str) -> Result<Url, DaemonError> {
         ))),
     }
 }
+
+#[cfg(test)]
+#[path = "relay_test.rs"]
+mod relay_test;

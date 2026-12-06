@@ -382,4 +382,60 @@ mod tests {
         assert!(verify_bearer_token(&headers, &secret));
         assert!(!verify_bearer_token(&headers, &"f".repeat(64)));
     }
+
+    #[test]
+    fn bearer_and_local_auth_env_parsing_fail_closed_on_malformed_inputs() {
+        assert!(!parse_local_auth_required_value(None));
+        assert!(!parse_local_auth_required_value(Some("")));
+        assert!(!parse_local_auth_required_value(Some("0")));
+        assert!(!parse_local_auth_required_value(Some("false")));
+        assert!(parse_local_auth_required_value(Some("1")));
+        assert!(parse_local_auth_required_value(Some("TRUE")));
+        assert!(parse_local_auth_required_value(Some("  yes ")));
+
+        let mut headers = HeaderMap::new();
+        assert!(!verify_bearer_token(&headers, ""));
+        assert!(!verify_bearer_token(&headers, "expected-token"));
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Basic expected-token"),
+        );
+        assert!(!verify_bearer_token(&headers, "expected-token"));
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer expected-token-extra"),
+        );
+        assert!(!verify_bearer_token(&headers, "expected-token"));
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer expected-token"),
+        );
+        assert!(verify_bearer_token(&headers, "expected-token"));
+        assert!(!verify_bearer_token(&headers, ""));
+
+        assert!(is_local_auth_exempt_path("/healthz"));
+        assert!(is_local_auth_exempt_path("/.well-known/agent-card.json"));
+        assert!(!is_local_auth_exempt_path("/api/v1/sessions"));
+        assert!(!is_local_auth_exempt_path("/healthz/extra"));
+    }
+
+    #[test]
+    fn host_and_origin_guards_reject_subdomain_spoofing_and_non_loopback_ips() {
+        assert!(is_loopback_host("127.0.0.1:4800"));
+        assert!(is_loopback_host("localhost:4800"));
+        assert!(is_loopback_host("[::1]:4800"));
+        assert!(!is_loopback_host("localhost.evil.com:4800"));
+        assert!(!is_loopback_host("127.0.0.2:4800"));
+        assert!(!is_loopback_host("169.254.169.254"));
+        assert!(!is_loopback_host(""));
+
+        assert!(is_allowed_origin("http://127.0.0.1:4800"));
+        assert!(is_allowed_origin("http://localhost:3000"));
+        assert!(!is_allowed_origin("https://localhost.evil.com"));
+        assert!(!is_allowed_origin("null"));
+        assert!(!is_allowed_origin("javascript:alert(1)"));
+    }
 }
