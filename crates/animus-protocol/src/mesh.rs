@@ -1,7 +1,7 @@
 //! Multi-ACP engine provider descriptors, cross-host Agent Mesh contracts, and hot-reload DTOs.
 //!
 //! Shared SSOT across Rust (`animus-core`, `animus-acp`, `animus-daemon`, `animus-cli`),
-//! Go Desktop (`desktop/internal/protocol`), and Web/Cloudflare Relay (`web/app/src/shared`).
+//! GPUI Desktop (`animus-ui-gpui`), and Web/Cloudflare Relay (`web/app/src/shared`).
 
 use std::collections::BTreeMap;
 use std::fmt;

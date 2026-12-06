@@ -1,6 +1,6 @@
 //! Permanent fail-closed UI/UX visual & quality audit gate for autonomous self-improvement runs.
 //!
-//! Any autonomous patch touching UI surfaces (`web/`, `desktop/`, `genui` / `generative_ui`)
+//! Any autonomous patch touching UI surfaces (`web/`, `crates/animus-ui-gpui/`, `genui` / `generative_ui`)
 //! MUST provide [`UiVisualAuditEvidence`] covering:
 //! - Full 3-viewport (`1440x900`, `1024x768`, `390x844`) × 2-theme (`dark`, `light`) matrix
 //! - In v2 flagship audits ([`validate_ui_visual_audit_v2`]): bilingual locale coverage
@@ -125,7 +125,7 @@ pub struct UiVisualAuditEvidence {
     pub iteration_round: u8,
 }
 
-/// Returns `true` if any touched path hits a UI/UX surface (`web/`, `desktop/`, or `genui`).
+/// Returns `true` if any touched path hits a UI/UX surface (`web/`, `crates/animus-ui-gpui/`, or `genui`).
 pub fn touches_ui_surface(paths: &[String]) -> bool {
     paths.iter().any(|raw| {
         let norm = raw
@@ -138,8 +138,8 @@ pub fn touches_ui_surface(paths: &[String]) -> bool {
         }
         norm.starts_with("web/")
             || norm.contains("/web/")
-            || norm.starts_with("desktop/")
-            || norm.contains("/desktop/")
+            || norm.starts_with("crates/animus-ui-gpui/")
+            || norm.contains("/animus-ui-gpui/")
             || norm.contains("genui")
             || norm.contains("generative_ui")
     })
