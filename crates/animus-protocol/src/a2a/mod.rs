@@ -13,7 +13,10 @@
 
 mod agent_card;
 mod jsonrpc;
+mod push_auth;
 mod relay;
+mod scheme_ext;
+pub use scheme_ext::{ApiKeySecurityScheme, SecurityScheme};
 mod types;
 
 #[cfg(test)]
@@ -238,9 +241,8 @@ mod tests {
 
 pub use agent_card::{
     AgentCapabilities, AgentCard, AgentCardSignature, AgentExtension, AgentInterface,
-    AgentProvider, AgentSkill, ApiKeySecurityScheme, HttpAuthSecurityScheme,
-    MutualTlsSecurityScheme, OAuth2SecurityScheme, OpenIdConnectSecurityScheme,
-    SecurityRequirement, SecurityScheme, StringList,
+    AgentProvider, AgentSkill, HttpAuthSecurityScheme, MutualTlsSecurityScheme,
+    OAuth2SecurityScheme, OpenIdConnectSecurityScheme, SecurityRequirement, StringList,
 };
 pub use jsonrpc::{
     A2aErrorInfo, A2aStructuredError, JsonRpcError, JsonRpcId, JsonRpcRequest, JsonRpcResponse,

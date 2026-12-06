@@ -106,7 +106,7 @@ impl GeneTreeManifest {
 pub struct GeneCommitPolicy {
     /// Hard byte budget for compiled always-on (`c1..c4`) prompt instructions (default `3072`).
     pub always_on_max_bytes: usize,
-    /// Enforces one-in-one-out conservation on always-on (`c1..c4`) entries once seeded.
+    /// Enforces one-in-one-out conservation on always-on (`c1..c4`) entries once populated.
     pub enforce_one_in_one_out: bool,
     /// Maximum allowed Control Plane MCP tools declared in `c5` assets (hard cap `2`).
     pub max_control_plane_tools: usize,

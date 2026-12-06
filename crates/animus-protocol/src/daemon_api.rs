@@ -2,13 +2,12 @@
 //!
 //! Shared SSOT across Rust (`animus-daemon`, `animus-cli`), GPUI Desktop (`animus-ui-gpui`),
 //! and TypeScript (`web/app`), eliminating wire field divergence (e.g. `actionId`,
-//! `diffSha256`, `nonce`, `oldSessionId`).
+//! `diffSha256`, challenge metadata, `oldSessionId`).
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::a2a::HubApprovalAttestation;
 use crate::ai_memory::{CausalMemoryEdge, SkillIndexEntry};
 use crate::channel::Channel;
 use crate::config::AcpPermissionPolicy;
@@ -146,23 +145,7 @@ pub struct WidgetActionResponse {
     pub artifact_id: String,
 }
 
-/// Request body for `POST /api/v1/approvals/{id}/decide`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ApprovalDecideRequest {
-    /// `"approve"` | `"reject"`
-    pub decision: String,
-    #[serde(alias = "diff_sha256")]
-    pub diff_sha256: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nonce: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approver: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attestation: Option<HubApprovalAttestation>,
-}
+pub use crate::daemon_api_sensitive::ApprovalDecideRequest;
 
 /// Response body returned by `GET /api/v1/mesh/hosts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

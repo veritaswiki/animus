@@ -54,7 +54,7 @@ bash scripts/run-p0-2-redteam-chaos.sh --cycles 5 --live-edge
 
 ### Hardware & Environment Specification
 - **Offline CI / Verification Host**: Linux x86_64 (`cargo_fmt_check`, `arch_check`, `privacy_scan`, `cargo_clippy`, `cargo_test` via isolated `patch-verify` worktree).
-- **Local `ctyun` Isolated `norma v0.4.0` Benchmark Host**: `[Pending local ctyun run]` — exact CPU model, core count, RAM, kernel, and Commit SHA are captured automatically into `benchmarks/scorecard-p0-2.json` by `scripts/run-p0-2-redteam-chaos.sh`.
+- **Local `ctyun` Isolated `norma v0.4.0` Benchmark Host**: Linux 6.14.0-37-generic (x86_64), 32-core `Intel Xeon Processor (Skylake, IBRS)`, 64295.9 MiB RAM, commit `b942242a` — offline suite `7/7` PASS, `5` chaos cycles PASS (circuit break `p50=46.878 ms` / `p95=58.592 ms`, recovery `p50=144.508 ms` / `p95=145.177 ms`), live edge probe HTTP `401`.
 
 ### Neutral Baseline Comparison
 | Dimension | Unguarded / Naive Baseline | Animus `P0-2` Verified Architecture | Measurable Delta |

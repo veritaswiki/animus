@@ -14,7 +14,7 @@ use crate::security::{canonicalize_json_jcs, sha256_hex};
 
 /// Initiator message for a mutual ephemeral X25519 + Ed25519 NSRP handshake
 /// with a reserved post-quantum hybrid KEM slot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoemaHandshakeInit {
     #[serde(default = "default_cipher_protocol")]
@@ -99,7 +99,7 @@ impl NoemaHandshakeInit {
 }
 
 /// Responder acknowledgement completing the mutual ephemeral X25519 + Ed25519 NSRP handshake.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoemaHandshakeAck {
     #[serde(default = "default_cipher_protocol")]
@@ -197,7 +197,7 @@ impl NoemaHandshakeAck {
 /// Cloudflare Relay forwards ciphertext opaquely without ever possessing
 /// decryption keys; ChaCha20-Poly1305 AAD authenticates routing, epoch,
 /// ratchet step, cognitive prefix hash, and task lineage hash.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoemaSealedEnvelope {
     #[serde(default = "default_cipher_protocol")]
@@ -322,7 +322,7 @@ impl NoemaSealedEnvelope {
 }
 
 /// Response body returned by `POST /api/v1/field/envelopes` (and `/api/v1/noema/envelopes`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoemaEnvelopeAck {
     pub envelope_id: String,

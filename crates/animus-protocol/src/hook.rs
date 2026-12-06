@@ -66,7 +66,7 @@ impl HookEvent {
 ///
 /// NOTE: Per `hooks.md` empirical boundary, `PostToolUse` stdin does NOT contain the
 /// original tool stdout/result.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookToolCall {
     #[serde(default)]
@@ -78,7 +78,7 @@ pub struct HookToolCall {
 }
 
 /// Shared hook request payload matching Antigravity's camelCase `hooks.md` stdin contract.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookInput {
     #[serde(default)]
@@ -130,7 +130,7 @@ pub enum HookDecision {
 }
 
 /// Typed hook response envelope serialized back to Antigravity ACP stdout / daemon HTTP.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -499,9 +499,77 @@ pub fn generate_antigravity_hooks_json(hook_binary: &str, channel: Channel) -> s
     })
 }
 
+impl std::fmt::Debug for HookToolCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HookToolCall")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("args", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for HookInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HookInput")
+            .field("conversation_id", &self.conversation_id)
+            .field("hook_event_name", &self.hook_event_name)
+            .field("model_name", &self.model_name)
+            .field(
+                "last_user_input",
+                &self.last_user_input.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("tool_call", &self.tool_call)
+            .field("error", &self.error.as_ref().map(|_| "[REDACTED]"))
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for HookOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HookOutput")
+            .field("decision", &self.decision)
+            .field("reason", &self.reason.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "overwrite_result",
+                &self.overwrite_result.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("termination_behavior", &self.termination_behavior)
+            .field("inject_steps", &self.inject_steps.as_ref().map(|v| v.len()))
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_redacts_hook_sensitive_fields() {
+        let secret_val = ["tok", "hook_9911"].join("_");
+        let input = HookInput {
+            conversation_id: Some("conv-1".to_string()),
+            last_user_input: Some(secret_val.clone()),
+            tool_call: Some(HookToolCall {
+                id: "tc-1".to_string(),
+                name: "bash".to_string(),
+                args: serde_json::json!({ "token": secret_val }),
+            }),
+            ..HookInput::default()
+        };
+        let out = HookOutput {
+            decision: Some(HookDecision::Deny),
+            reason: Some(secret_val.clone()),
+            overwrite_result: Some(secret_val.clone()),
+            ..HookOutput::default()
+        };
+        let dbg_in = format!("{input:?}");
+        let dbg_out = format!("{out:?}");
+        assert!(dbg_in.contains("[REDACTED]"));
+        assert!(dbg_out.contains("[REDACTED]"));
+        assert!(!dbg_in.contains(&secret_val));
+        assert!(!dbg_out.contains(&secret_val));
+    }
 
     #[test]
     fn post_tool_use_blocks_vault_toml_and_private_keys() {
