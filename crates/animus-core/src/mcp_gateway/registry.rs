@@ -6,12 +6,15 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
-use crate::context::{spill_and_truncate_output, truncate_middle};
 use crate::error::CoreError;
+use animus_protocol::security::RedactionPipeline;
 
 use super::backend::{
     DataPlaneToolDescriptor, McpRawCallOutput, McpServerSummary, McpServersFile, McpToolBackend,
     ScriptMcpBackend,
+};
+use super::trifecta::{
+    clear_or_bound_tool_result, evaluate_egress_guard, ActionableMcpError, TrifectaEgressPolicy,
 };
 
 /// Wire request sent over the `0600` Data-Plane UDS (`animus-mcp.sock`).
@@ -78,6 +81,7 @@ pub struct McpGatewayRegistry {
     truncate_chars: usize,
     idle_ttl_secs: u64,
     fallback_artifact_root: PathBuf,
+    egress_policy: TrifectaEgressPolicy,
 }
 
 impl McpGatewayRegistry {
@@ -92,7 +96,14 @@ impl McpGatewayRegistry {
             truncate_chars,
             idle_ttl_secs,
             fallback_artifact_root: fallback_artifact_root.as_ref().to_path_buf(),
+            egress_policy: TrifectaEgressPolicy::default(),
         }
+    }
+
+    /// Configures the Lethal Trifecta & SSRF egress guard policy for this registry.
+    pub fn with_egress_policy(mut self, policy: TrifectaEgressPolicy) -> Self {
+        self.egress_policy = policy;
+        self
     }
 
     /// Registers a server backend under its summary name.
@@ -160,11 +171,26 @@ impl McpGatewayRegistry {
                         if let Some(target) = tool_name {
                             tools.retain(|t| t.name == target);
                             if tools.is_empty() {
-                                return McpGatewayResponse::Error {
+                                let all_names: Vec<String> = backend
+                                    .list_tools()
+                                    .await
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|t| t.name)
+                                    .collect();
+                                let err = ActionableMcpError {
                                     code: "TOOL_NOT_FOUND".to_string(),
-                                    message: format!(
+                                    summary: format!(
                                         "tool '{target}' not found on server '{server}'"
                                     ),
+                                    valid_options: all_names,
+                                    remediation: format!(
+                                        "Call op='list_tools' with server='{server}' (omitting tool_name) to inspect valid tool names."
+                                    ),
+                                };
+                                return McpGatewayResponse::Error {
+                                    code: err.code.clone(),
+                                    message: err.format_message(),
                                 };
                             }
                         }
@@ -184,13 +210,34 @@ impl McpGatewayRegistry {
                 call_idx,
                 workspace_dir,
             } => {
-                let backend = self.backends.read().await.get(&server).cloned();
+                let (backend, registered_names) = {
+                    let guard = self.backends.read().await;
+                    (
+                        guard.get(&server).cloned(),
+                        guard.keys().cloned().collect::<Vec<String>>(),
+                    )
+                };
                 let Some(backend) = backend else {
-                    return McpGatewayResponse::Error {
+                    let err = ActionableMcpError {
                         code: "SERVER_NOT_FOUND".to_string(),
-                        message: format!("MCP server '{server}' is not registered"),
+                        summary: format!("MCP server '{server}' is not registered"),
+                        valid_options: registered_names,
+                        remediation: "Call op='list_servers' first or register the server in mcp_servers.toml.".to_string(),
+                    };
+                    return McpGatewayResponse::Error {
+                        code: err.code.clone(),
+                        message: err.format_message(),
                     };
                 };
+
+                if let Err(egress_err) =
+                    evaluate_egress_guard(&self.egress_policy, &server, &tool, &arguments)
+                {
+                    return McpGatewayResponse::Error {
+                        code: egress_err.code.clone(),
+                        message: egress_err.format_message(),
+                    };
+                }
 
                 match backend.call_tool(&tool, arguments).await {
                     Ok(raw) => self.finalize_output(
@@ -201,10 +248,28 @@ impl McpGatewayRegistry {
                         call_idx,
                         workspace_dir.as_deref(),
                     ),
-                    Err(e) => McpGatewayResponse::Error {
-                        code: "CALL_TOOL_FAILED".to_string(),
-                        message: e.to_string(),
-                    },
+                    Err(e) => {
+                        let (safe_msg, _) = RedactionPipeline::redact_text(&e.to_string());
+                        let valid_tools: Vec<String> = backend
+                            .list_tools()
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|t| t.name)
+                            .collect();
+                        let err = ActionableMcpError {
+                            code: "CALL_TOOL_FAILED".to_string(),
+                            summary: safe_msg,
+                            valid_options: valid_tools,
+                            remediation: format!(
+                                "Verify tool name and JSON arguments via op='list_tools' on server='{server}'."
+                            ),
+                        };
+                        McpGatewayResponse::Error {
+                            code: err.code.clone(),
+                            message: err.format_message(),
+                        }
+                    }
                 }
             }
         }
@@ -219,49 +284,23 @@ impl McpGatewayRegistry {
         call_idx: u32,
         workspace_dir: Option<&Path>,
     ) -> McpGatewayResponse {
-        let total_chars = raw.output.chars().count();
         let spill_root = workspace_dir.unwrap_or(self.fallback_artifact_root.as_path());
-        if total_chars > self.truncate_chars && self.truncate_chars > 0 {
-            match spill_and_truncate_output(
-                spill_root,
-                turn,
-                call_idx,
-                &raw.output,
-                self.truncate_chars,
-            ) {
-                Ok(spilled) => McpGatewayResponse::ToolResult {
-                    server,
-                    tool,
-                    ok: raw.ok,
-                    content: spilled.display_text,
-                    truncated: spilled.truncated,
-                    artifact_path: Some(spilled.artifact_path),
-                    total_chars: spilled.total_chars,
-                },
-                Err(_) => {
-                    let (truncated_text, _) =
-                        truncate_middle(&raw.output, self.truncate_chars, None);
-                    McpGatewayResponse::ToolResult {
-                        server,
-                        tool,
-                        ok: raw.ok,
-                        content: truncated_text,
-                        truncated: true,
-                        artifact_path: None,
-                        total_chars,
-                    }
-                }
-            }
-        } else {
-            McpGatewayResponse::ToolResult {
-                server,
-                tool,
-                ok: raw.ok,
-                content: raw.output,
-                truncated: false,
-                artifact_path: None,
-                total_chars,
-            }
+        let bounded = clear_or_bound_tool_result(
+            &raw.output,
+            self.egress_policy.sanitize_tool_outputs,
+            self.truncate_chars,
+            spill_root,
+            turn,
+            call_idx,
+        );
+        McpGatewayResponse::ToolResult {
+            server,
+            tool,
+            ok: raw.ok,
+            content: bounded.content,
+            truncated: bounded.truncated,
+            artifact_path: bounded.artifact_path,
+            total_chars: bounded.total_chars,
         }
     }
 }
