@@ -134,9 +134,9 @@ mod tests {
                             "401 Unauthorized",
                             r#"{"error":"invalid_agent_token"}"#.to_string(),
                         )
-                    } else if first_line.starts_with("GET /api/gateway/agent/status") {
+                    } else if first_line.starts_with("GET /api/v1/gateway/agent/status") {
                         ("200 OK", r#"{"ok":true,"revoked":false}"#.to_string())
-                    } else if first_line.starts_with("POST /api/gateway/invoke") {
+                    } else if first_line.starts_with("POST /api/v1/gateway/invoke") {
                         if req.contains("hitl-needed") {
                             (
                                 "202 Accepted",
@@ -148,7 +148,7 @@ mod tests {
                                 r#"{"status":200,"headers":{"x-edge":"clavis"},"body":"ok [REDACTED_BY_CLAVIS]","redactions":1,"auditId":"aud-inv-1"}"#.to_string(),
                             )
                         }
-                    } else if first_line.starts_with("POST /api/gateway/lease") {
+                    } else if first_line.starts_with("POST /api/v1/gateway/lease") {
                         if req.contains("hitl-cred") {
                             (
                                 "202 Accepted",
@@ -162,7 +162,8 @@ mod tests {
                                 ),
                             )
                         }
-                    } else if first_line.starts_with("GET /api/gateway/approvals/apr-hitl-1/status")
+                    } else if first_line
+                        .starts_with("GET /api/v1/gateway/approvals/apr-hitl-1/status")
                     {
                         (
                             "200 OK",
@@ -201,6 +202,20 @@ mod tests {
             )
             .unwrap(),
         );
+        // Negative assertion: legacy /api/gateway/* path MUST return 404 on Clavis edge;
+        // ClavisSecretProvider MUST exclusively call /api/v1/gateway/*.
+        let legacy_status = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("{base_url}/api/gateway/agent/status"))
+            .header("Authorization", format!("Bearer {agent_tok}"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(legacy_status.as_u16(), 404);
+
         assert!(clavis.health().await.unwrap());
 
         let proxy_resp = clavis
