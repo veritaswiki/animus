@@ -16,6 +16,22 @@ pub struct BlastRadiusSpec {
     pub touches_stable_channel_or_release: bool,
     #[serde(default)]
     pub external_side_effects: bool,
+    /// Leg 1 of the Lethal Trifecta: unit reads private/sensitive local data or credentials.
+    #[serde(default)]
+    pub accesses_private_data: bool,
+    /// Leg 2 of the Lethal Trifecta: unit ingests untrusted external input (web/MCP/third-party).
+    #[serde(default)]
+    pub processes_untrusted_input: bool,
+}
+
+impl BlastRadiusSpec {
+    /// Returns `true` when all three legs of Simon Willison's Lethal Trifecta are present in
+    /// the same execution frame: private/secret data + untrusted external input + external egress.
+    pub const fn is_lethal_trifecta(&self) -> bool {
+        (self.touches_security_or_secrets || self.accesses_private_data)
+            && self.processes_untrusted_input
+            && self.external_side_effects
+    }
 }
 
 /// Output of the three-lane blast-radius classifier.
@@ -49,6 +65,12 @@ impl BlastRadiusPolicy {
         let mut reasons = Vec::new();
         let mut lane = ApprovalLane::Open;
 
+        if spec.is_lethal_trifecta() {
+            lane = ApprovalLane::Closed;
+            reasons.push(
+                "lethal trifecta detected (private/secret data + untrusted input + external egress): isolate egress via allowlisted proxy or break one leg".to_string(),
+            );
+        }
         if spec.touches_security_or_secrets {
             lane = ApprovalLane::Closed;
             reasons.push("touches security boundaries or secrets".to_string());
