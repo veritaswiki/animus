@@ -29,7 +29,8 @@ cargo test --workspace                # when touching crates/
 - **Cross-language SSOT**: keep `Cargo.toml` version, `contracts/` schemas/golden fixtures, `desktop/` (Go), and `web/` (TS) synchronized (Gates 6, 7, 10).
 - **Supply-chain pinning**: external GitHub Actions in `.github/workflows/*.yml` must pin 40-hex commit SHAs (Gate 11).
 
-## Delivery & Safety Guardrails
+## Delivery & Three-Lane SSOT
 
-- **No destructive or external actions without explicit approval**: never delete `desktop/` (or other top-level components), run `git push`, publish releases, or restart `animus-daemon.service` unless explicitly instructed.
-- **Zero-leak hygiene**: never commit secrets, Tailscale CGNAT IPs, hardcoded local home paths, or `@local` emails (`.githooks/pre-commit` enforces `privacy-scan.sh --staged`).
+- **Green-lane PRs**: Reversible `feature`/`fix`/`chore` PRs are authorized to `git push`, squash-merge, and immediately clean up their worktree once all local gates, GitHub CI, and (for UI/layout changes) `xhigh` 2× DPR dual-state blind review pass (narrow explicit exemption only for pure computed-value-equivalent CSS token swaps).
+- **Red-lane (explicit human approval required)**: Deleting top-level components, publishing releases, or restarting/mutating `animus-daemon.service`.
+- **Zero-leak hygiene**: Never commit secrets, Tailscale CGNAT IPs, hardcoded local home paths, or `@local` emails (`.githooks/pre-commit` enforces `privacy-scan.sh --staged`).
