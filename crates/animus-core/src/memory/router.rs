@@ -10,8 +10,8 @@ use arc_swap::ArcSwap;
 use chrono::{DateTime, Utc};
 
 use crate::error::CoreError;
+use crate::memory::external_memory_provider::ExternalMemoryProvider;
 use crate::memory::http_provider::HttpMemoryProvider;
-use crate::memory::norma_provider::NormaMemoryProvider;
 use crate::memory::session_frame::SessionFrameProvider;
 use crate::memory::spi::{
     redact_write_candidate, validate_writeback_gate, CompiledMemoryFrame, MemoryCompileInput,
@@ -67,13 +67,11 @@ pub struct MemoryRouter {
 }
 
 impl MemoryRouter {
-    /// Creates a [`MemoryRouter`] with first-class [`NormaMemoryProvider`] as primary and
-    /// [`SessionFrameProvider`] as zero-dependency fallback.
-    pub fn with_norma_default(
-        norma: Arc<NormaMemoryProvider>,
+    pub fn with_external_memory_default(
+        provider: Arc<ExternalMemoryProvider>,
         fallback: Arc<SessionFrameProvider>,
     ) -> Self {
-        Self::new(Some(norma), fallback, MemoryRouterConfig::default())
+        Self::new(Some(provider), fallback, MemoryRouterConfig::default())
     }
 
     /// Creates a fallback-only [`MemoryRouter`] backed by [`SessionFrameProvider`].
@@ -109,10 +107,9 @@ impl MemoryRouter {
         fallback: Arc<SessionFrameProvider>,
     ) -> Result<Self, CoreError> {
         let mut primary: Option<Arc<dyn MemoryProvider>> = None;
-        // First-class priority: prefer NormaMemoryProvider if declared.
         for cfg in configs {
-            if NormaMemoryProvider::matches_config(cfg) {
-                let provider = NormaMemoryProvider::from_config(cfg, varlock_cfg, secret_store)?;
+            if ExternalMemoryProvider::matches_config(cfg) {
+                let provider = ExternalMemoryProvider::from_config(cfg, varlock_cfg, secret_store)?;
                 primary = Some(Arc::new(provider));
                 break;
             }

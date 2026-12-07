@@ -1,21 +1,17 @@
-//! Hot-swappable [`MemoryProvider`] SPI, zero-dependency Layer 1 [`SessionFrameProvider`]
-//! fallback, lock-free [`MemoryRouter`] (`ArcSwap` + circuit breaker), and external HTTP
-//! memory adapter (zero hardcoded endpoints, zero retired dialects).
-
+mod external_memory_client;
+mod external_memory_provider;
 mod http_provider;
-mod norma_client;
-mod norma_provider;
 mod router;
 mod session_frame;
 mod spi;
 
 #[cfg(test)]
-mod memory_test;
+mod external_memory_test;
 #[cfg(test)]
-mod norma_test;
+mod memory_test;
 
+pub use external_memory_provider::{ExternalMemoryProvider, ExternalMemoryProviderConfig};
 pub use http_provider::{HttpMemoryDialect, HttpMemoryProvider};
-pub use norma_provider::{NormaMemoryProvider, NormaProviderConfig};
 pub use router::{ActiveMemoryBinding, MemoryRouter, MemoryRouterConfig};
 pub use session_frame::{SessionFrameProvider, WORKING_CONTEXT_REF_URI};
 pub use spi::{

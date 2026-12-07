@@ -1,6 +1,3 @@
-//! First-class default [`NormaMemoryProvider`] implementing the 6-primitive [`MemoryProvider`]
-//! SPI against Norma HTTP `/v1/*` and Streamable HTTP `/mcp`.
-
 use std::time::Instant;
 
 use animus_protocol::security::{sha256_hex, truncate_utf8_bytes};
@@ -12,8 +9,9 @@ use async_trait::async_trait;
 
 use crate::ai_memory::{build_active_goal_slot, compile_attention_frame};
 use crate::error::CoreError;
-use crate::memory::norma_client::{
-    build_config_from_provider, matches_norma_config, parse_recall_hits, NormaHttpTransport,
+use crate::memory::external_memory_client::{
+    build_config_from_provider, matches_external_memory_config, parse_recall_hits,
+    ExternalMemoryClient,
 };
 use crate::memory::spi::{
     validate_writeback_gate, CompiledMemoryFrame, MemoryCapabilities, MemoryCompileInput,
@@ -23,44 +21,39 @@ use crate::memory::spi::{
 };
 use crate::secret_proxy::SecretStore;
 
-pub use crate::memory::norma_client::NormaProviderConfig;
+pub use crate::memory::external_memory_client::ExternalMemoryProviderConfig;
 
-/// First-class Norma [`MemoryProvider`] with persistent HTTP keep-alive pool and lazy MCP session.
-pub struct NormaMemoryProvider {
-    config: NormaProviderConfig,
-    transport: NormaHttpTransport,
+pub struct ExternalMemoryProvider {
+    config: ExternalMemoryProviderConfig,
+    transport: ExternalMemoryClient,
 }
 
-impl NormaMemoryProvider {
-    /// Returns `true` if `cfg` selects the first-class Norma provider.
+impl ExternalMemoryProvider {
     pub fn matches_config(cfg: &MemoryProviderConfig) -> bool {
-        matches_norma_config(cfg)
+        matches_external_memory_config(cfg)
     }
 
-    /// Instantiates [`NormaMemoryProvider`] from an out-of-repo [`MemoryProviderConfig`].
     pub fn from_config(
         cfg: &MemoryProviderConfig,
         varlock_cfg: &VarlockProxyConfig,
         secret_store: &SecretStore,
     ) -> Result<Self, CoreError> {
-        let norma_cfg = build_config_from_provider(cfg, varlock_cfg, secret_store)?;
-        Self::new(norma_cfg)
+        let provider_cfg = build_config_from_provider(cfg, varlock_cfg, secret_store)?;
+        Self::new(provider_cfg)
     }
 
-    /// Builds a [`NormaMemoryProvider`] with persistent HTTP/1.1 keep-alive connection pool.
-    pub fn new(config: NormaProviderConfig) -> Result<Self, CoreError> {
-        let transport = NormaHttpTransport::new(&config)?;
+    pub fn new(config: ExternalMemoryProviderConfig) -> Result<Self, CoreError> {
+        let transport = ExternalMemoryClient::new(&config)?;
         Ok(Self { config, transport })
     }
 
-    /// Returns the currently cached Streamable HTTP `Mcp-Session-Id`, if initialized.
     pub async fn current_mcp_session_id(&self) -> Option<String> {
         self.transport.current_mcp_session_id().await
     }
 }
 
 #[async_trait]
-impl MemoryProvider for NormaMemoryProvider {
+impl MemoryProvider for ExternalMemoryProvider {
     fn id(&self) -> &str {
         &self.config.provider_id
     }
@@ -147,24 +140,24 @@ impl MemoryProvider for NormaMemoryProvider {
             let content = truncate_utf8_bytes(rendered, budget.min(1536)).to_string();
             let byte_len = content.len();
             candidates.push(AttentionFrameSlot {
-                slot_id: "slot-norma-compiled".to_string(),
+                slot_id: "slot-external-memory-compiled".to_string(),
                 kind: MemorySlotKind::FederatedRecall,
                 priority: 85,
                 utility_score: 0.95,
                 byte_len,
                 stable_prefix: false,
                 content,
-                source_ref: Some(format!("norma://space/{}", self.config.space_id)),
+                source_ref: Some(format!("memory://space/{}", self.config.space_id)),
             });
         }
 
         let mut frame = compile_attention_frame(candidates, budget);
-        if let Some(norma_hash) = body
+        if let Some(prefix_hash) = body
             .get("prefix_hash")
             .and_then(|v| v.as_str())
             .filter(|h| !h.is_empty())
         {
-            frame.prefix_hash = norma_hash.to_string();
+            frame.prefix_hash = prefix_hash.to_string();
         }
         Ok(CompiledMemoryFrame {
             frame,
@@ -199,12 +192,12 @@ impl MemoryProvider for NormaMemoryProvider {
 
     async fn deref(&self, input: &MemoryDerefInput) -> Result<MemoryDerefBundle, CoreError> {
         let limit = input.effective_byte_limit();
-        let (atom_ids, blob_ids) = if let Some(bid) = input.ref_uri.strip_prefix("norma://blob/") {
+        let (atom_ids, blob_ids) = if let Some(bid) = input.ref_uri.strip_prefix("memory://blob/") {
             (Vec::new(), vec![bid.to_string()])
         } else {
             let aid = input
                 .ref_uri
-                .strip_prefix("norma://atom/")
+                .strip_prefix("memory://atom/")
                 .unwrap_or(&input.ref_uri)
                 .to_string();
             (vec![aid], Vec::new())
@@ -286,7 +279,7 @@ impl MemoryProvider for NormaMemoryProvider {
             .and_then(|r| r.get("structuredContent"))
             .and_then(|s| s.get("atom_id"))
             .and_then(|v| v.as_str())
-            .unwrap_or("norma-asserted")
+            .unwrap_or("memory-asserted")
             .to_string();
         Ok(MemoryWriteOutcome::Written {
             provider_id: self.config.provider_id.clone(),

@@ -1,6 +1,6 @@
 ---
 name: Animus Design System (VeritasWiki v2.0)
-description: Three-theme visual and micro-interaction contract fusing Heptabase (Crisp White Desk, 7-color spatial cards, zoom-invariant sections) and Amp (Chalk White ink buttons, Carbon Noir workbench, Kuro Forest tints, tactile OKLCH micro-interactions) for lectio.wiki, cardo.wiki, clavis.wiki, animus, and norma.
+description: Three-theme visual and micro-interaction contract fusing Heptabase (Crisp White Desk, 7-color spatial cards, zoom-invariant sections) and Amp (Chalk White ink buttons, Carbon Noir workbench, Kuro Forest tints, tactile OKLCH micro-interactions) for lectio.wiki, cardo.wiki, clavis.wiki, and animus.
 colors:
   primary: "#166534"
   white-shell: "#FAFAF8"
@@ -215,7 +215,7 @@ components:
 
 **Creative North Star: "Pure Drafting Paper × Precision Ink Workbench"**
 
-Extracted directly from the production CSS and live spatial craft of **Heptabase** and **Amp (`ampcode.com`)**, this design system unifies all `*.wiki` projects (`lectio.wiki`, `cardo.wiki`, `clavis.wiki`, `animus`, and `norma`) around **three first-class themes**—anchored by a crisp, gallery-bright **White Studio** default that both Heptabase and Amp excel at, paired with a **Warm Paper** reading mode and **Carbon Noir** dark workbench.
+Extracted directly from the production CSS and live spatial craft of **Heptabase** and **Amp (`ampcode.com`)**, this design system unifies all `*.wiki` projects (`lectio.wiki`, `cardo.wiki`, `clavis.wiki`, and `animus`) around **three first-class themes**—anchored by a crisp, gallery-bright **White Studio** default that both Heptabase and Amp excel at, paired with a **Warm Paper** reading mode and **Carbon Noir** dark workbench.
 
 In **Crisp White Studio** (Default Light), pure white cards (`#FFFFFF`) rest cleanly on a whispered gallery-grey chrome (`#F7F7F7`) and architectural drafting whiteboard (`#EEEDED`), paired with Amp's chalk shell (`#FAFAF8`) and restrained graphite-ink primary actions (`#141414`). In **Warm Paper Editorial**, long-form reading surfaces soften into warm linen eggshell (`#F7F5F0` / `#FCFBF8`) for multi-hour eye comfort. In **Carbon Noir Workbench**, surfaces step cleanly through Amp's organic carbon obsidian (`#0B0D0C`), Kuro Forest structural washes (`#182A1F`), and warm parchment ink (`#ECEAE0`).
 
@@ -238,7 +238,7 @@ All colors derive directly from live `heptabase.com` (`#FFFFFF`, `#F7F7F7`, `#EE
 - **Per-Wiki Single Accent Slot** (each repository activates **exactly one** pair for focus halos, active links, selection tints, and hero/landmark actions):
   - **Heptabase Research Blue** (`{colors.research-blue-light}` Light 5.37:1 · `{colors.research-blue-dark}` Dark 7.38:1): Assigned to **`cardo.wiki`** and universal editorial focus rings / hyperlinks / active whiteboard selections.
   - **Deep Pine-Teal** (`{colors.pine-teal-light}` Light 6.01:1 · `{colors.pine-teal-dark}` Dark 10.47:1): Assigned to **`lectio.wiki`** (incremental reading highlights, cloze targets, FSRS memory power rings).
-  - **Amp Burnished Ember** (`{colors.amp-ember-light}` Light 5.46:1 · `{colors.amp-ember-dark}` Dark 7.64:1): Assigned to **`clavis.wiki`** and **`norma`** (key custody, active charge progress, primary CTA).
+  - **Amp Burnished Ember** (`{colors.amp-ember-light}` Light 5.46:1 · `{colors.amp-ember-dark}` Dark 7.64:1): Assigned to **`clavis.wiki`** (key custody, active charge progress, primary CTA).
   - **Kuro Pine / Phosphor Emerald** (`{colors.kuro-pine-light}` Light 7.13:1 · `{colors.kuro-pine-dark}` Dark 10.14:1): Assigned to **`animus`** cockpit and live healthy telemetry dots across all wikis.
 
 ### Secondary (Heptabase 7-Color Spatial Whiteboard System & Semantic States)

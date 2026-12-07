@@ -269,8 +269,8 @@ impl IdentityProvider for GenericOidcIdentityProvider {
             .map(|s| s.split_whitespace().map(ToOwned::to_owned).collect())
             .unwrap_or_default();
         let roles = extract_str_list(&claims, "roles");
-        let norma_spaces = extract_str_list(&claims, "norma_spaces");
-        let norma_perms = extract_str_list(&claims, "norma_perms");
+        let memory_spaces = extract_str_list(&claims, "memory_spaces");
+        let memory_perms = extract_str_list(&claims, "memory_perms");
         let cardo_roles = extract_str_list(&claims, "cardo_roles");
 
         Ok(VerifiedPrincipal {
@@ -280,8 +280,8 @@ impl IdentityProvider for GenericOidcIdentityProvider {
             email,
             scopes,
             roles,
-            norma_spaces,
-            norma_perms,
+            memory_spaces,
+            memory_perms,
             cardo_roles,
             expires_at: DateTime::from_timestamp(exp, 0),
         })
@@ -292,8 +292,6 @@ impl IdentityProvider for GenericOidcIdentityProvider {
     }
 }
 
-/// First-class default Clavis OIDC [`IdentityProvider`] (wraps [`GenericOidcIdentityProvider`]
-/// with Clavis discovery + `norma_spaces`/`norma_perms`/`cardo_roles` claim projection).
 #[derive(Clone)]
 pub struct ClavisOidcIdentityProvider {
     inner: GenericOidcIdentityProvider,

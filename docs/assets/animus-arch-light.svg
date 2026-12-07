@@ -81,7 +81,7 @@
   <text x="242" y="388" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">MemoryProvider SPI</text>
   <rect x="564" y="374" width="68" height="20" rx="4" fill="#EAF3EC" stroke="#B7D7C1" stroke-width="1" />
   <text x="598.0" y="388" text-anchor="middle" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">ArcSwap</text>
-  <text x="242" y="410" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">Default: Norma cognitive memory backend</text>
+  <text x="242" y="410" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#166534">Pluggable: External HTTP/MCP memory SPI</text>
   <text x="242" y="430" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#595959">Fallback: zero-dep SessionFrame (&lt;= 3 KB KV-stable)</text>
   <rect x="660" y="364" width="416" height="80" rx="6" fill="#FFFFFF" stroke="#D4D4D0" stroke-width="1" />
   <text x="674" y="388" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#141414">Secret / IdentityProvider SPI</text>

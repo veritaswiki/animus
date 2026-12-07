@@ -81,8 +81,8 @@ mod tests {
                 "token_endpoint": format!("{issuer}/oauth/token"),
                 "userinfo_endpoint": format!("{issuer}/oauth/userinfo"),
                 "jwks_uri": format!("{issuer}/oauth/jwks"),
-                "scopes_supported": ["openid", "email", "profile", "norma", "cardo"],
-                "claims_supported": ["sub", "email", "norma_spaces", "norma_perms", "cardo_roles"],
+                "scopes_supported": ["openid", "email", "profile", "mcp:memory", "cardo"],
+                "claims_supported": ["sub", "email", "memory_spaces", "memory_perms", "cardo_roles"],
             })
             .to_string();
 
@@ -180,7 +180,7 @@ mod tests {
         let auth_url = clavis_oidc
             .build_authorize_url(
                 "http://127.0.0.1:17420/callback",
-                &["openid", "norma", "cardo"],
+                &["openid", "mcp:memory", "cardo"],
                 "state-xyz",
                 &pkce,
             )
@@ -195,9 +195,9 @@ mod tests {
             "aud": "animus",
             "exp": exp,
             "email": "op@example.com",
-            "scope": "openid norma cardo",
-            "norma_spaces": ["ops-infra", "work-biz"],
-            "norma_perms": ["read", "write"],
+            "scope": "openid mcp:memory cardo",
+            "memory_spaces": ["ops-infra", "work-biz"],
+            "memory_perms": ["read", "write"],
             "cardo_roles": ["operator"],
         }));
         let principal = clavis_oidc
@@ -205,8 +205,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(principal.subject, "user-op-1");
-        assert_eq!(principal.norma_spaces, vec!["ops-infra", "work-biz"]);
-        assert_eq!(principal.norma_perms, vec!["read", "write"]);
+        assert_eq!(principal.memory_spaces, vec!["ops-infra", "work-biz"]);
+        assert_eq!(principal.memory_perms, vec!["read", "write"]);
         assert_eq!(principal.cardo_roles, vec!["operator"]);
 
         // Negative Case 2: Bad signature / wrong audience / expired token -> all 401 Unauthorized.

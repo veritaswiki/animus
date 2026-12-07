@@ -1,6 +1,3 @@
-//! Low-level HTTP `/v1/*` and Streamable HTTP `/mcp` session transport helpers for
-//! [`super::NormaMemoryProvider`].
-
 use std::fmt;
 use std::time::Duration;
 
@@ -15,9 +12,8 @@ use crate::error::CoreError;
 use crate::memory::spi::MemoryRecord;
 use crate::secret_proxy::SecretStore;
 
-/// Configuration for [`super::NormaMemoryProvider`] (strictly out-of-repo; zero hardcoded IPs).
 #[derive(Clone)]
-pub struct NormaProviderConfig {
+pub struct ExternalMemoryProviderConfig {
     pub provider_id: String,
     pub base_url: String,
     pub space_id: String,
@@ -29,9 +25,9 @@ pub struct NormaProviderConfig {
     pub read_only: bool,
 }
 
-impl fmt::Debug for NormaProviderConfig {
+impl fmt::Debug for ExternalMemoryProviderConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NormaProviderConfig")
+        f.debug_struct("ExternalMemoryProviderConfig")
             .field("provider_id", &self.provider_id)
             .field("base_url", &self.base_url)
             .field("space_id", &self.space_id)
@@ -44,24 +40,40 @@ impl fmt::Debug for NormaProviderConfig {
     }
 }
 
-pub(crate) fn matches_norma_config(cfg: &MemoryProviderConfig) -> bool {
-    if matches!(&cfg.kind, MemoryProviderKind::Custom(k) if k.eq_ignore_ascii_case("norma")) {
+pub(crate) fn matches_external_memory_config(cfg: &MemoryProviderConfig) -> bool {
+    if matches!(
+        &cfg.kind,
+        MemoryProviderKind::Custom(k)
+            if k.eq_ignore_ascii_case("external_memory")
+                || k.eq_ignore_ascii_case("external-memory")
+                || k.eq_ignore_ascii_case("mcp_memory")
+                || k.eq_ignore_ascii_case("mcp-memory")
+    ) {
         return true;
     }
-    if cfg.id.eq_ignore_ascii_case("norma") {
+    if cfg.id.eq_ignore_ascii_case("external_memory")
+        || cfg.id.eq_ignore_ascii_case("external-memory")
+        || cfg.id.eq_ignore_ascii_case("mcp-memory")
+    {
         return true;
     }
     cfg.extra
         .get("dialect")
         .and_then(|v| v.as_str())
-        .is_some_and(|d| d.eq_ignore_ascii_case("norma"))
+        .is_some_and(|d| {
+            d.eq_ignore_ascii_case("external_memory")
+                || d.eq_ignore_ascii_case("external-memory")
+                || d.eq_ignore_ascii_case("mcp_memory")
+                || d.eq_ignore_ascii_case("mcp-memory")
+                || d.eq_ignore_ascii_case("streamable_http_mcp")
+        })
 }
 
 pub(crate) fn build_config_from_provider(
     cfg: &MemoryProviderConfig,
     varlock_cfg: &VarlockProxyConfig,
     secret_store: &SecretStore,
-) -> Result<NormaProviderConfig, CoreError> {
+) -> Result<ExternalMemoryProviderConfig, CoreError> {
     let space_id = cfg
         .extra
         .get("space_id")
@@ -80,7 +92,7 @@ pub(crate) fn build_config_from_provider(
     } else {
         None
     };
-    Ok(NormaProviderConfig {
+    Ok(ExternalMemoryProviderConfig {
         provider_id: cfg.id.clone(),
         base_url: cfg.endpoint.clone(),
         space_id,
@@ -93,7 +105,7 @@ pub(crate) fn build_config_from_provider(
     })
 }
 
-pub(crate) struct NormaHttpTransport {
+pub(crate) struct ExternalMemoryClient {
     pub(crate) provider_id: String,
     base_url: Url,
     auth_token: Option<Zeroizing<String>>,
@@ -103,11 +115,11 @@ pub(crate) struct NormaHttpTransport {
     mcp_session_id: Mutex<Option<String>>,
 }
 
-impl NormaHttpTransport {
-    pub(crate) fn new(cfg: &NormaProviderConfig) -> Result<Self, CoreError> {
+impl ExternalMemoryClient {
+    pub(crate) fn new(cfg: &ExternalMemoryProviderConfig) -> Result<Self, CoreError> {
         if cfg.base_url.trim().is_empty() {
             return Err(CoreError::MemoryError(
-                "norma provider requires an explicit out-of-repo base_url".to_string(),
+                "external memory provider requires an explicit out-of-repo base_url".to_string(),
             ));
         }
         let base_url = Url::parse(&cfg.base_url).map_err(|e| CoreError::InvalidUrl {
@@ -147,17 +159,17 @@ impl NormaHttpTransport {
     pub(crate) fn map_status(&self, op: &str, status: u16) -> CoreError {
         if status == 401 || status == 403 {
             CoreError::Unauthorized(format!(
-                "norma '{}' {op} denied (HTTP {status})",
+                "external memory '{}' {op} denied (HTTP {status})",
                 self.provider_id
             ))
         } else if status == 422 {
             CoreError::MemoryError(format!(
-                "norma '{}' {op} rejected by ingress firewall (HTTP 422)",
+                "external memory '{}' {op} rejected by ingress firewall (HTTP 422)",
                 self.provider_id
             ))
         } else {
             CoreError::MemoryError(format!(
-                "norma '{}' {op} returned HTTP {status}",
+                "external memory '{}' {op} returned HTTP {status}",
                 self.provider_id
             ))
         }
@@ -169,7 +181,7 @@ impl NormaHttpTransport {
             .with_auth(self.http.get(url).timeout(self.read_timeout))
             .send()
             .await
-            .map_err(|e| CoreError::MemoryError(format!("norma healthz failed: {e}")))?;
+            .map_err(|e| CoreError::MemoryError(format!("external memory healthz failed: {e}")))?;
         Ok(resp.status().as_u16())
     }
 
@@ -185,14 +197,14 @@ impl NormaHttpTransport {
             .with_auth(self.http.post(url).timeout(timeout).json(payload))
             .send()
             .await
-            .map_err(|e| CoreError::MemoryError(format!("norma {op} failed: {e}")))?;
+            .map_err(|e| CoreError::MemoryError(format!("external memory {op} failed: {e}")))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(self.map_status(op, status));
         }
         resp.json()
             .await
-            .map_err(|e| CoreError::MemoryError(format!("invalid norma {op} JSON: {e}")))
+            .map_err(|e| CoreError::MemoryError(format!("invalid external memory {op} JSON: {e}")))
     }
 
     async fn ensure_mcp_session(&self) -> Result<String, CoreError> {
@@ -220,7 +232,9 @@ impl NormaHttpTransport {
             )
             .send()
             .await
-            .map_err(|e| CoreError::MemoryError(format!("norma mcp initialize failed: {e}")))?;
+            .map_err(|e| {
+                CoreError::MemoryError(format!("external memory mcp initialize failed: {e}"))
+            })?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(self.map_status("mcp_initialize", status));
@@ -231,7 +245,9 @@ impl NormaHttpTransport {
             .and_then(|v| v.to_str().ok())
             .map(ToOwned::to_owned)
             .ok_or_else(|| {
-                CoreError::MemoryError("norma mcp initialize missing Mcp-Session-Id".to_string())
+                CoreError::MemoryError(
+                    "external memory mcp initialize missing Mcp-Session-Id".to_string(),
+                )
             })?;
         *guard = Some(sid.clone());
         Ok(sid)
@@ -278,7 +294,7 @@ impl NormaHttpTransport {
                 Err(e) => {
                     self.invalidate_mcp_session(&sid).await;
                     return Err(CoreError::MemoryError(format!(
-                        "norma mcp {tool_name} failed: {e}"
+                        "external memory mcp {tool_name} failed: {e}"
                     )));
                 }
             };
@@ -292,25 +308,26 @@ impl NormaHttpTransport {
                 return Err(self.map_status(tool_name, status));
             }
 
-            let body: serde_json::Value = resp
-                .json()
-                .await
-                .map_err(|e| CoreError::MemoryError(format!("invalid norma mcp JSON: {e}")))?;
+            let body: serde_json::Value = resp.json().await.map_err(|e| {
+                CoreError::MemoryError(format!("invalid external memory mcp JSON: {e}"))
+            })?;
             if let Some(err) = body.get("error") {
                 let code = err.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
                 let msg = err
                     .get("message")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("norma mcp tool error");
+                    .unwrap_or("external memory mcp tool error");
                 if attempt == 0 && msg.to_ascii_lowercase().contains("session") {
                     self.invalidate_mcp_session(&sid).await;
                     continue;
                 }
                 if code == -32003 {
-                    return Err(CoreError::Unauthorized(format!("norma {tool_name}: {msg}")));
+                    return Err(CoreError::Unauthorized(format!(
+                        "external memory {tool_name}: {msg}"
+                    )));
                 }
                 return Err(CoreError::MemoryError(format!(
-                    "norma {tool_name} error ({code}): {msg}"
+                    "external memory {tool_name} error ({code}): {msg}"
                 )));
             }
             if body
@@ -320,14 +337,14 @@ impl NormaHttpTransport {
                 .unwrap_or(false)
             {
                 return Err(CoreError::MemoryError(format!(
-                    "norma {tool_name} returned isError=true"
+                    "external memory {tool_name} returned isError=true"
                 )));
             }
             return Ok(body);
         }
 
         Err(CoreError::MemoryError(format!(
-            "norma mcp {tool_name} failed after session rebuild retry"
+            "external memory mcp {tool_name} failed after session rebuild retry"
         )))
     }
 }
@@ -358,12 +375,12 @@ pub(crate) fn parse_recall_hits(
             let score = h.get("score").and_then(|v| v.as_f64()).unwrap_or(0.8);
             MemoryRecord {
                 id: id.clone(),
-                title: format!("norma:{id}"),
+                title: format!("memory:{id}"),
                 content: truncate_utf8_bytes(raw, 1024).to_string(),
                 space_id: Some(space.to_string()),
                 confidence: score.clamp(0.0, 1.0),
                 cas_hash: None,
-                tags: vec!["norma".to_string()],
+                tags: vec!["external-memory".to_string()],
                 created_at: Utc::now(),
             }
         })
