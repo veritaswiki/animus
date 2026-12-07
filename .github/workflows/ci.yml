@@ -25,6 +25,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run enforceable architecture gate
         run: bash scripts/arch-check.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Check UI bloat, magic z-index & raw syntax leaks
+        run: node scripts/check-ui-bloat-and-zindex.mjs --repo . --strict
 
   rust:
     name: Rust (fmt, clippy, test)
