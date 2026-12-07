@@ -1,19 +1,95 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use animus_protocol::VarlockProxyConfig;
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use url::Url;
+use url::{Host, Url};
 
 use crate::error::CoreError;
 
 use super::redaction::{percent_encode_basic, percent_encode_basic_lower, redact_single_pass};
 use super::store::{SecretStore, SecretValue};
 
-/// Outbound HTTP request carrying optional `@secret:<name>` placeholders before boundary signing.
+const MAX_PROXY_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const ALIBABA_METADATA_IPV4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
+const AWS_EC2_METADATA_IPV6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+
+fn is_loopback_host(host: &Host<&str>) -> bool {
+    match host {
+        Host::Domain(domain) => domain
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("localhost"),
+        Host::Ipv4(ip) => *ip == Ipv4Addr::LOCALHOST,
+        Host::Ipv6(ip) => *ip == Ipv6Addr::LOCALHOST,
+    }
+}
+
+fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
+    ip.is_unspecified() || ip.is_link_local() || ip == ALIBABA_METADATA_IPV4
+}
+
+fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
+    let is_link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
+    ip.is_unspecified()
+        || is_link_local
+        || ip == AWS_EC2_METADATA_IPV6
+        || ip.to_ipv4_mapped().is_some_and(is_blocked_ipv4)
+}
+
+fn is_blocked_host(host: &Host<&str>) -> bool {
+    match host {
+        Host::Domain(domain) => {
+            let norm = domain.trim_end_matches('.').to_ascii_lowercase();
+            norm.is_empty()
+                || norm == "metadata.google.internal"
+                || norm == "metadata.goog"
+                || norm.ends_with(".metadata.google.internal")
+                || norm.ends_with(".metadata.goog")
+        }
+        Host::Ipv4(ip) => is_blocked_ipv4(*ip),
+        Host::Ipv6(ip) => is_blocked_ipv6(*ip),
+    }
+}
+
+fn validate_outbound_url(parsed_url: &Url, raw_url: &str) -> Result<(), CoreError> {
+    if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
+        return Err(CoreError::InvalidUrl {
+            url: raw_url.to_string(),
+            reason: "URL must not contain embedded credentials".to_string(),
+        });
+    }
+    let host = parsed_url.host().ok_or_else(|| CoreError::InvalidUrl {
+        url: raw_url.to_string(),
+        reason: "URL is missing a host".to_string(),
+    })?;
+    match parsed_url.scheme() {
+        "https" => {}
+        "http" if is_loopback_host(&host) => {}
+        other => {
+            return Err(CoreError::InvalidUrl {
+                url: raw_url.to_string(),
+                reason: format!("disallowed URL scheme '{other}' for host"),
+            });
+        }
+    }
+    if is_blocked_host(&host) {
+        return Err(CoreError::InvalidUrl {
+            url: raw_url.to_string(),
+            reason: "URL targets a blocked metadata, link-local, or unspecified address"
+                .to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn has_header_ctl(s: &str) -> bool {
+    s.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0'))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboundRequest {
     pub method: String,
@@ -22,12 +98,10 @@ pub struct OutboundRequest {
     pub headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    /// Optional explicit human approval token authorizing a HITL-gated high-risk request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hitl_approval_token: Option<String>,
 }
 
-/// Structured HITL signal emitted when an outbound secret usage requires operator approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HitlSignal {
     pub secret_name: String,
@@ -37,7 +111,6 @@ pub struct HitlSignal {
     pub reason: String,
 }
 
-/// Wire-ready request after allowlist verification & in-memory placeholder substitution.
 #[derive(Clone)]
 pub struct ResolvedOutboundRequest {
     pub method: String,
@@ -60,7 +133,6 @@ impl fmt::Debug for ResolvedOutboundRequest {
     }
 }
 
-/// Result of inspecting an outbound request against Varlock `(domain, path_prefix, method)` policy.
 #[derive(Clone)]
 pub enum InterceptDecision {
     Forward(ResolvedOutboundRequest),
@@ -76,7 +148,6 @@ impl fmt::Debug for InterceptDecision {
     }
 }
 
-/// HTTP response returned after automatic secret redaction across both headers and body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SanitizedHttpResponse {
     pub status: u16,
@@ -85,15 +156,11 @@ pub struct SanitizedHttpResponse {
     pub redacted_occurrences: usize,
 }
 
-/// Varlock outbound credential proxy enforcing `(domain, path_prefix, method)` allowlists,
-/// HITL escalation on high-risk methods or unapproved routes, and automatic response redaction.
 #[derive(Clone)]
 pub struct VarlockProxy {
     config: VarlockProxyConfig,
     store: SecretStore,
-    /// HTTP methods (uppercase) that require HITL confirmation when carrying secrets.
     hitl_methods: BTreeSet<String>,
-    /// If `true`, unapproved routes emit [`InterceptDecision::RequireHitl`] instead of hard error.
     escalate_unapproved_to_hitl: bool,
     http: reqwest::Client,
 }
@@ -112,10 +179,10 @@ impl fmt::Debug for VarlockProxy {
 }
 
 impl VarlockProxy {
-    /// Creates a new [`VarlockProxy`] backed by `config` and an out-of-repo [`SecretStore`].
     pub fn new(config: VarlockProxyConfig, store: SecretStore) -> Result<Self, CoreError> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
             .map_err(|e| CoreError::HttpError(e.to_string()))?;
@@ -128,13 +195,11 @@ impl VarlockProxy {
         })
     }
 
-    /// Configures whether unapproved routes emit a [`HitlSignal`] rather than immediate denial.
     pub fn with_hitl_escalation(mut self, enabled: bool) -> Self {
         self.escalate_unapproved_to_hitl = enabled;
         self
     }
 
-    /// Configures HTTP methods (e.g. `DELETE`, `PUT`) that require HITL approval when using secrets.
     pub fn with_hitl_methods<I, S>(mut self, methods: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -147,14 +212,12 @@ impl VarlockProxy {
         self
     }
 
-    /// Inspects `req`, enforces `(domain, path_prefix, method)` allowlists for every
-    /// `@secret:<name>` token found in headers or body, and returns either a signed
-    /// [`ResolvedOutboundRequest`] or a [`HitlSignal`].
     pub fn intercept_request(&self, req: &OutboundRequest) -> Result<InterceptDecision, CoreError> {
         let parsed_url = Url::parse(&req.url).map_err(|e| CoreError::InvalidUrl {
             url: req.url.clone(),
             reason: e.to_string(),
         })?;
+        validate_outbound_url(&parsed_url, &req.url)?;
         let domain = parsed_url
             .host_str()
             .ok_or_else(|| CoreError::InvalidUrl {
@@ -164,17 +227,31 @@ impl VarlockProxy {
             .to_ascii_lowercase();
         let path = parsed_url.path().to_string();
         let method = req.method.trim().to_ascii_uppercase();
+        let has_hitl_approval = req
+            .hitl_approval_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty());
 
         let mut injected_secrets: Vec<SecretValue> = Vec::new();
         let mut resolved_headers = BTreeMap::new();
 
         for (hk, hv) in &req.headers {
+            if hk.trim().eq_ignore_ascii_case("host") {
+                return Err(CoreError::HttpError(
+                    "forbidden outbound Host header override".to_string(),
+                ));
+            }
+            if has_header_ctl(hk) || has_header_ctl(hv) {
+                return Err(CoreError::HttpError(
+                    "outbound header contains forbidden control characters".to_string(),
+                ));
+            }
             match self.substitute_placeholders(
                 hv,
                 &domain,
                 &path,
                 &method,
-                req.hitl_approval_token.is_some(),
+                has_hitl_approval,
                 &mut injected_secrets,
             )? {
                 SubOutcome::Replaced(new_val) => {
@@ -190,7 +267,7 @@ impl VarlockProxy {
                 &domain,
                 &path,
                 &method,
-                req.hitl_approval_token.is_some(),
+                has_hitl_approval,
                 &mut injected_secrets,
             )? {
                 SubOutcome::Replaced(new_body) => Some(new_body),
@@ -208,9 +285,6 @@ impl VarlockProxy {
         }))
     }
 
-    /// Scrubs all injected secret values (raw, URL-encoded, and base64 forms) out of response body
-    /// and headers in a single pass using a 256-bit first-byte filter and longest-match-first
-    /// precedence (eliminating O(S * |body|) repeated scans and preventing prefix-secret suffix leaks).
     pub fn redact_response(
         &self,
         raw_body: &str,
@@ -221,8 +295,6 @@ impl VarlockProxy {
             return (raw_body.to_string(), 0);
         }
 
-        // Collect all unique (pattern, marker) pairs sorted by pattern length descending so a
-        // shorter prefix secret can never partially redact a longer secret and leak its suffix.
         let mut patterns: Vec<(String, String)> = Vec::with_capacity(injected_secrets.len() * 4);
         for secret in injected_secrets {
             let raw = secret.expose_for_boundary_signing();
@@ -257,8 +329,6 @@ impl VarlockProxy {
 
         patterns.sort_unstable_by_key(|a| std::cmp::Reverse(a.0.len()));
 
-        // Build L1-cache-resident 65536-bit (8 KiB) 2-byte prefix bitmask + 4-byte prefix buckets.
-        // Every pattern has len >= 4, so 99.99% of non-secret bytes skip in 1 bit-test.
         let mut two_byte_mask = [0u64; 1024];
         let mut prefix4_buckets: std::collections::HashMap<u32, Vec<usize>> =
             std::collections::HashMap::with_capacity(patterns.len());
@@ -286,8 +356,6 @@ impl VarlockProxy {
         (body, count)
     }
 
-    /// Executes an outbound HTTP request through the Varlock boundary proxy and returns a
-    /// response guaranteed to be redacted of all injected credentials.
     pub async fn execute_outbound(
         &self,
         req: &OutboundRequest,
@@ -315,7 +383,7 @@ impl VarlockProxy {
             builder = builder.body(body);
         }
 
-        let resp = builder
+        let mut resp = builder
             .send()
             .await
             .map_err(|e| CoreError::HttpError(e.to_string()))?;
@@ -326,10 +394,20 @@ impl VarlockProxy {
                 resp_headers.insert(k.as_str().to_ascii_lowercase(), val_str.to_string());
             }
         }
-        let raw_body = resp
-            .text()
+        let mut raw_bytes: Vec<u8> = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .map_err(|e| CoreError::HttpError(e.to_string()))?;
+            .map_err(|e| CoreError::HttpError(e.to_string()))?
+        {
+            if raw_bytes.len().saturating_add(chunk.len()) > MAX_PROXY_RESPONSE_BYTES {
+                return Err(CoreError::HttpError(format!(
+                    "outbound response body exceeded {MAX_PROXY_RESPONSE_BYTES} byte limit"
+                )));
+            }
+            raw_bytes.extend_from_slice(&chunk);
+        }
+        let raw_body = String::from_utf8_lossy(&raw_bytes).into_owned();
         let (body, redacted_occurrences) =
             self.redact_response(&raw_body, &mut resp_headers, &resolved.injected_secrets);
 
@@ -416,4 +494,179 @@ impl VarlockProxy {
 enum SubOutcome {
     Replaced(String),
     RequireHitl(HitlSignal),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use animus_protocol::VarlockRoute;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    fn test_proxy_for(domain: &str, path_prefix: &str) -> VarlockProxy {
+        let cfg = VarlockProxyConfig {
+            enabled: true,
+            placeholder_prefix: "@secret:".to_string(),
+            scrub_env: true,
+            allowed_routes: vec![VarlockRoute {
+                secret_name: "api_key".to_string(),
+                domain: domain.to_string(),
+                path_prefix: path_prefix.to_string(),
+                methods: vec!["GET".to_string(), "DELETE".to_string()],
+            }],
+        };
+        let store = SecretStore::from_map(
+            BTreeMap::from([("api_key".to_string(), "fixture-proxy-val-7788".to_string())]),
+            false,
+        );
+        VarlockProxy::new(cfg, store).unwrap()
+    }
+
+    #[test]
+    fn intercept_rejects_ssrf_plaintext_http_credentials_host_header_and_blank_hitl() {
+        let proxy = test_proxy_for("api.example.com", "/v1/repos");
+
+        let alibaba_meta = format!("https://{ALIBABA_METADATA_IPV4}/latest/meta-data/");
+        for bad_url in [
+            "http://api.example.com/v1/repos",
+            "https://user:pass@example.com/v1/repos",
+            "https://user@example.com/v1/repos",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[::ffff:169.254.169.254]/latest/meta-data/",
+            "https://[fd00:ec2::254]/latest/meta-data/",
+            alibaba_meta.as_str(),
+            "https://metadata.google.internal./computeMetadata/v1/",
+            "https://metadata.goog./computeMetadata/v1/",
+            "https://0.0.0.0/v1/repos",
+            "https://[::]/v1/repos",
+        ] {
+            let req = OutboundRequest {
+                method: "GET".to_string(),
+                url: bad_url.to_string(),
+                headers: BTreeMap::new(),
+                body: None,
+                hitl_approval_token: None,
+            };
+            assert!(
+                matches!(
+                    proxy.intercept_request(&req),
+                    Err(CoreError::InvalidUrl { .. })
+                ),
+                "expected InvalidUrl for {bad_url}"
+            );
+        }
+
+        let host_override = OutboundRequest {
+            method: "GET".to_string(),
+            url: "https://api.example.com/v1/repos".to_string(),
+            headers: BTreeMap::from([("Host".to_string(), "evil.example.com".to_string())]),
+            body: None,
+            hitl_approval_token: None,
+        };
+        assert!(matches!(
+            proxy.intercept_request(&host_override),
+            Err(CoreError::HttpError(_))
+        ));
+
+        let crlf_header = OutboundRequest {
+            method: "GET".to_string(),
+            url: "https://api.example.com/v1/repos".to_string(),
+            headers: BTreeMap::from([("X-Test".to_string(), "ok\r\nX-Injected: 1".to_string())]),
+            body: None,
+            hitl_approval_token: None,
+        };
+        assert!(matches!(
+            proxy.intercept_request(&crlf_header),
+            Err(CoreError::HttpError(_))
+        ));
+
+        let blank_hitl = OutboundRequest {
+            method: "DELETE".to_string(),
+            url: "https://api.example.com/v1/repos/123".to_string(),
+            headers: BTreeMap::from([(
+                "Authorization".to_string(),
+                "Bearer @secret:api_key".to_string(),
+            )]),
+            body: None,
+            hitl_approval_token: Some("   \t ".to_string()),
+        };
+        assert!(matches!(
+            proxy.intercept_request(&blank_hitl).unwrap(),
+            InterceptDecision::RequireHitl(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn execute_outbound_blocks_redirects_and_oversized_bodies() {
+        let redirect_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&redirect_hits);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let hits = Arc::clone(&hits_clone);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req_text = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req_text.lines().next().unwrap_or("");
+                    if first_line.starts_with("GET /v1/redirect") {
+                        let resp = format!(
+                            "HTTP/1.1 302 Found\r\nLocation: http://{addr}/v1/leaked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("GET /v1/leaked") {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let resp =
+                            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nleaked";
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("GET /v1/huge") {
+                        let oversized = vec![b'A'; MAX_PROXY_RESPONSE_BYTES + 1024];
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            oversized.len()
+                        );
+                        let _ = sock.write_all(header.as_bytes()).await;
+                        let _ = sock.write_all(&oversized).await;
+                    }
+                });
+            }
+        });
+
+        let proxy = test_proxy_for("127.0.0.1", "/v1");
+
+        let redirect_req = OutboundRequest {
+            method: "GET".to_string(),
+            url: format!("http://{addr}/v1/redirect"),
+            headers: BTreeMap::from([(
+                "Authorization".to_string(),
+                "Bearer @secret:api_key".to_string(),
+            )]),
+            body: None,
+            hitl_approval_token: None,
+        };
+        let redirect_resp = proxy.execute_outbound(&redirect_req).await.unwrap();
+        assert_eq!(redirect_resp.status, 302);
+        assert_eq!(redirect_hits.load(Ordering::SeqCst), 0);
+
+        let huge_req = OutboundRequest {
+            method: "GET".to_string(),
+            url: format!("http://{addr}/v1/huge"),
+            headers: BTreeMap::from([(
+                "Authorization".to_string(),
+                "Bearer @secret:api_key".to_string(),
+            )]),
+            body: None,
+            hitl_approval_token: None,
+        };
+        assert!(matches!(
+            proxy.execute_outbound(&huge_req).await,
+            Err(CoreError::HttpError(_))
+        ));
+    }
 }
