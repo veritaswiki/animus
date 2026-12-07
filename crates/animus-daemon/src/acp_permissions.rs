@@ -23,7 +23,7 @@ use crate::state::{classify_tool_category, ApprovalStatus, DaemonState, OpsAudit
 pub const DEFAULT_ACP_PERMISSION_WAIT_SECS: u64 = 300;
 
 use crate::acp_permission_parse::{
-    are_target_paths_safe, is_safe_readonly_shell_command, HIGH_RISK_COMMAND_PATTERNS,
+    are_target_paths_safe, is_safe_auto_accept_shell_command, is_safe_readonly_shell_command,
 };
 pub use crate::acp_permission_parse::{
     parse_permission_request, ParsedPermissionRequest, PermissionOptions,
@@ -114,32 +114,9 @@ pub fn is_safe_auto_accept_edit(
         return false;
     }
 
-    // Check command text for destructive or privileged operations.
     if let Some(cmd) = &parsed.command_text {
-        let cmd_lc = cmd.to_ascii_lowercase();
-        if HIGH_RISK_COMMAND_PATTERNS
-            .iter()
-            .any(|pat| cmd_lc.contains(pat))
-        {
+        if !is_safe_auto_accept_shell_command(cmd) {
             return false;
-        }
-        // Shell execution tools with arbitrary commands escalate unless explicitly safe read/test.
-        if kind_lc == "execute" || name_lc.contains("command") || name_lc.contains("shell") {
-            let safe_cmd = cmd_lc.starts_with("cargo ")
-                || cmd_lc.starts_with("git status")
-                || cmd_lc.starts_with("git diff")
-                || cmd_lc.starts_with("git log")
-                || cmd_lc.starts_with("ls ")
-                || cmd_lc == "ls"
-                || cmd_lc.starts_with("cat ")
-                || cmd_lc.starts_with("grep ")
-                || cmd_lc.starts_with("rg ")
-                || cmd_lc.starts_with("pytest")
-                || cmd_lc.starts_with("npm test")
-                || cmd_lc.starts_with("go test");
-            if !safe_cmd {
-                return false;
-            }
         }
     } else if kind_lc == "execute" {
         return false;
@@ -553,5 +530,73 @@ mod tests {
         });
         let parsed_secret = parse_permission_request(&secret_read);
         assert!(!is_safe_readonly_tool(&parsed_secret, Some("/tmp/ws")));
+    }
+
+    #[test]
+    fn auto_accept_edit_blocks_shell_injection_chaining_and_dangerous_subcommands() {
+        let make_cmd_req = |cmd: &str| {
+            parse_permission_request(&serde_json::json!({
+                "sessionId": "acp-sess-3",
+                "toolCall": {
+                    "title": "run_command",
+                    "kind": "execute",
+                    "rawInput": { "command": cmd }
+                },
+                "options": [{ "optionId": "allow_once", "kind": "allow_once" }]
+            }))
+        };
+
+        for safe_cmd in [
+            "cargo test --package animus-daemon",
+            "cargo check && cargo test",
+            "ls -la | head -n 20",
+            "git status",
+            "git branch --show-current",
+            "pytest tests/",
+            "npm test",
+            "go test ./...",
+        ] {
+            let parsed = make_cmd_req(safe_cmd);
+            assert!(
+                is_safe_auto_accept_edit(&parsed, Some("/tmp/ws")),
+                "expected safe auto-accept cmd: {safe_cmd}"
+            );
+        }
+
+        for blocked_cmd in [
+            "ls ; python3 -c \"print(1)\"",
+            "cat README.md && python3 -c \"print(1)\"",
+            "git status $(id)",
+            "ls `id`",
+            "cat README.md > /tmp/pwn",
+            "cat < /etc/passwd",
+            "ls || id",
+            "ls & id",
+            "ls\nid",
+            "ls\rid",
+            "ls\0id",
+            "ls \\",
+            "(ls)",
+            "{ ls }",
+            "cargo run --bin evil",
+            "cargo install evil",
+            "cargo test --config build.rustc-wrapper=sh",
+            "go test -exec sh ./...",
+            "git branch -D main",
+            "rg --pre sh foo",
+            "git diff --output=/tmp/pwn",
+            "git log --ext-diff",
+            "git diff --textconv",
+            "cat .env",
+            "cat .aws/config",
+            "ls /etc",
+            "ls ~/.ssh",
+        ] {
+            let parsed = make_cmd_req(blocked_cmd);
+            assert!(
+                !is_safe_auto_accept_edit(&parsed, Some("/tmp/ws")),
+                "expected blocked auto-accept cmd: {blocked_cmd}"
+            );
+        }
     }
 }
