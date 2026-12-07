@@ -21,7 +21,7 @@ mod wire;
 pub use auth::{build_effective_search_path, fallback_binary_dirs, inspect_gemini_auth_state};
 pub use client::{
     sync_permission_handler, AcpClient, AcpPromptOutcome, AcpWarmPool, AsyncPermissionHandler,
-    PermissionFuture, PermissionHandler,
+    PermissionFuture, PermissionHandler, MAX_PROMPT_UPDATES,
 };
 pub use config::{assert_no_agent_flag, scrub_environment, AcpLaunchSpec, AcpProcessConfig};
 pub use error::AcpError;
@@ -703,6 +703,277 @@ for line in sys.stdin:
         assert!(init.agent_capabilities.load_session);
         assert!(init.agent_capabilities.supports_http_mcp());
         assert!(init.agent_capabilities.supports_system_prompt_append());
+        client.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_prompt_drop_cleans_up_pending_entry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let mock = Arc::new(MockAcpTransport::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        mock.set_responder(move |req| {
+            let method = req
+                .get("method")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if method != "session/prompt" {
+                return Vec::new();
+            }
+            let n = calls_ref.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                return Vec::new();
+            }
+            let id = req.get("id").cloned().unwrap_or(serde_json::json!(2));
+            vec![serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "stopReason": "end_turn" }
+            })]
+        });
+
+        let client = AcpClient::from_transport(Arc::clone(&mock) as Arc<dyn AcpTransport>);
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(30),
+            client.session_prompt("sess-cancel", vec![AcpContentBlock::text("drop me")]),
+        )
+        .await;
+        assert!(cancelled.is_err());
+        assert_eq!(client.pending_count().await, 0);
+
+        let outcome = client
+            .session_prompt("sess-cancel", vec![AcpContentBlock::text("succeed")])
+            .await
+            .expect("second prompt after cancellation must succeed");
+        assert_eq!(outcome.result.stop_reason, "end_turn");
+        assert_eq!(client.pending_count().await, 0);
+        client.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_prompt_terminates_cleanly_when_reader_exits_without_livelock() {
+        use std::time::Duration;
+
+        let mock = Arc::new(MockAcpTransport::new());
+        mock.set_responder(|_| Vec::new());
+
+        let client = AcpClient::from_transport_with_timeouts(
+            Arc::clone(&mock) as Arc<dyn AcpTransport>,
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            None,
+        );
+
+        let closer = Arc::clone(&mock);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _ = closer.close().await;
+        });
+
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.session_prompt("sess-eof", vec![AcpContentBlock::text("eof")]),
+        )
+        .await
+        .expect("session_prompt must terminate without spinning or timing out");
+
+        assert!(matches!(
+            res,
+            Err(AcpError::Transport(_)) | Err(AcpError::Closed)
+        ));
+        assert_eq!(client.pending_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn session_prompt_bounds_collected_updates_to_max_prompt_updates() {
+        use std::sync::Mutex as StdMutex;
+        use std::time::Duration;
+        use tokio::sync::Notify;
+
+        let mock = Arc::new(MockAcpTransport::new());
+        let prompt_id = Arc::new(StdMutex::new(None::<i64>));
+        let prompt_seen = Arc::new(Notify::new());
+
+        let id_slot = Arc::clone(&prompt_id);
+        let seen_ref = Arc::clone(&prompt_seen);
+        mock.set_responder(move |req| {
+            if req.get("method").and_then(|v| v.as_str()) == Some("session/prompt") {
+                if let Some(id) = req.get("id").and_then(|v| v.as_i64()) {
+                    *id_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+                    seen_ref.notify_one();
+                }
+            }
+            Vec::new()
+        });
+
+        let client = AcpClient::from_transport(Arc::clone(&mock) as Arc<dyn AcpTransport>);
+        let feeder_mock = Arc::clone(&mock);
+        let feeder_id = Arc::clone(&prompt_id);
+        let feeder_seen = Arc::clone(&prompt_seen);
+        tokio::spawn(async move {
+            feeder_seen.notified().await;
+            let total = MAX_PROMPT_UPDATES + 256;
+            for i in 0..total {
+                feeder_mock.push_inbound(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "sess-bounded",
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": format!("chunk-{i}") }
+                        }
+                    }
+                }));
+                if (i + 1) % 128 == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let id = feeder_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .expect("prompt id captured");
+            feeder_mock.push_inbound(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "stopReason": "end_turn" }
+            }));
+        });
+
+        let outcome = client
+            .session_prompt("sess-bounded", vec![AcpContentBlock::text("flood")])
+            .await
+            .expect("bounded prompt should complete");
+        assert_eq!(outcome.result.stop_reason, "end_turn");
+        assert!(outcome.updates.len() <= MAX_PROMPT_UPDATES);
+        assert_eq!(outcome.updates.len(), MAX_PROMPT_UPDATES);
+        client.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_prompt_timeout_sends_session_cancel_and_returns_timeout() {
+        use std::time::Duration;
+
+        let mock = Arc::new(MockAcpTransport::new());
+        mock.set_responder(|_| Vec::new());
+
+        let client = AcpClient::from_transport_with_timeouts(
+            Arc::clone(&mock) as Arc<dyn AcpTransport>,
+            Duration::from_secs(5),
+            Duration::from_millis(50),
+            Duration::from_secs(5),
+            None,
+        );
+
+        let err = client
+            .session_prompt("sess-timeout", vec![AcpContentBlock::text("hang")])
+            .await
+            .expect_err("stalled prompt must time out");
+
+        assert!(matches!(
+            err,
+            AcpError::Timeout { ref operation, .. } if operation.contains("idle")
+        ));
+        assert_eq!(client.pending_count().await, 0);
+
+        let sent = mock.sent_messages();
+        let has_cancel = sent.iter().any(|m| {
+            m.get("method").and_then(|v| v.as_str()) == Some("session/cancel")
+                && m.get("params")
+                    .and_then(|p| p.get("sessionId"))
+                    .and_then(|v| v.as_str())
+                    == Some("sess-timeout")
+        });
+        assert!(
+            has_cancel,
+            "expected best-effort session/cancel frame on timeout"
+        );
+        client.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn warm_pool_shutdown_closes_in_flight_refill_and_rejects_acquire() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        use tokio::sync::{Mutex, Notify};
+
+        struct SlowRefillFactory {
+            calls: AtomicUsize,
+            refill_started: Arc<Notify>,
+            allow_refill_finish: Arc<Notify>,
+            created: Arc<Mutex<Vec<Arc<MockAcpTransport>>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl AcpTransportFactory for SlowRefillFactory {
+            async fn create(
+                &self,
+                config: &AcpProcessConfig,
+            ) -> Result<Arc<dyn AcpTransport>, AcpError> {
+                let _ = config.build_args()?;
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n >= 1 {
+                    self.refill_started.notify_one();
+                    self.allow_refill_finish.notified().await;
+                }
+                let transport = MockAcpTransport::standard_antigravity_mock();
+                self.created.lock().await.push(Arc::clone(&transport));
+                Ok(transport)
+            }
+        }
+
+        let refill_started = Arc::new(Notify::new());
+        let allow_refill_finish = Arc::new(Notify::new());
+        let created = Arc::new(Mutex::new(Vec::new()));
+        let factory = Arc::new(SlowRefillFactory {
+            calls: AtomicUsize::new(0),
+            refill_started: Arc::clone(&refill_started),
+            allow_refill_finish: Arc::clone(&allow_refill_finish),
+            created: Arc::clone(&created),
+        });
+
+        let spec = Channel::Dev.spec(Path::new("/tmp/animus-pool-shutdown-race"));
+        let acp_cfg = AcpConfig {
+            warm_pool_size: 1,
+            ..Default::default()
+        };
+        let process_cfg = AcpProcessConfig::from_channel_spec(&spec, &acp_cfg).unwrap();
+        let pool = AcpWarmPool::with_factory(process_cfg, factory).unwrap();
+
+        assert_eq!(pool.warm_up().await.unwrap(), 1);
+        assert_eq!(pool.ready_count().await, 1);
+
+        let client = pool.acquire().await.unwrap();
+        refill_started.notified().await;
+
+        pool.shutdown().await;
+        allow_refill_finish.notify_one();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let done = {
+                let guard = created.lock().await;
+                guard.len() >= 2 && !guard[1].is_alive()
+            };
+            if done {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "late-arriving refill transport was not closed after pool shutdown"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let late_alive = created.lock().await[1].is_alive();
+        assert!(!late_alive);
+        assert_eq!(pool.ready_count().await, 0);
+        assert!(matches!(pool.acquire().await, Err(AcpError::Closed)));
+        assert!(matches!(pool.warm_up().await, Err(AcpError::Closed)));
         client.close().await.unwrap();
     }
 }

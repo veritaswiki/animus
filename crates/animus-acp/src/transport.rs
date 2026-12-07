@@ -260,7 +260,7 @@ pub struct MockAcpTransport {
     sent: StdMutex<Vec<serde_json::Value>>,
     scripted_queue: StdMutex<VecDeque<Vec<serde_json::Value>>>,
     responder: StdMutex<Option<MockResponder>>,
-    incoming_tx: mpsc::UnboundedSender<serde_json::Value>,
+    incoming_tx: StdMutex<Option<mpsc::UnboundedSender<serde_json::Value>>>,
     incoming_rx: Mutex<mpsc::UnboundedReceiver<serde_json::Value>>,
     alive: AtomicBool,
 }
@@ -281,7 +281,7 @@ impl MockAcpTransport {
             sent: StdMutex::new(Vec::new()),
             scripted_queue: StdMutex::new(VecDeque::new()),
             responder: StdMutex::new(None),
-            incoming_tx: tx,
+            incoming_tx: StdMutex::new(Some(tx)),
             incoming_rx: Mutex::new(rx),
             alive: AtomicBool::new(true),
         }
@@ -448,9 +448,15 @@ impl MockAcpTransport {
             .push_back(batch);
     }
 
-    /// Injects an unsolicited inbound frame immediately (e.g. an async notification).
     pub fn push_inbound(&self, frame: serde_json::Value) {
-        let _ = self.incoming_tx.send(frame);
+        if let Some(tx) = self
+            .incoming_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = tx.send(frame);
+        }
     }
 
     /// Returns a snapshot of all JSON-RPC frames sent by the client.
@@ -489,8 +495,15 @@ impl AcpTransport for MockAcpTransport {
             Vec::new()
         };
 
-        for frame in responses {
-            let _ = self.incoming_tx.send(frame);
+        if let Some(tx) = self
+            .incoming_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            for frame in responses {
+                let _ = tx.send(frame);
+            }
         }
         Ok(())
     }
@@ -502,6 +515,10 @@ impl AcpTransport for MockAcpTransport {
 
     async fn close(&self) -> Result<(), AcpError> {
         self.alive.store(false, Ordering::SeqCst);
+        self.incoming_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         Ok(())
     }
 
