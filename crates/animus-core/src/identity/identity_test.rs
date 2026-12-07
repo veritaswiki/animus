@@ -10,11 +10,15 @@ mod tests {
     use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use url::Url;
 
     use crate::error::CoreError;
+    use crate::identity::jwk::select_jwk;
+    use crate::identity::oidc_provider::validate_oidc_endpoint;
     use crate::identity::{
         generate_pkce_s256, ClavisOidcIdentityProvider, GenericOidcIdentityProvider,
-        IdentityProvider, IdentityProviderRouter, LocalBearerIdentityProvider, OidcProviderConfig,
+        IdentityProvider, IdentityProviderRouter, JwkKey, JwkSet, LocalBearerIdentityProvider,
+        OidcProviderConfig,
     };
 
     struct TestEs256Issuer {
@@ -60,13 +64,11 @@ mod tests {
             format!("{signing_input}.{s_b64}")
         }
 
-        async fn spawn_oidc_server(&self, delay_ms: u64) -> std::net::SocketAddr {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let issuer = format!("http://{addr}");
-            let jwk_json = serde_json::json!({
+        fn jwks_json(&self) -> String {
+            serde_json::json!({
                 "keys": [{
                     "kty": "EC",
+                    "use": "sig",
                     "crv": "P-256",
                     "alg": "ES256",
                     "kid": self.kid,
@@ -74,7 +76,14 @@ mod tests {
                     "y": self.jwk_y,
                 }]
             })
-            .to_string();
+            .to_string()
+        }
+
+        async fn spawn_oidc_server(&self, delay_ms: u64) -> std::net::SocketAddr {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let issuer = format!("http://{addr}");
+            let jwk_json = self.jwks_json();
             let disc_json = serde_json::json!({
                 "issuer": issuer,
                 "authorization_endpoint": format!("{issuer}/oauth/authorize"),
@@ -106,17 +115,43 @@ mod tests {
                             } else {
                                 ("404 Not Found", r#"{"error":"not_found"}"#.to_string())
                             };
-                        let resp = format!(
-                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            body.len(),
-                            body
-                        );
+                        let resp = http_json_response(status, &body);
                         let _ = sock.write_all(resp.as_bytes()).await;
                     });
                 }
             });
             addr
         }
+    }
+
+    async fn spawn_custom_http_server<F>(handler: F) -> std::net::SocketAddr
+    where
+        F: Fn(&str, std::net::SocketAddr) -> String + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let resp = handler(first, addr);
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        addr
+    }
+
+    fn http_json_response(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
     }
 
     #[tokio::test]
@@ -137,14 +172,12 @@ mod tests {
             .unwrap();
         assert_eq!(p.subject, "local-operator");
 
-        // Wrong token fails closed 401.
         let wrong = ["loc", "_bearer_", "wrong_000000"].concat();
         assert!(matches!(
             provider.verify_bearer(&wrong, "animus").await.unwrap_err(),
             CoreError::Unauthorized(_)
         ));
 
-        // Revocation fails closed immediately.
         provider.revoke();
         assert!(!provider.health().await.unwrap());
         assert!(matches!(
@@ -174,7 +207,6 @@ mod tests {
         let disc = clavis_oidc.refresh_discovery_and_jwks().await.unwrap();
         assert_eq!(disc.issuer, issuer_url);
 
-        // PKCE S256 authorize URL generation.
         let pkce = generate_pkce_s256("a".repeat(64)).unwrap();
         assert_eq!(pkce.method, "S256");
         let auth_url = clavis_oidc
@@ -187,7 +219,6 @@ mod tests {
             .unwrap();
         assert!(auth_url.as_str().contains("code_challenge_method=S256"));
 
-        // 1. Valid ES256 JWT with Clavis federated claims.
         let exp = Utc::now().timestamp() + 300;
         let valid_jwt = issuer_keys.sign_jwt(&serde_json::json!({
             "iss": issuer_url,
@@ -209,8 +240,6 @@ mod tests {
         assert_eq!(principal.memory_perms, vec!["read", "write"]);
         assert_eq!(principal.cardo_roles, vec!["operator"]);
 
-        // Negative Case 2: Bad signature / wrong audience / expired token -> all 401 Unauthorized.
-        // Deterministically corrupt the first byte of the signature segment (never a trailing padding char).
         let jwt_parts: Vec<&str> = valid_jwt.split('.').collect();
         let flipped_first = if jwt_parts[2].starts_with('A') {
             'B'
@@ -247,7 +276,6 @@ mod tests {
             CoreError::Unauthorized(_)
         ));
 
-        // Negative Case 1: Network down -> health false / verify fails closed.
         let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dead_addr = dead.local_addr().unwrap();
         drop(dead);
@@ -267,7 +295,6 @@ mod tests {
             CoreError::Unauthorized(_)
         ));
 
-        // Negative Case 3: Timeout -> hot_swap fails closed and preserves active provider.
         let slow_addr = issuer_keys.spawn_oidc_server(300).await;
         let slow_oidc = Arc::new(
             GenericOidcIdentityProvider::new(OidcProviderConfig {
@@ -281,7 +308,6 @@ mod tests {
             .unwrap(),
         );
 
-        // Runtime ArcSwap hot-swap: Local -> Clavis OIDC -> Generic OIDC.
         let local_tok = ["loc", "_swap_", "tok_555555"].concat();
         let local = Arc::new(
             LocalBearerIdentityProvider::new(
@@ -301,12 +327,10 @@ mod tests {
         assert_eq!(router.active_provider_id(), "local-bearer");
         assert_eq!(router.generation(), 1);
 
-        // Slow OIDC hot_swap fails closed and preserves local-bearer.
         assert!(router.hot_swap(slow_oidc).await.is_err());
         assert_eq!(router.active_provider_id(), "local-bearer");
         assert_eq!(router.generation(), 1);
 
-        // Healthy Clavis OIDC hot_swap succeeds atomically.
         router.hot_swap(clavis_oidc).await.unwrap();
         assert_eq!(router.active_provider_id(), "clavis-oidc");
         assert_eq!(router.generation(), 2);
@@ -314,7 +338,6 @@ mod tests {
         assert_eq!(p2.subject, "user-op-1");
         assert!(router.oidc_metadata().is_some());
 
-        // Hot-swap to GenericOidcIdentityProvider succeeds atomically.
         let generic = Arc::new(
             GenericOidcIdentityProvider::new(OidcProviderConfig {
                 provider_id: "generic-oidc".to_string(),
@@ -329,5 +352,323 @@ mod tests {
         router.hot_swap(generic).await.unwrap();
         assert_eq!(router.active_provider_id(), "generic-oidc");
         assert_eq!(router.generation(), 3);
+    }
+
+    #[tokio::test]
+    async fn oidc_discovery_preserves_issuer_subpath() {
+        let issuer_keys = TestEs256Issuer::generate("realm-demo-k1");
+        let jwks_json = issuer_keys.jwks_json();
+        let addr = spawn_custom_http_server(move |first, addr| {
+            let issuer = format!("http://{addr}/realms/demo");
+            if first.starts_with("GET /realms/demo/.well-known/openid-configuration") {
+                let disc = serde_json::json!({
+                    "issuer": issuer,
+                    "authorization_endpoint": format!("{issuer}/oauth/authorize"),
+                    "token_endpoint": format!("{issuer}/oauth/token"),
+                    "jwks_uri": format!("{issuer}/oauth/jwks"),
+                })
+                .to_string();
+                http_json_response("200 OK", &disc)
+            } else if first.starts_with("GET /realms/demo/oauth/jwks") {
+                http_json_response("200 OK", &jwks_json)
+            } else {
+                http_json_response("404 Not Found", r#"{"error":"not_found"}"#)
+            }
+        })
+        .await;
+
+        let issuer_url = format!("http://{addr}/realms/demo");
+        let provider = ClavisOidcIdentityProvider::new(
+            "realm-oidc",
+            &issuer_url,
+            "animus-client",
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let disc = provider.refresh_discovery_and_jwks().await.unwrap();
+        assert_eq!(disc.issuer, issuer_url);
+
+        let jwt = issuer_keys.sign_jwt(&serde_json::json!({
+            "iss": issuer_url,
+            "sub": "realm-user",
+            "aud": "animus",
+            "exp": Utc::now().timestamp() + 300,
+        }));
+        let principal = provider
+            .verify_bearer(&format!("bearer {jwt}"), "animus")
+            .await
+            .unwrap();
+        assert_eq!(principal.subject, "realm-user");
+    }
+
+    #[tokio::test]
+    async fn oidc_discovery_rejects_mismatched_issuer() {
+        let addr = spawn_custom_http_server(|first, _| {
+            if first.starts_with("GET /.well-known/openid-configuration") {
+                let body = serde_json::json!({
+                    "issuer": "https://hijacked.example.com",
+                    "authorization_endpoint": "https://hijacked.example.com/authorize",
+                    "token_endpoint": "https://hijacked.example.com/token",
+                    "jwks_uri": "https://hijacked.example.com/jwks",
+                })
+                .to_string();
+                http_json_response("200 OK", &body)
+            } else {
+                http_json_response("404 Not Found", r#"{"error":"not_found"}"#)
+            }
+        })
+        .await;
+
+        let provider = ClavisOidcIdentityProvider::new(
+            "mismatch-oidc",
+            format!("http://{addr}"),
+            "animus-client",
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(matches!(
+            provider.refresh_discovery_and_jwks().await.unwrap_err(),
+            CoreError::Unauthorized(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn oidc_discovery_rejects_ssrf_jwks_uri_and_redirects() {
+        for bad_jwks in [
+            "http://169.254.169.254/latest/meta-data/",
+            "https://user:pass@example.com/jwks",
+            "http://[::ffff:169.254.169.254]/jwks",
+            "http://[fd00:ec2::254]/jwks",
+        ] {
+            let bad_jwks = bad_jwks.to_string();
+            let addr = spawn_custom_http_server(move |_, addr| {
+                let issuer = format!("http://{addr}");
+                let disc = serde_json::json!({
+                    "issuer": issuer,
+                    "authorization_endpoint": format!("{issuer}/oauth/authorize"),
+                    "token_endpoint": format!("{issuer}/oauth/token"),
+                    "jwks_uri": bad_jwks,
+                })
+                .to_string();
+                http_json_response("200 OK", &disc)
+            })
+            .await;
+
+            let provider = ClavisOidcIdentityProvider::new(
+                "ssrf-oidc",
+                format!("http://{addr}"),
+                "animus-client",
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            assert!(matches!(
+                provider.refresh_discovery_and_jwks().await.unwrap_err(),
+                CoreError::Unauthorized(_)
+            ));
+        }
+
+        let redirect_addr = spawn_custom_http_server(|_, _| {
+            "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+        })
+        .await;
+        let redirect_provider = ClavisOidcIdentityProvider::new(
+            "redirect-oidc",
+            format!("http://{redirect_addr}"),
+            "animus-client",
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(matches!(
+            redirect_provider
+                .refresh_discovery_and_jwks()
+                .await
+                .unwrap_err(),
+            CoreError::Unauthorized(_)
+        ));
+
+        let https_issuer = Url::parse("https://idp.example.com/realms/main").unwrap();
+        assert!(
+            validate_oidc_endpoint(&https_issuer, "https://idp.example.com/realms/main/jwks")
+                .is_ok()
+        );
+        let cgnat_url = format!("https://{}/jwks", std::net::Ipv4Addr::new(100, 64, 0, 1));
+        for rejected in [
+            "http://idp.example.com/realms/main/jwks",
+            "https://user:pass@example.com/jwks",
+            "https://idp.example.com/jwks#frag",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[::ffff:169.254.169.254]/jwks",
+            "https://[fd00:ec2::254]/jwks",
+            "https://127.0.0.1/jwks",
+            "https://localhost/jwks",
+            "https://sub.localhost/jwks",
+            "https://metadata.google.internal/jwks",
+            "https://metadata.goog/jwks",
+            "https://svc.internal/jwks",
+            "https://printer.local/jwks",
+            "https://10.0.0.1/jwks",
+            "https://[fe80::1]/jwks",
+            cgnat_url.as_str(),
+        ] {
+            assert!(
+                validate_oidc_endpoint(&https_issuer, rejected).is_err(),
+                "expected endpoint rejection for {rejected}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn oidc_build_authorize_url_rejects_javascript_scheme() {
+        let issuer_keys = TestEs256Issuer::generate("auth-endpoint-k1");
+        let jwks_json = issuer_keys.jwks_json();
+        let addr = spawn_custom_http_server(move |first, addr| {
+            let issuer = format!("http://{addr}");
+            if first.starts_with("GET /.well-known/openid-configuration") {
+                let disc = serde_json::json!({
+                    "issuer": issuer,
+                    "authorization_endpoint": "javascript:alert(1)",
+                    "token_endpoint": format!("{issuer}/oauth/token"),
+                    "jwks_uri": format!("{issuer}/oauth/jwks"),
+                })
+                .to_string();
+                http_json_response("200 OK", &disc)
+            } else if first.starts_with("GET /oauth/jwks") {
+                http_json_response("200 OK", &jwks_json)
+            } else {
+                http_json_response("404 Not Found", r#"{"error":"not_found"}"#)
+            }
+        })
+        .await;
+
+        let provider = ClavisOidcIdentityProvider::new(
+            "js-auth-oidc",
+            format!("http://{addr}"),
+            "animus-client",
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        provider.refresh_discovery_and_jwks().await.unwrap();
+
+        let pkce = generate_pkce_s256("b".repeat(64)).unwrap();
+        let err = provider
+            .build_authorize_url("http://127.0.0.1:17420/callback", &["openid"], "st", &pkce)
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidUrl { .. }));
+    }
+
+    #[tokio::test]
+    async fn select_jwk_enforces_alg_and_use_and_bearer_scheme_is_case_insensitive() {
+        let mk_key = |key_use: &str, alg: &str| JwkSet {
+            keys: vec![JwkKey {
+                kty: "EC".to_string(),
+                key_use: Some(key_use.to_string()),
+                kid: Some("k1".to_string()),
+                alg: Some(alg.to_string()),
+                crv: Some("P-256".to_string()),
+                x: Some("x".to_string()),
+                y: Some("y".to_string()),
+            }],
+        };
+        assert!(matches!(
+            select_jwk(&mk_key("sig", "EdDSA"), Some("k1"), "ES256").unwrap_err(),
+            CoreError::Unauthorized(_)
+        ));
+        assert!(matches!(
+            select_jwk(&mk_key("enc", "ES256"), Some("k1"), "ES256").unwrap_err(),
+            CoreError::Unauthorized(_)
+        ));
+        assert!(matches!(
+            select_jwk(&mk_key("enc", "ES256"), None, "ES256").unwrap_err(),
+            CoreError::Unauthorized(_)
+        ));
+        assert!(select_jwk(&mk_key("sig", "ES256"), Some("k1"), "ES256").is_ok());
+
+        let issuer_keys = TestEs256Issuer::generate("case-bearer-k1");
+        let addr = issuer_keys.spawn_oidc_server(0).await;
+        let issuer_url = format!("http://{addr}");
+        let provider = ClavisOidcIdentityProvider::new(
+            "case-oidc",
+            &issuer_url,
+            "animus-client",
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let jwt = issuer_keys.sign_jwt(&serde_json::json!({
+            "iss": issuer_url,
+            "sub": "lower-bearer-user",
+            "aud": "animus",
+            "exp": Utc::now().timestamp() + 300,
+        }));
+        let p_lower = provider
+            .verify_bearer(&format!("bearer {jwt}"), "animus")
+            .await
+            .unwrap();
+        assert_eq!(p_lower.subject, "lower-bearer-user");
+        let p_upper = provider
+            .verify_bearer(&format!("BEARER {jwt}"), "animus")
+            .await
+            .unwrap();
+        assert_eq!(p_upper.subject, "lower-bearer-user");
+    }
+
+    #[tokio::test]
+    async fn oidc_rejects_oversized_discovery_and_jwks_responses() {
+        let oversized_pad = "x".repeat(260 * 1024);
+
+        let disc_pad = oversized_pad.clone();
+        let disc_addr = spawn_custom_http_server(move |_, _| {
+            let body = format!(r#"{{"issuer":"http://127.0.0.1","pad":"{disc_pad}"}}"#);
+            http_json_response("200 OK", &body)
+        })
+        .await;
+        let disc_provider = ClavisOidcIdentityProvider::new(
+            "oversized-disc",
+            format!("http://{disc_addr}"),
+            "animus-client",
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(matches!(
+            disc_provider
+                .refresh_discovery_and_jwks()
+                .await
+                .unwrap_err(),
+            CoreError::Unauthorized(_)
+        ));
+
+        let jwks_body = format!(r#"{{"keys":[],"pad":"{oversized_pad}"}}"#);
+        let jwks_addr = spawn_custom_http_server(move |first, addr| {
+            let issuer = format!("http://{addr}");
+            if first.starts_with("GET /.well-known/openid-configuration") {
+                let disc = serde_json::json!({
+                    "issuer": issuer,
+                    "authorization_endpoint": format!("{issuer}/oauth/authorize"),
+                    "token_endpoint": format!("{issuer}/oauth/token"),
+                    "jwks_uri": format!("{issuer}/oauth/jwks"),
+                })
+                .to_string();
+                http_json_response("200 OK", &disc)
+            } else if first.starts_with("GET /oauth/jwks") {
+                http_json_response("200 OK", &jwks_body)
+            } else {
+                http_json_response("404 Not Found", r#"{"error":"not_found"}"#)
+            }
+        })
+        .await;
+
+        let jwks_provider = ClavisOidcIdentityProvider::new(
+            "oversized-jwks",
+            format!("http://{jwks_addr}"),
+            "animus-client",
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(matches!(
+            jwks_provider
+                .refresh_discovery_and_jwks()
+                .await
+                .unwrap_err(),
+            CoreError::Unauthorized(_)
+        ));
     }
 }

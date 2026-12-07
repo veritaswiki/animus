@@ -1,6 +1,4 @@
-//! OIDC Discovery + `ArcSwap`-cached JWKS + PKCE `S256` [`ClavisOidcIdentityProvider`]
-//! (first-class default) and [`GenericOidcIdentityProvider`].
-
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,7 +7,8 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use url::Url;
+use serde::de::DeserializeOwned;
+use url::{Host, Url};
 
 use crate::error::CoreError;
 use crate::identity::jwk::{
@@ -19,7 +18,8 @@ use crate::identity::spi::{
     IdentityProvider, OidcDiscoverySnapshot, PkceChallenge, VerifiedPrincipal,
 };
 
-/// Configuration for [`ClavisOidcIdentityProvider`] / [`GenericOidcIdentityProvider`].
+const MAX_OIDC_RESPONSE_BYTES: usize = 256 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct OidcProviderConfig {
     pub provider_id: String,
@@ -37,7 +37,183 @@ struct CachedOidcState {
     fetched_at: Option<Instant>,
 }
 
-/// Shared OIDC + `ArcSwap`-cached JWKS verification engine.
+fn build_discovery_url(issuer_base: &Url) -> Url {
+    let mut url = issuer_base.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    let base_path = url.path().trim_end_matches('/');
+    let full_path = format!("{base_path}/.well-known/openid-configuration");
+    url.set_path(&full_path);
+    url
+}
+
+fn is_loopback_host(host: &Host<&str>) -> bool {
+    match host {
+        Host::Ipv4(ip) => ip.is_loopback(),
+        Host::Ipv6(ip) => ip.is_loopback(),
+        Host::Domain(domain) => {
+            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            lower == "localhost" || lower.ends_with(".localhost")
+        }
+    }
+}
+
+fn is_forbidden_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+    let is_benchmarking = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19);
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || is_cgnat
+        || is_benchmarking
+}
+
+fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
+    let first_seg = ip.segments()[0];
+    let is_ula = (first_seg & 0xfe00) == 0xfc00;
+    let is_link_local = (first_seg & 0xffc0) == 0xfe80;
+    let is_site_local = (first_seg & 0xffc0) == 0xfec0;
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.to_ipv4_mapped().is_some()
+        || is_ula
+        || is_link_local
+        || is_site_local
+}
+
+fn is_forbidden_public_host(host: &Host<&str>) -> bool {
+    match host {
+        Host::Ipv4(ip) => is_forbidden_ipv4(*ip),
+        Host::Ipv6(ip) => is_forbidden_ipv6(*ip),
+        Host::Domain(domain) => {
+            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            if lower.is_empty()
+                || lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower == "metadata.google.internal"
+                || lower == "metadata.goog"
+                || lower.ends_with(".internal")
+                || lower.ends_with(".local")
+            {
+                return true;
+            }
+            if let Ok(ip) = lower.parse::<IpAddr>() {
+                return match ip {
+                    IpAddr::V4(v4) => is_forbidden_ipv4(v4),
+                    IpAddr::V6(v6) => is_forbidden_ipv6(v6),
+                };
+            }
+            false
+        }
+    }
+}
+
+pub(crate) fn validate_oidc_endpoint(issuer_base: &Url, raw: &str) -> Result<Url, CoreError> {
+    let url = Url::parse(raw).map_err(|e| CoreError::InvalidUrl {
+        url: raw.to_string(),
+        reason: e.to_string(),
+    })?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(CoreError::InvalidUrl {
+            url: raw.to_string(),
+            reason: "OIDC endpoint must not contain embedded credentials".to_string(),
+        });
+    }
+    if url.fragment().is_some() {
+        return Err(CoreError::InvalidUrl {
+            url: raw.to_string(),
+            reason: "OIDC endpoint must not contain a fragment".to_string(),
+        });
+    }
+    let Some(host) = url.host() else {
+        return Err(CoreError::InvalidUrl {
+            url: raw.to_string(),
+            reason: "OIDC endpoint missing host".to_string(),
+        });
+    };
+
+    if issuer_base.scheme() == "https" {
+        if url.scheme() != "https" {
+            return Err(CoreError::InvalidUrl {
+                url: raw.to_string(),
+                reason: "OIDC endpoint must use https for https issuer".to_string(),
+            });
+        }
+        if is_forbidden_public_host(&host) {
+            return Err(CoreError::InvalidUrl {
+                url: raw.to_string(),
+                reason: "OIDC endpoint host is forbidden".to_string(),
+            });
+        }
+        return Ok(url);
+    }
+
+    if issuer_base.scheme() == "http" && issuer_base.host().is_some_and(|h| is_loopback_host(&h)) {
+        if url.scheme() != "http" && url.scheme() != "https" {
+            return Err(CoreError::InvalidUrl {
+                url: raw.to_string(),
+                reason: "OIDC endpoint must use http or https".to_string(),
+            });
+        }
+        if !is_loopback_host(&host) {
+            return Err(CoreError::InvalidUrl {
+                url: raw.to_string(),
+                reason: "loopback http issuer only permits loopback endpoints".to_string(),
+            });
+        }
+        return Ok(url);
+    }
+
+    Err(CoreError::InvalidUrl {
+        url: raw.to_string(),
+        reason: "unsupported OIDC issuer scheme or host".to_string(),
+    })
+}
+
+async fn read_bounded_json<T: DeserializeOwned>(
+    mut resp: reqwest::Response,
+    label: &str,
+) -> Result<T, CoreError> {
+    if let Some(len) = resp.content_length() {
+        if len > MAX_OIDC_RESPONSE_BYTES as u64 {
+            return Err(CoreError::Unauthorized(format!(
+                "{label} response exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit"
+            )));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| CoreError::Unauthorized(format!("{label} read failed: {e}")))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_OIDC_RESPONSE_BYTES {
+            return Err(CoreError::Unauthorized(format!(
+                "{label} response exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf)
+        .map_err(|e| CoreError::Unauthorized(format!("invalid {label} JSON: {e}")))
+}
+
+fn strip_bearer_prefix(token: &str) -> &str {
+    let trimmed = token.trim();
+    if let Some((scheme, rest)) = trimmed.split_once(' ') {
+        if scheme.eq_ignore_ascii_case("bearer") {
+            return rest.trim();
+        }
+    }
+    trimmed
+}
+
 #[derive(Clone)]
 pub struct GenericOidcIdentityProvider {
     config: OidcProviderConfig,
@@ -54,6 +230,7 @@ impl GenericOidcIdentityProvider {
         })?;
         let http = reqwest::Client::builder()
             .timeout(config.http_timeout)
+            .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
             .map_err(|e| CoreError::HttpError(e.to_string()))?;
@@ -69,16 +246,8 @@ impl GenericOidcIdentityProvider {
         })
     }
 
-    /// Fetches `/.well-known/openid-configuration` + `jwks_uri` and atomically stores them
-    /// in the `ArcSwap` cache.
     pub async fn refresh_discovery_and_jwks(&self) -> Result<OidcDiscoverySnapshot, CoreError> {
-        let disc_url = self
-            .issuer_base
-            .join("/.well-known/openid-configuration")
-            .map_err(|e| CoreError::InvalidUrl {
-                url: self.config.issuer_url.clone(),
-                reason: e.to_string(),
-            })?;
+        let disc_url = build_discovery_url(&self.issuer_base);
         let disc_resp = self
             .http
             .get(disc_url)
@@ -91,14 +260,21 @@ impl GenericOidcIdentityProvider {
                 disc_resp.status()
             )));
         }
-        let discovery: OidcDiscoverySnapshot = disc_resp
-            .json()
-            .await
-            .map_err(|e| CoreError::Unauthorized(format!("invalid OIDC discovery JSON: {e}")))?;
+        let discovery: OidcDiscoverySnapshot =
+            read_bounded_json(disc_resp, "OIDC discovery").await?;
+
+        if discovery.issuer.trim_end_matches('/') != self.config.issuer_url.trim_end_matches('/') {
+            return Err(CoreError::Unauthorized(
+                "OIDC discovery issuer mismatch".to_string(),
+            ));
+        }
+
+        let jwks_url = validate_oidc_endpoint(&self.issuer_base, &discovery.jwks_uri)
+            .map_err(|e| CoreError::Unauthorized(format!("invalid OIDC jwks_uri: {e}")))?;
 
         let jwks_resp = self
             .http
-            .get(&discovery.jwks_uri)
+            .get(jwks_url)
             .send()
             .await
             .map_err(|e| CoreError::Unauthorized(format!("JWKS fetch failed: {e}")))?;
@@ -108,10 +284,7 @@ impl GenericOidcIdentityProvider {
                 jwks_resp.status()
             )));
         }
-        let jwks: JwkSet = jwks_resp
-            .json()
-            .await
-            .map_err(|e| CoreError::Unauthorized(format!("invalid JWKS JSON: {e}")))?;
+        let jwks: JwkSet = read_bounded_json(jwks_resp, "JWKS").await?;
 
         self.cache.store(Arc::new(CachedOidcState {
             discovery: Some(discovery.clone()),
@@ -121,7 +294,6 @@ impl GenericOidcIdentityProvider {
         Ok(discovery)
     }
 
-    /// Builds an OAuth 2.1 PKCE `S256` authorization URL from cached discovery metadata.
     pub fn build_authorize_url(
         &self,
         redirect_uri: &str,
@@ -135,11 +307,7 @@ impl GenericOidcIdentityProvider {
                 "OIDC discovery metadata not yet loaded".to_string(),
             ));
         };
-        let mut url =
-            Url::parse(&disc.authorization_endpoint).map_err(|e| CoreError::InvalidUrl {
-                url: disc.authorization_endpoint.clone(),
-                reason: e.to_string(),
-            })?;
+        let mut url = validate_oidc_endpoint(&self.issuer_base, &disc.authorization_endpoint)?;
         url.query_pairs_mut()
             .append_pair("response_type", "code")
             .append_pair("client_id", &self.config.client_id)
@@ -187,7 +355,7 @@ impl IdentityProvider for GenericOidcIdentityProvider {
         token: &str,
         expected_audience: &str,
     ) -> Result<VerifiedPrincipal, CoreError> {
-        let cleaned = token.strip_prefix("Bearer ").unwrap_or(token).trim();
+        let cleaned = strip_bearer_prefix(token);
         let parts: Vec<&str> = cleaned.split('.').collect();
         if parts.len() != 3 {
             return Err(CoreError::Unauthorized(
