@@ -1,26 +1,3 @@
-//! Living Mitosis zero-downtime hot-upgrade orchestrator (`MitosisHotUpgradeOrchestrator`).
-//!
-//! Executes the complete 7-stage real-port, real-NSRP-E2EE shadow handover lifecycle:
-//! 1. `Preparing`: locks active `Prime` (`epoch = E`), refreshes live `cognitive_prefix_hash`.
-//! 2. `ShadowSpawning`: spawns an attenuated `Shadow` Locus (`can_promote_prime == true`) on an
-//!    independent real loopback port with a cryptographically signed `LocusLineageCert`.
-//! 3. `CheckpointStreaming`: executes a real mutual ephemeral X25519 + Ed25519 NSRP handshake
-//!    over HTTP to the Shadow's port, exports a cognitive checkpoint via
-//!    [`animus_core::CoreRuntime::export_cognitive_checkpoint`], seals it via
-//!    [`animus_core::noema::seal_checkpoint`], and delivers the [`NoemaSealedEnvelope`] over HTTP
-//!    to the Shadow for AEAD verification and state import.
-//! 4. `ShadowVerifying`: probes the Shadow's real `/health` endpoint and verifies cognitive
-//!    prefix hash parity and checkpoint import.
-//! 5. `ShadowActingPrime`: atomically promotes Shadow to `ActingPrime` (`epoch = E + 1`) under a
-//!    signed [`SovereigntyLease`], placing Primary into `Draining` with zero dropped requests.
-//! 6. `PrimaryUpgrading`: executes real zero-restart hot reload (`execute_hot_reload`) and checks
-//!    candidate readiness. On failure (or `simulate_candidate_failure: true`), fails closed into
-//!    `RolledBackToShadow` while Shadow permanently retains `epoch = E + 1` sovereignty.
-//! 7. `DeltaSyncBack` -> `PrimaryReclaimed`: Shadow seals an incremental delta checkpoint over
-//!    the established NSRP ratchet session (with fresh X25519 DH rotation!), Primary decrypts &
-//!    merges via [`animus_core::noema::merge_checkpoint_into_runtime`], passes health check, and
-//!    reclaims `Prime` at `epoch = E + 2` while Shadow transitions to `Standby` or retires.
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,11 +20,12 @@ use crate::noema::relay_bridge::publish_noema_topology_over_relay;
 use crate::noema::supervisor::SpawnLocusOptions;
 use crate::state::{DaemonState, OpsAuditEntry};
 
-/// Orchestrator driving a zero-downtime Living Mitosis hot-upgrade run.
+pub const MAX_NOEMA_HTTP_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_NOEMA_HTTP_ERROR_BYTES: usize = 16 * 1024;
+
 pub struct MitosisHotUpgradeOrchestrator;
 
 impl MitosisHotUpgradeOrchestrator {
-    /// Executes a complete Living Mitosis hot-upgrade cycle against `state`.
     pub async fn execute(
         state: &Arc<DaemonState>,
         req: MitosisUpgradeRequest,
@@ -61,9 +39,6 @@ impl MitosisHotUpgradeOrchestrator {
         let started_at = Utc::now().to_rfc3339();
         let field_root_id = state.noema.field_root_id().to_string();
 
-        // ------------------------------------------------------------------
-        // Stage 1: Preparing — snapshot Prime, start_epoch, live prefix hash
-        // ------------------------------------------------------------------
         let s1 = Instant::now();
         let primary_locus_id = state.noema.prime_locus_id().await;
         let start_epoch = state.noema.current_fencing_epoch().await;
@@ -122,9 +97,6 @@ impl MitosisHotUpgradeOrchestrator {
         );
         state.noema.record_mitosis_run(run.clone()).await;
 
-        // ------------------------------------------------------------------
-        // Stage 2: ShadowSpawning — real attenuated Shadow on independent port
-        // ------------------------------------------------------------------
         let s2 = Instant::now();
         let spawn_resp = state
             .noema
@@ -174,17 +146,8 @@ impl MitosisHotUpgradeOrchestrator {
         );
         state.noema.record_mitosis_run(run.clone()).await;
 
-        // ------------------------------------------------------------------
-        // Stage 3 & Stage 4: CheckpointStreaming + ShadowVerifying (with automatic
-        // Shadow locus retirement compensation on any failure so no zombie locus leaks).
-        // ------------------------------------------------------------------
         let s3 = Instant::now();
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(10))
-            .no_proxy()
-            .build()
-            .map_err(|e| DaemonError::Internal(format!("mitosis HTTP client error: {e}")))?;
+        let http = build_mitosis_http_client()?;
 
         let session_uuid = Uuid::new_v4().simple().to_string();
         let session_id = format!(
@@ -260,7 +223,6 @@ impl MitosisHotUpgradeOrchestrator {
             );
             state.noema.record_mitosis_run(run.clone()).await;
 
-            // Stage 4: ShadowVerifying — live HTTP /health + prefix hash parity
             let s4 = Instant::now();
             let health_resp = http
                 .get(format!("http://{shadow_bind_addr}/health"))
@@ -277,9 +239,12 @@ impl MitosisHotUpgradeOrchestrator {
                     health_resp.status()
                 )));
             }
-            let shadow_health: LocusHealthSnapshot = health_resp.json().await.map_err(|e| {
-                DaemonError::Internal(format!("invalid Shadow health snapshot JSON: {e}"))
-            })?;
+            let shadow_health: LocusHealthSnapshot = read_bounded_json(
+                health_resp,
+                MAX_NOEMA_HTTP_RESPONSE_BYTES,
+                &format!("Shadow locus '{shadow_locus_id}' health snapshot"),
+            )
+            .await?;
             if !shadow_health.healthy
                 || shadow_health.locus_id != shadow_locus_id
                 || shadow_health.cognitive_prefix_hash != checkpoint.cognitive_prefix_hash
@@ -322,9 +287,6 @@ impl MitosisHotUpgradeOrchestrator {
             return Err(err);
         }
 
-        // ------------------------------------------------------------------
-        // Stage 5: ShadowActingPrime — atomic epoch = E + 1 sovereignty handover
-        // ------------------------------------------------------------------
         let s5 = Instant::now();
         let promote_shadow = state
             .noema
@@ -357,9 +319,6 @@ impl MitosisHotUpgradeOrchestrator {
         );
         state.noema.record_mitosis_run(run.clone()).await;
 
-        // ------------------------------------------------------------------
-        // Stage 6: PrimaryUpgrading — real hot reload & fail-closed gate
-        // ------------------------------------------------------------------
         let s6 = Instant::now();
         let prev_version = primary_node.state.read().await.version.clone();
         let candidate_upgrade_result =
@@ -422,9 +381,6 @@ impl MitosisHotUpgradeOrchestrator {
         );
         state.noema.record_mitosis_run(run.clone()).await;
 
-        // ------------------------------------------------------------------
-        // Stage 7a: DeltaSyncBack — ActingPrime seals delta over NSRP ratchet
-        // ------------------------------------------------------------------
         let s7a = Instant::now();
         let current_sessions: Vec<String> = state.sessions.read().await.keys().cloned().collect();
         let delta_checkpoint = {
@@ -436,7 +392,6 @@ impl MitosisHotUpgradeOrchestrator {
             )?
         };
         let delta_prefix_hash = delta_checkpoint.cognitive_prefix_hash.clone();
-        // Sync cognitive prefix hash on candidate primary to match live state before AEAD open.
         state
             .noema
             .sync_cognitive_prefix_hash(Some(&primary_locus_id), &delta_prefix_hash)
@@ -475,9 +430,6 @@ impl MitosisHotUpgradeOrchestrator {
         );
         state.noema.record_mitosis_run(run.clone()).await;
 
-        // ------------------------------------------------------------------
-        // Stage 7b: PrimaryReclaimed — atomic epoch = E + 2 reclaim
-        // ------------------------------------------------------------------
         let s7b = Instant::now();
         let reclaim_resp = state
             .noema
@@ -531,12 +483,62 @@ impl MitosisHotUpgradeOrchestrator {
     }
 }
 
-/// Convenience entrypoint executing a Living Mitosis hot upgrade via [`MitosisHotUpgradeOrchestrator`].
 pub async fn execute_mitosis_upgrade(
     state: &Arc<DaemonState>,
     req: MitosisUpgradeRequest,
 ) -> Result<MitosisUpgradeRun, DaemonError> {
     MitosisHotUpgradeOrchestrator::execute(state, req).await
+}
+
+fn build_mitosis_http_client() -> Result<reqwest::Client, DaemonError> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .map_err(|e| DaemonError::Internal(format!("mitosis HTTP client error: {e}")))
+}
+
+async fn read_bounded_response_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    context: &str,
+) -> Result<Vec<u8>, DaemonError> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(DaemonError::ServiceUnavailable(format!(
+                "{context} response Content-Length ({len} bytes) exceeds {max_bytes} byte cap"
+            )));
+        }
+    }
+    let initial_cap = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map(|n| n.min(max_bytes))
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        DaemonError::ServiceUnavailable(format!("{context} response read failed: {e}"))
+    })? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(DaemonError::ServiceUnavailable(format!(
+                "{context} response body exceeds {max_bytes} byte cap"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    context: &str,
+) -> Result<T, DaemonError> {
+    let bytes = read_bounded_response_bytes(resp, max_bytes, context).await?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| DaemonError::Internal(format!("invalid JSON response from {context}: {e}")))
 }
 
 async fn upgrade_primary_candidate(
@@ -605,7 +607,16 @@ where
     })?;
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = match read_bounded_response_bytes(
+            resp,
+            MAX_NOEMA_HTTP_ERROR_BYTES,
+            &format!("NOEMA locus '{url}' error"),
+        )
+        .await
+        {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(_) => format!("response body exceeded {MAX_NOEMA_HTTP_ERROR_BYTES} byte cap"),
+        };
         return Err(match status.as_u16() {
             400 => DaemonError::BadRequest(body),
             403 => DaemonError::Forbidden(body),
@@ -616,11 +627,12 @@ where
             )),
         });
     }
-    resp.json::<Resp>().await.map_err(|e| {
-        DaemonError::Internal(format!(
-            "invalid JSON response from NOEMA locus '{url}': {e}"
-        ))
-    })
+    read_bounded_json(
+        resp,
+        MAX_NOEMA_HTTP_RESPONSE_BYTES,
+        &format!("NOEMA locus '{url}'"),
+    )
+    .await
 }
 
 fn push_step(
@@ -663,4 +675,154 @@ async fn finalize_mitosis_audit(state: &Arc<DaemonState>, run: &MitosisUpgradeRu
         })
         .await;
     publish_noema_topology_over_relay(state).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use axum::http::{header, StatusCode};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::{
+        build_mitosis_http_client, post_json_checked, read_bounded_json,
+        read_bounded_response_bytes, MAX_NOEMA_HTTP_RESPONSE_BYTES,
+    };
+    use crate::error::DaemonError;
+
+    #[tokio::test]
+    async fn mitosis_http_client_rejects_302_redirect_without_following() {
+        let target_hit = Arc::new(AtomicBool::new(false));
+        let target_hit_clone = Arc::clone(&target_hit);
+
+        let app = Router::new()
+            .route(
+                "/redirect",
+                post(|| async { (StatusCode::FOUND, [(header::LOCATION, "/target")]) }),
+            )
+            .route(
+                "/target",
+                get({
+                    let hit = Arc::clone(&target_hit_clone);
+                    move || {
+                        let hit = Arc::clone(&hit);
+                        async move {
+                            hit.store(true, Ordering::SeqCst);
+                            Json(serde_json::json!({ "ok": true }))
+                        }
+                    }
+                })
+                .post(move || {
+                    let hit = Arc::clone(&target_hit_clone);
+                    async move {
+                        hit.store(true, Ordering::SeqCst);
+                        Json(serde_json::json!({ "ok": true }))
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = build_mitosis_http_client().unwrap();
+        let result: Result<serde_json::Value, DaemonError> = post_json_checked(
+            &http,
+            &format!("http://{addr}/redirect"),
+            &serde_json::json!({ "ping": 1 }),
+        )
+        .await;
+
+        assert!(matches!(result, Err(DaemonError::ServiceUnavailable(_))));
+        assert!(!target_hit.load(Ordering::SeqCst));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn bounded_response_reader_rejects_oversized_content_length() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let oversized_len = MAX_NOEMA_HTTP_RESPONSE_BYTES + 1;
+
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf).await;
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {oversized_len}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+        });
+
+        let http = build_mitosis_http_client().unwrap();
+        let resp = http
+            .get(format!("http://{addr}/oversized-cl"))
+            .send()
+            .await
+            .unwrap();
+        let err = read_bounded_response_bytes(resp, MAX_NOEMA_HTTP_RESPONSE_BYTES, "test-cl")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, DaemonError::ServiceUnavailable(msg) if msg.contains("Content-Length"))
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn bounded_response_reader_rejects_oversized_chunked_stream() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf).await;
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                if stream.write_all(head.as_bytes()).await.is_err() {
+                    return;
+                }
+                let chunk_payload = vec![b'x'; 16 * 1024];
+                let chunk_prefix = format!("{:x}\r\n", chunk_payload.len());
+                for _ in 0..66 {
+                    if stream.write_all(chunk_prefix.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if stream.write_all(&chunk_payload).await.is_err() {
+                        return;
+                    }
+                    if stream.write_all(b"\r\n").await.is_err() {
+                        return;
+                    }
+                }
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+                let _ = stream.flush().await;
+            }
+        });
+
+        let http = build_mitosis_http_client().unwrap();
+        let resp = http
+            .get(format!("http://{addr}/oversized-chunked"))
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.content_length().is_none());
+        let err = read_bounded_json::<serde_json::Value>(
+            resp,
+            MAX_NOEMA_HTTP_RESPONSE_BYTES,
+            "test-chunked",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, DaemonError::ServiceUnavailable(msg) if msg.contains("exceeds")));
+        server.abort();
+    }
 }
