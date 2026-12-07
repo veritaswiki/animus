@@ -1,6 +1,3 @@
-//! JWK Set parsing and cryptographic JWT signature verification (`ES256` P-256 via `ring`
-//! and `EdDSA` Ed25519 via `ed25519-dalek`) with strict fail-closed `401` rejections.
-
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ed25519_dalek::{Signature as Ed25519Sig, Verifier, VerifyingKey};
@@ -9,10 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 
-/// Single public JSON Web Key entry (`ES256` EC P-256 or `EdDSA` OKP Ed25519).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JwkKey {
     pub kty: String,
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    pub key_use: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -25,11 +23,15 @@ pub struct JwkKey {
     pub y: Option<String>,
 }
 
-/// JSON Web Key Set returned by `/oauth/jwks`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JwkSet {
     #[serde(default)]
     pub keys: Vec<JwkKey>,
+}
+
+fn jwk_compatible_for_sig(key: &JwkKey, alg: &str) -> bool {
+    key.key_use.as_deref().map_or(true, |u| u == "sig")
+        && key.alg.as_deref().map_or(true, |a| a == alg)
 }
 
 pub(crate) fn select_jwk<'a>(
@@ -38,16 +40,19 @@ pub(crate) fn select_jwk<'a>(
     alg: &str,
 ) -> Result<&'a JwkKey, CoreError> {
     if let Some(target) = kid {
-        if let Some(found) = jwks.keys.iter().find(|k| k.kid.as_deref() == Some(target)) {
-            return Ok(found);
-        }
-        return Err(CoreError::Unauthorized(format!(
-            "no JWK matching kid '{target}'"
-        )));
+        return jwks
+            .keys
+            .iter()
+            .find(|k| k.kid.as_deref() == Some(target) && jwk_compatible_for_sig(k, alg))
+            .ok_or_else(|| {
+                CoreError::Unauthorized(format!(
+                    "no compatible signing JWK matching kid '{target}'"
+                ))
+            });
     }
     jwks.keys
         .iter()
-        .find(|k| k.alg.as_deref().map_or(true, |a| a == alg))
+        .find(|k| jwk_compatible_for_sig(k, alg))
         .ok_or_else(|| CoreError::Unauthorized("JWKS contains no matching key".to_string()))
 }
 
