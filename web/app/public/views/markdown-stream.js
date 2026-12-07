@@ -1,13 +1,3 @@
-/**
- * Zero-dependency, zero-XSS incremental streaming Markdown DOM renderer.
- *
- * - Builds strictly safe DOM nodes (`textContent` only; zero raw HTML parsing).
- * - Automatically closes unfinished fenced code blocks during live streaming so
- *   partial code renders smoothly without flashing raw triple backticks.
- * - Patches only changed tail blocks so completed paragraphs, lists, tables, and
- *   code blocks remain stable without flicker or losing selection.
- */
-
 import { t } from "../i18n/index.js";
 import { el } from "../store.js";
 import { copyTextWithFallback } from "./feedback.js";
@@ -84,10 +74,6 @@ function isTableSeparator(line) {
   return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
 }
 
-/**
- * Parses streaming Markdown into structured top-level blocks.
- * Unfinished fenced code blocks are auto-closed cleanly.
- */
 export function parseStreamingMarkdownBlocks(source) {
   const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
   const blocks = [];
@@ -100,7 +86,6 @@ export function parseStreamingMarkdownBlocks(source) {
       continue;
     }
 
-    // Fenced code block (auto-closes if streaming is mid-fence)
     const fenceMatch = line.match(/^```([A-Za-z0-9_+#.-]*)\s*$/);
     if (fenceMatch) {
       const lang = fenceMatch[1] || "text";
@@ -127,14 +112,12 @@ export function parseStreamingMarkdownBlocks(source) {
       continue;
     }
 
-    // Horizontal rule
     if (/^(\*{3,}|-{3,}|_{3,})\s*$/.test(line.trim())) {
       blocks.push({ type: "hr", sig: "hr" });
       i += 1;
       continue;
     }
 
-    // Headings
     const headMatch = line.match(/^(#{1,4})\s+(.+)$/);
     if (headMatch) {
       const level = headMatch[1].length;
@@ -144,7 +127,6 @@ export function parseStreamingMarkdownBlocks(source) {
       continue;
     }
 
-    // Blockquote
     if (line.trimStart().startsWith(">")) {
       const qLines = [];
       while (i < lines.length && lines[i].trimStart().startsWith(">")) {
@@ -156,7 +138,6 @@ export function parseStreamingMarkdownBlocks(source) {
       continue;
     }
 
-    // Markdown table
     if (
       line.includes("|") &&
       i + 1 < lines.length &&
@@ -174,7 +155,6 @@ export function parseStreamingMarkdownBlocks(source) {
       continue;
     }
 
-    // Unordered or ordered list
     const ulMatch = line.match(/^\s*[-*+]\s+(.+)$/);
     const olMatch = line.match(/^\s*\d+\.\s+(.+)$/);
     if (ulMatch || olMatch) {
@@ -196,7 +176,6 @@ export function parseStreamingMarkdownBlocks(source) {
       continue;
     }
 
-    // Paragraph (coalesces contiguous lines until blank line or next block token)
     const pLines = [];
     while (
       i < lines.length &&
@@ -270,6 +249,9 @@ function buildBlockNode(block, onOpenArtifact) {
     }
     case "code": {
       const box = el("div", "code-block");
+      if (box.dataset) {
+        box.dataset.lang = block.lang || "text";
+      }
       const head = el("div", "code-head");
       const pre = el("pre", "code-pre");
       const codeEl = el("code", "", block.code);
@@ -279,20 +261,21 @@ function buildBlockNode(block, onOpenArtifact) {
       if (onOpenArtifact) {
         const previewBtn = el("button", "code-head-btn", t("chat.previewArtifact"));
         previewBtn.type = "button";
-        previewBtn.addEventListener("click", () =>
+        previewBtn.addEventListener("click", () => {
+          const currentLang = box.dataset?.lang || block.lang || "text";
           onOpenArtifact({
             kind: "code",
-            title: t("artifact.codeSnippet", { lang: block.lang || "code" }),
-            language: block.lang || "text",
-            code: block.code,
-          }),
-        );
+            title: t("artifact.codeSnippet", { lang: currentLang || "code" }),
+            language: currentLang,
+            code: codeEl.textContent || "",
+          });
+        });
         acts.appendChild(previewBtn);
       }
       const copyBtn = el("button", "code-head-btn", t("chat.copy"));
       copyBtn.type = "button";
       copyBtn.addEventListener("click", async () => {
-        const outcome = await copyTextWithFallback(block.code, codeEl);
+        const outcome = await copyTextWithFallback(codeEl.textContent || "", codeEl);
         if (outcome === "empty") return;
         copyBtn.textContent = outcome === "copied" ? t("chat.copied") : t("chat.copyManual");
         setTimeout(() => {
@@ -313,10 +296,6 @@ function buildBlockNode(block, onOpenArtifact) {
   }
 }
 
-/**
- * Incrementally patches `container` with parsed Markdown blocks.
- * Unchanged prefix blocks are preserved byte-for-byte without DOM rebuild.
- */
 export function patchStreamingMarkdown(container, markdownText, onOpenArtifact = null) {
   if (!container) return;
   const blocks = parseStreamingMarkdownBlocks(markdownText);
@@ -331,11 +310,13 @@ export function patchStreamingMarkdown(container, markdownText, onOpenArtifact =
       continue;
     }
 
-    // Fast in-place text patch when a streaming code block simply grew
     if (prev && prev.type === "code" && blk.type === "code" && prev.lang === blk.lang) {
       const codeNode = prev.node.querySelector?.("code");
       if (codeNode) {
         codeNode.textContent = blk.code;
+        if (prev.node.dataset) {
+          prev.node.dataset.lang = blk.lang || "text";
+        }
         prev.sig = blk.sig;
         i += 1;
         continue;

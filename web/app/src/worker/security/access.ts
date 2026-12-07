@@ -1,13 +1,3 @@
-/**
- * Layer 1 Security: Cloudflare Zero Trust Access JWT (`Cf-Access-Jwt-Assertion`) JWKS verification.
- *
- * Zero runtime dependencies: verifies RS256, ES256, and EdDSA JWS signatures directly with WebCrypto.
- * - Production (`ENVIRONMENT === "production"` or unset) is ALWAYS fail-closed.
- * - `ANIMUS_DEV_UNSAFE_NO_AUTH === "true"` is ONLY honored when `ENVIRONMENT !== "production"`.
- * - Strictly distinguishes Human (`sub` present) vs Service Token (`!sub && common_name`);
- *   Service Tokens are NEVER permitted to perform human Guarded Diff approvals.
- */
-
 import type { AuthPrincipal, Env } from "../types.ts";
 import { base64UrlDecode, bytesToUtf8, toArrayBuffer, utf8ToBytes } from "./crypto.ts";
 import { isUnsafeDevNoAuthEnabled } from "./env.ts";
@@ -23,6 +13,33 @@ interface CachedJwks {
 
 const jwksCache = new Map<string, CachedJwks>();
 const JWKS_TTL_MS = 5 * 60 * 1000;
+const JWKS_FETCH_TIMEOUT_MS = 5_000;
+const MAX_JWKS_BYTES = 256 * 1024;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function expectedKtyForAlg(alg: string): string | null {
+  if (alg === "RS256") return "RSA";
+  if (alg === "ES256") return "EC";
+  if (alg === "EdDSA") return "OKP";
+  return null;
+}
+
+function isCompatibleSigningJwk(
+  jwk: JwksDocument["keys"][number],
+  alg: string,
+  kid: string | undefined,
+): boolean {
+  if (!isPlainObject(jwk)) return false;
+  if (kid !== undefined && jwk.kid !== kid) return false;
+  if (jwk.use !== undefined && jwk.use !== "sig") return false;
+  if (jwk.alg !== undefined && jwk.alg !== alg) return false;
+  const expectedKty = expectedKtyForAlg(alg);
+  if (!expectedKty || jwk.kty !== expectedKty) return false;
+  return true;
+}
 
 export function clearJwksCache(): void {
   jwksCache.clear();
@@ -41,7 +58,12 @@ export function extractAccessJwtFromRequest(request: Request): string | null {
     const key = part.slice(0, eq).trim();
     if (key === "CF_Authorization") {
       const value = part.slice(eq + 1).trim();
-      if (value) return decodeURIComponent(value);
+      if (!value) continue;
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return null;
+      }
     }
   }
   return null;
@@ -53,8 +75,10 @@ async function loadJwks(
   fetcher: typeof fetch = fetch,
 ): Promise<JwksDocument["keys"]> {
   if (env.CF_ACCESS_STATIC_JWKS) {
-    const parsed = JSON.parse(env.CF_ACCESS_STATIC_JWKS) as JwksDocument;
-    return Array.isArray(parsed.keys) ? parsed.keys : [];
+    const parsed: unknown = JSON.parse(env.CF_ACCESS_STATIC_JWKS);
+    return isPlainObject(parsed) && Array.isArray(parsed.keys)
+      ? (parsed.keys as JwksDocument["keys"])
+      : [];
   }
 
   const teamDomain = env.CF_ACCESS_TEAM_DOMAIN?.trim().replace(/\/+$/g, "");
@@ -68,14 +92,31 @@ async function loadJwks(
     return existing.keys;
   }
 
-  const res = await fetcher(url, {
+  const fetchInit: RequestInit = {
     headers: { accept: "application/json" },
-  });
+    redirect: "error",
+  };
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    fetchInit.signal = AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS);
+  }
+  const res = await fetcher(url, fetchInit);
   if (!res.ok) {
     throw new Error(`Failed to fetch Cloudflare Access JWKS (${res.status})`);
   }
-  const doc = (await res.json()) as JwksDocument;
-  const keys = Array.isArray(doc.keys) ? doc.keys : [];
+  const contentLengthHeader = res.headers.get("content-length");
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > MAX_JWKS_BYTES) {
+      throw new Error("Cloudflare Access JWKS response exceeds 256 KiB limit");
+    }
+  }
+  const rawBody = await res.text();
+  if (utf8ToBytes(rawBody).byteLength > MAX_JWKS_BYTES) {
+    throw new Error("Cloudflare Access JWKS response exceeds 256 KiB limit");
+  }
+  const doc: unknown = JSON.parse(rawBody);
+  const keys =
+    isPlainObject(doc) && Array.isArray(doc.keys) ? (doc.keys as JwksDocument["keys"]) : [];
   jwksCache.set(url, { fetchedAt: now, keys });
   return keys;
 }
@@ -183,21 +224,25 @@ export async function verifyCloudflareAccessRequest(
   }
   const [headerB64, payloadB64, sigB64] = segments as [string, string, string];
 
-  let header: Record<string, unknown>;
-  let payload: Record<string, unknown>;
+  let rawHeader: unknown;
+  let rawPayload: unknown;
   try {
-    header = JSON.parse(bytesToUtf8(base64UrlDecode(headerB64))) as Record<string, unknown>;
-    payload = JSON.parse(bytesToUtf8(base64UrlDecode(payloadB64))) as Record<string, unknown>;
+    rawHeader = JSON.parse(bytesToUtf8(base64UrlDecode(headerB64)));
+    rawPayload = JSON.parse(bytesToUtf8(base64UrlDecode(payloadB64)));
   } catch {
     return { ok: false, status: 401, reason: "Invalid JWT JSON encoding" };
   }
+  if (!isPlainObject(rawHeader) || !isPlainObject(rawPayload)) {
+    return { ok: false, status: 401, reason: "Invalid JWT JSON object" };
+  }
+  const header = rawHeader;
+  const payload = rawPayload;
 
   const alg = typeof header.alg === "string" ? header.alg : "";
   if (alg !== "RS256" && alg !== "ES256" && alg !== "EdDSA") {
     return { ok: false, status: 401, reason: `Unsupported Access JWT alg '${alg}'` };
   }
 
-  // Validate issuer, audience, expiration, not-before
   const iss = typeof payload.iss === "string" ? payload.iss.replace(/\/+$/g, "") : "";
   if (iss !== teamDomain) {
     return { ok: false, status: 401, reason: "Access JWT issuer mismatch" };
@@ -235,14 +280,12 @@ export async function verifyCloudflareAccessRequest(
   }
 
   const kid = typeof header.kid === "string" ? header.kid : undefined;
-  let matching = kid ? keys.filter((k) => k.kid === kid) : keys;
+  let matching = keys.filter((k) => isCompatibleSigningJwk(k, alg, kid));
   if (matching.length === 0 && !env.CF_ACCESS_STATIC_JWKS) {
-    // Key rotation miss: refresh JWKS once
     try {
       keys = await loadJwks(env, true, options?.fetcher);
-      matching = kid ? keys.filter((k) => k.kid === kid) : keys;
+      matching = keys.filter((k) => isCompatibleSigningJwk(k, alg, kid));
     } catch {
-      // Handled below
     }
   }
   if (matching.length === 0) {
@@ -265,7 +308,6 @@ export async function verifyCloudflareAccessRequest(
         break;
       }
     } catch {
-      // Try next candidate key
     }
   }
 
@@ -273,7 +315,6 @@ export async function verifyCloudflareAccessRequest(
     return { ok: false, status: 401, reason: "Access JWT signature verification failed" };
   }
 
-  // Strictly distinguish human (`sub` present) vs Cloudflare Access Service Token (`common_name`)
   const sub = typeof payload.sub === "string" ? payload.sub.trim() : "";
   const commonName = typeof payload.common_name === "string" ? payload.common_name.trim() : "";
   const email = typeof payload.email === "string" ? payload.email : undefined;
