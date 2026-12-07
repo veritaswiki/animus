@@ -1,15 +1,3 @@
-//! Animus Polycentric Field Supervisor (`NoemaFieldSupervisor`):
-//! - Loads or atomically generates (`0600`) `<profile>/noema/root-identity.json` via
-//!   [`animus_core::CoreRuntime::noema_root_keystore`].
-//! - Registers the host daemon as depth-0 initial `Prime` Locus with real Ed25519/X25519 keys,
-//!   signed Root [`LocusLineageCert`], `fencing_epoch = 1`, and live `cognitive_prefix_hash`.
-//! - Supports unbounded parallel spawning (bounded only by adaptive memory / `ANIMUS_NOEMA_MAX_LOCI`
-//!   safety ceiling), recursive arbitrary-depth delegation (`depth + 1`) with monotonic capability
-//!   attenuation, NSRP handshake/envelope routing, and live topology snapshots.
-//!
-//! Monotonic Fencing Epoch promotion (`promote_locus`) and graceful retirement (`retire_locus`)
-//! live in [`crate::noema::sovereignty`].
-
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,11 +30,10 @@ use crate::noema::{
 };
 use crate::relay::MAX_RELAY_FRAME_BYTES;
 
-/// Internal options extending [`LocusSpawnRequest`] for Living Mitosis shadow creation.
+pub const MAX_REMOTE_LOCUS_HOSTS: usize = 1024;
+
 #[derive(Debug, Clone, Default)]
 pub struct SpawnLocusOptions {
-    /// When `true`, allows falling back to the Field Root authority if the current sovereign
-    /// `ActingPrime` lacks `can_spawn` (e.g. a subsequent mitosis after a Shadow rollback).
     pub allow_root_parent_fallback: bool,
 }
 
@@ -60,7 +47,6 @@ pub(crate) struct FieldControlState {
     pub mitosis_runs: VecDeque<MitosisUpgradeRun>,
 }
 
-/// Polycentric NOEMA multi-locus supervisor mounted on [`crate::state::DaemonState`].
 pub struct NoemaFieldSupervisor {
     pub(crate) root_keystore: FieldRootKeystore,
     host_id: String,
@@ -73,8 +59,6 @@ pub struct NoemaFieldSupervisor {
 }
 
 impl NoemaFieldSupervisor {
-    /// Initializes the polycentric NOEMA field supervisor from a validated [`CoreRuntime`],
-    /// loading/generating the `0600` Field Root keystore and registering the host Prime Locus.
     pub fn new(
         core: &CoreRuntime,
         host_id: String,
@@ -160,42 +144,34 @@ impl NoemaFieldSupervisor {
         })
     }
 
-    /// Canonical `noema-field-<16hex>` root identifier.
     pub fn field_root_id(&self) -> &str {
         self.root_keystore.field_root_id()
     }
 
-    /// 32-byte Root Ed25519 verifying key anchoring offline lineage verification.
     pub fn root_ed25519_public_key(&self) -> [u8; 32] {
         self.root_keystore.root_ed25519_public_key()
     }
 
-    /// Canonical local host identifier owning these loci.
     pub fn host_id(&self) -> &str {
         &self.host_id
     }
 
-    /// Returns the exclusive Living Mitosis execution lock.
     pub(crate) fn mitosis_lock(&self) -> &AsyncMutex<()> {
         &self.mitosis_lock
     }
 
-    /// Returns the currently active sovereign (`Prime` or `ActingPrime`) locus ID.
     pub async fn prime_locus_id(&self) -> String {
         self.control.read().await.prime_locus_id.clone()
     }
 
-    /// Returns the current strictly monotonic Fencing Epoch.
     pub async fn current_fencing_epoch(&self) -> u64 {
         self.control.read().await.current_fencing_epoch
     }
 
-    /// Returns a handle to a locally hosted [`LocusNodeRuntime`] by `locus_id`.
     pub async fn get_locus(&self, locus_id: &str) -> Option<Arc<LocusNodeRuntime>> {
         self.control.read().await.loci.get(locus_id).cloned()
     }
 
-    /// Returns the offline verifiable [`LocusLineageCert`] chain for a local locus.
     pub async fn lineage_chain_for(&self, locus_id: &str) -> Option<Vec<LocusLineageCert>> {
         self.control
             .read()
@@ -205,7 +181,6 @@ impl NoemaFieldSupervisor {
             .map(|node| node.lineage_chain.clone())
     }
 
-    /// Returns the [`NoemaKeypair`] for a local locus (used by internal orchestrators & tests).
     pub async fn keypair_for(&self, locus_id: &str) -> Option<NoemaKeypair> {
         self.control
             .read()
@@ -215,7 +190,6 @@ impl NoemaFieldSupervisor {
             .map(|node| node.keypair.clone())
     }
 
-    /// Updates a local locus's `last_heartbeat_at` timestamp (e.g. from `X-Animus-Noema-Locus` hook).
     pub async fn touch_locus_heartbeat(&self, locus_id: &str) {
         if let Some(node) = self.get_locus(locus_id).await {
             let mut st = node.state.write().await;
@@ -223,7 +197,6 @@ impl NoemaFieldSupervisor {
         }
     }
 
-    /// Updates the cognitive prefix hash on a specific local locus (or all active loci if `None`).
     pub async fn sync_cognitive_prefix_hash(&self, locus_id: Option<&str>, prefix_hash: &str) {
         let targets: Vec<Arc<LocusNodeRuntime>> = {
             let ctrl = self.control.read().await;
@@ -241,34 +214,42 @@ impl NoemaFieldSupervisor {
         }
     }
 
-    /// Attaches the active outbound Cloudflare Relay WS sender for topology push & blind relay.
     pub async fn attach_relay_sender(&self, tx: mpsc::UnboundedSender<WsMessage>) {
         *self.relay_outbound.write().await = Some(tx);
     }
 
-    /// Detaches the outbound Cloudflare Relay WS sender on disconnect.
     pub async fn detach_relay_sender(&self) {
         *self.relay_outbound.write().await = None;
     }
 
-    /// Returns a clone of the currently attached outbound Relay WS sender, if connected.
     pub async fn relay_sender(&self) -> Option<mpsc::UnboundedSender<WsMessage>> {
         self.relay_outbound.read().await.clone()
     }
 
-    /// Records known remote locus IDs reported via `noema.topology` frames from Relay.
     pub async fn upsert_remote_locus_host(&self, locus_id: String, remote_host_id: String) {
         if locus_id.trim().is_empty() || remote_host_id == self.host_id {
             return;
         }
         let mut ctrl = self.control.write().await;
-        if !ctrl.loci.contains_key(&locus_id) {
-            ctrl.remote_locus_hosts.insert(locus_id, remote_host_id);
+        if ctrl.loci.contains_key(&locus_id) {
+            return;
         }
+        if let Some(existing) = ctrl.remote_locus_hosts.get_mut(&locus_id) {
+            *existing = remote_host_id;
+            return;
+        }
+        if ctrl.remote_locus_hosts.len() >= MAX_REMOTE_LOCUS_HOSTS {
+            tracing::debug!(
+                locus_id = %locus_id,
+                remote_host_id = %remote_host_id,
+                cap = MAX_REMOTE_LOCUS_HOSTS,
+                "remote locus host registry at capacity; dropping new entry"
+            );
+            return;
+        }
+        ctrl.remote_locus_hosts.insert(locus_id, remote_host_id);
     }
 
-    /// Spawns `req.count` parallel NOEMA loci (`>= 1`, bounded only by adaptive host safety limit)
-    /// with offline signed attenuated lineage certificates and real independent ports or OS processes.
     pub async fn spawn_loci(
         &self,
         req: LocusSpawnRequest,
@@ -277,7 +258,6 @@ impl NoemaFieldSupervisor {
             .await
     }
 
-    /// Spawns parallel NOEMA loci with internal [`SpawnLocusOptions`].
     pub async fn spawn_loci_with_options(
         &self,
         req: LocusSpawnRequest,
@@ -467,7 +447,6 @@ impl NoemaFieldSupervisor {
         })
     }
 
-    /// Processes an incoming mutual ephemeral X25519 + Ed25519 NSRP handshake targeting a local locus.
     pub async fn handle_handshake(
         &self,
         init: NoemaHandshakeInit,
@@ -493,9 +472,6 @@ impl NoemaFieldSupervisor {
             .await
     }
 
-    /// Delivers a relay-blind [`NoemaSealedEnvelope`]:
-    /// - Local locus: decrypts & verifies AEAD + cognitive prefix + replay + epoch (`relay_blind: false`).
-    /// - Remote locus: forwards opaque ciphertext over outbound Relay WS (`relay_blind: true`).
     pub async fn handle_envelope(
         &self,
         envelope: NoemaSealedEnvelope,
@@ -564,8 +540,6 @@ impl NoemaFieldSupervisor {
         )))
     }
 
-    /// Builds the complete [`NoemaTopologyResponse`] snapshot for `GET /api/v1/noema/topology`
-    /// and Cloudflare Relay `noema.update` synchronization.
     pub async fn topology_snapshot(&self) -> NoemaTopologyResponse {
         let (epoch, prime_id, active_lease, nodes, mitosis_runs) = {
             let ctrl = self.control.read().await;
@@ -611,7 +585,6 @@ impl NoemaFieldSupervisor {
         }
     }
 
-    /// Gracefully shuts down every spawned child locus (TCP listener or OS subprocess).
     pub async fn shutdown_all(&self) {
         let nodes: Vec<Arc<LocusNodeRuntime>> = {
             let ctrl = self.control.read().await;
@@ -619,6 +592,73 @@ impl NoemaFieldSupervisor {
         };
         for node in nodes {
             node.shutdown().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use animus_protocol::{Channel, ChannelSpec};
+
+    use super::MAX_REMOTE_LOCUS_HOSTS;
+    use crate::state::DaemonState;
+
+    #[tokio::test]
+    async fn upsert_remote_locus_host_enforces_cap_and_allows_updates() {
+        let dir = tempfile::Builder::new()
+            .prefix("asup-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let spec = ChannelSpec::from_profile_dir(
+            Channel::Dev,
+            dir.path().join(Channel::Dev.profile_dir_name()),
+        );
+        animus_core::profile::init_profile(&spec, false).unwrap();
+        let config = animus_core::profile::load_profile(&spec).unwrap().config;
+        let state = DaemonState::new(spec, config, None).unwrap();
+
+        for idx in 0..MAX_REMOTE_LOCUS_HOSTS {
+            state
+                .noema
+                .upsert_remote_locus_host(
+                    format!("remote-locus-{idx:04}"),
+                    "remote-host-a".to_string(),
+                )
+                .await;
+        }
+        {
+            let ctrl = state.noema.control.read().await;
+            assert_eq!(ctrl.remote_locus_hosts.len(), MAX_REMOTE_LOCUS_HOSTS);
+        }
+
+        state
+            .noema
+            .upsert_remote_locus_host(
+                "remote-locus-overflow".to_string(),
+                "remote-host-a".to_string(),
+            )
+            .await;
+        {
+            let ctrl = state.noema.control.read().await;
+            assert_eq!(ctrl.remote_locus_hosts.len(), MAX_REMOTE_LOCUS_HOSTS);
+            assert!(!ctrl
+                .remote_locus_hosts
+                .contains_key("remote-locus-overflow"));
+        }
+
+        state
+            .noema
+            .upsert_remote_locus_host("remote-locus-0000".to_string(), "remote-host-b".to_string())
+            .await;
+        {
+            let ctrl = state.noema.control.read().await;
+            assert_eq!(ctrl.remote_locus_hosts.len(), MAX_REMOTE_LOCUS_HOSTS);
+            assert_eq!(
+                ctrl.remote_locus_hosts
+                    .get("remote-locus-0000")
+                    .map(String::as_str),
+                Some("remote-host-b")
+            );
         }
     }
 }

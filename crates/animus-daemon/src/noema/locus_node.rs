@@ -1,14 +1,4 @@
-//! Independent Animus Field Locus runtime node supporting two execution modes:
-//! 1. **Lightweight real-port mode (default)**: binds an independent loopback TCP listener
-//!    (`127.0.0.1:0`) serving `/health`, `/noema/handshake`, and `/noema/envelopes` with its
-//!    own isolated `NoemaKeypair`, `LocusLineageCert` chain, and `NoemaRatchetSession` table.
-//!    Enables millisecond startup of 10+ real-port parallel loci.
-//! 2. **Dedicated OS subprocess mode (`spawn_os_process: true`)**: launches an isolated child
-//!    daemon process under `<profile>/noema/loci/<locus_id>/` via `std::env::current_exe()`
-//!    (supporting Route A Multicall `animus daemon` or standalone `animus-daemon`) with clean
-//!    `SIGTERM` + bounded timeout fallback termination to prevent zombie processes.
-
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -39,7 +29,8 @@ use tokio::task::JoinHandle;
 use crate::error::DaemonError;
 use crate::security_mw::MAX_HTTP_BODY_BYTES;
 
-/// Health snapshot returned by an individual Locus's `GET /health` endpoint.
+pub const MAX_ACTIVE_NSRP_SESSIONS: usize = 256;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocusHealthSnapshot {
@@ -58,7 +49,6 @@ pub struct LocusHealthSnapshot {
     pub last_checkpoint_id: Option<String>,
 }
 
-/// Mutable runtime metadata for a live local NOEMA locus.
 #[derive(Debug, Clone)]
 pub struct LocusMutableState {
     pub role: LocusRole,
@@ -75,7 +65,6 @@ pub struct LocusMutableState {
     pub last_checkpoint: Option<NoemaCognitiveCheckpoint>,
 }
 
-/// Initialization bundle for constructing a [`LocusNodeRuntime`].
 pub struct LocusRuntimeInit {
     pub locus_id: String,
     pub field_root_id: String,
@@ -95,16 +84,12 @@ pub struct LocusRuntimeInit {
     pub cognitive_prefix_hash: String,
 }
 
-/// Live handle for either an in-process independent TCP listener or an OS child daemon process.
 pub enum LocusProcessHandle {
-    /// Prime daemon locus served directly on the parent daemon's primary TCP + UDS listeners.
     HostPrimary,
-    /// Independent loopback TCP listener running on its own OS port (`127.0.0.1:<port>`).
     InProcessListener {
         shutdown_tx: watch::Sender<bool>,
         task: JoinHandle<()>,
     },
-    /// Isolated OS child process launched via `std::env::current_exe()`.
     OsSubprocess {
         pid: u32,
         child: Box<Child>,
@@ -112,8 +97,6 @@ pub enum LocusProcessHandle {
     },
 }
 
-/// Drop-guard wrapper ensuring any active listener or OS child process is cleaned up on drop
-/// while permitting ownership transfer during graceful async [`LocusNodeRuntime::shutdown`].
 struct OwnedProcessHandle(Option<LocusProcessHandle>);
 
 impl OwnedProcessHandle {
@@ -145,8 +128,6 @@ impl Drop for OwnedProcessHandle {
     }
 }
 
-/// Self-contained runtime for a single local NOEMA Locus, owning its Ed25519/X25519 identity,
-/// signed lineage chain, live NSRP `NoemaRatchetSession` map, and optional dedicated TCP/OS handle.
 pub struct LocusNodeRuntime {
     pub locus_id: String,
     pub field_root_id: String,
@@ -160,11 +141,11 @@ pub struct LocusNodeRuntime {
     pub spawned_at: String,
     pub state: RwLock<LocusMutableState>,
     pub sessions: RwLock<HashMap<String, NoemaRatchetSession>>,
+    session_order: AsyncMutex<VecDeque<String>>,
     process: AsyncMutex<OwnedProcessHandle>,
 }
 
 impl LocusNodeRuntime {
-    /// Constructs a new [`LocusNodeRuntime`] attached to [`LocusProcessHandle::HostPrimary`].
     pub fn new_primary(init: LocusRuntimeInit) -> Arc<Self> {
         let now = Utc::now().to_rfc3339();
         Arc::new(Self {
@@ -193,12 +174,11 @@ impl LocusNodeRuntime {
                 last_checkpoint: None,
             }),
             sessions: RwLock::new(HashMap::new()),
+            session_order: AsyncMutex::new(VecDeque::new()),
             process: AsyncMutex::new(OwnedProcessHandle::new(LocusProcessHandle::HostPrimary)),
         })
     }
 
-    /// Spawns a lightweight real-port TCP listener on `127.0.0.1:0` serving `/health`,
-    /// `/noema/handshake`, and `/noema/envelopes` for this Locus.
     pub async fn start_in_process(init: LocusRuntimeInit) -> Result<Arc<Self>, DaemonError> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let local_addr = listener.local_addr()?;
@@ -232,8 +212,6 @@ impl LocusNodeRuntime {
         Ok(node)
     }
 
-    /// Launches a real isolated OS daemon subprocess under `<parent_profile>/noema/loci/<locus_id>/`
-    /// with a dynamically allocated loopback port and isolated `0600` UDS path.
     pub async fn start_os_subprocess(
         init: LocusRuntimeInit,
         parent_profile_dir: &Path,
@@ -309,7 +287,6 @@ impl LocusNodeRuntime {
         Ok(node)
     }
 
-    /// Builds a live wire [`NoemaLocusDescriptor`] snapshot for topology reporting.
     pub async fn descriptor(&self) -> NoemaLocusDescriptor {
         let st = self.state.read().await;
         let active_sessions = self.sessions.read().await.len() as u32;
@@ -338,7 +315,6 @@ impl LocusNodeRuntime {
         }
     }
 
-    /// Returns a [`LocusHealthSnapshot`] for liveness & cognitive prefix verification.
     pub async fn health_snapshot(&self) -> LocusHealthSnapshot {
         let st = self.state.read().await;
         let active_sessions = self.sessions.read().await.len() as u32;
@@ -362,9 +338,6 @@ impl LocusNodeRuntime {
         }
     }
 
-    /// Accepts an incoming mutual NSRP handshake (`NoemaHandshakeInit`), verifies the peer's
-    /// lineage chain offline, stores the resulting [`NoemaRatchetSession`], and returns a signed
-    /// [`NoemaHandshakeAck`].
     pub async fn accept_handshake(
         &self,
         init: &NoemaHandshakeInit,
@@ -408,15 +381,27 @@ impl LocusNodeRuntime {
         Ok(ack)
     }
 
-    /// Stores an established [`NoemaRatchetSession`] keyed by its `session_id`.
     pub async fn insert_session(&self, session: NoemaRatchetSession) {
+        let session_id = session.session_id().to_string();
         let mut sessions = self.sessions.write().await;
-        sessions.insert(session.session_id().to_string(), session);
+        let mut order = self.session_order.lock().await;
+        if let Some(existing) = sessions.get_mut(&session_id) {
+            *existing = session;
+            return;
+        }
+        while sessions.len() >= MAX_ACTIVE_NSRP_SESSIONS {
+            if let Some(oldest_id) = order.pop_front() {
+                sessions.remove(&oldest_id);
+            } else if let Some(fallback_key) = sessions.keys().next().cloned() {
+                sessions.remove(&fallback_key);
+            } else {
+                break;
+            }
+        }
+        order.push_back(session_id.clone());
+        sessions.insert(session_id, session);
     }
 
-    /// Authenticates and decrypts an inbound [`NoemaSealedEnvelope`] using the live NSRP session,
-    /// enforcing ChaCha20-Poly1305 AEAD, cognitive prefix hash binding, replay protection, and
-    /// monotonic fencing epochs.
     pub async fn deliver_envelope(
         &self,
         envelope: &NoemaSealedEnvelope,
@@ -504,8 +489,6 @@ impl LocusNodeRuntime {
         Ok((ack, parsed_checkpoint))
     }
 
-    /// Seals an outbound [`NoemaCognitiveCheckpoint`] over an existing NSRP session on this locus,
-    /// optionally triggering a fresh X25519 DH ratchet rotation for post-compromise security.
     pub async fn seal_checkpoint_on_session(
         &self,
         session_id: &str,
@@ -533,7 +516,6 @@ impl LocusNodeRuntime {
         Ok(envelope)
     }
 
-    /// Decrypts and validates a [`NoemaCognitiveCheckpoint`] envelope on an existing NSRP session.
     pub async fn open_checkpoint_on_session(
         &self,
         session_id: &str,
@@ -562,8 +544,6 @@ impl LocusNodeRuntime {
         Ok(ckpt)
     }
 
-    /// Gracefully stops this Locus's TCP listener or OS child process (`SIGTERM` + timeout kill)
-    /// and clears active ratchet sessions.
     pub async fn shutdown(&self) {
         let handle = self
             .process
@@ -575,8 +555,10 @@ impl LocusNodeRuntime {
             LocusProcessHandle::HostPrimary => {}
             LocusProcessHandle::InProcessListener { shutdown_tx, task } => {
                 let _ = shutdown_tx.send(true);
+                let abort_handle = task.abort_handle();
                 let drain = Duration::from_millis(750);
                 if tokio::time::timeout(drain, task).await.is_err() {
+                    abort_handle.abort();
                     tracing::debug!(
                         locus_id = %self.locus_id,
                         "in-process locus TCP shutdown drain elapsed"
@@ -600,6 +582,7 @@ impl LocusNodeRuntime {
         }
 
         self.sessions.write().await.clear();
+        self.session_order.lock().await.clear();
         let mut st = self.state.write().await;
         st.role = LocusRole::Retired;
         st.healthy = false;
@@ -681,8 +664,6 @@ fn resolve_daemon_executable() -> Result<(PathBuf, bool), DaemonError> {
         return Ok((current, false));
     }
 
-    // When invoked from a Cargo test harness, scan ancestor target directories for a built
-    // `animus-daemon` or multicall `animus` binary before falling back to `current_exe()`.
     let mut cursor = current.parent();
     for _ in 0..5 {
         let Some(dir) = cursor else { break };
@@ -700,26 +681,168 @@ fn resolve_daemon_executable() -> Result<(PathBuf, bool), DaemonError> {
 
 #[cfg(unix)]
 async fn send_sigterm_safe(pid: u32) {
-    let _ = Command::new("kill")
-        .arg("-TERM")
+    let mut cmd = Command::new("kill");
+    cmd.arg("-TERM")
         .arg(pid.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .await;
+        .kill_on_drop(true);
+    let _ = tokio::time::timeout(Duration::from_secs(2), cmd.status()).await;
 }
 
 #[cfg(not(unix))]
 async fn send_sigterm_safe(_pid: u32) {}
 
-/// Maps `animus-core` NOEMA errors to RFC 9457 HTTP statuses (`403 Forbidden` for
-/// cryptographic/lineage/replay rejections, `400 Bad Request` for malformed crypto fields).
 pub(crate) fn map_noema_auth_error(err: animus_core::CoreError) -> DaemonError {
     match err {
         animus_core::CoreError::NoemaCipherRejected(msg)
         | animus_core::CoreError::NoemaLineage(msg) => DaemonError::Forbidden(msg),
         animus_core::CoreError::NoemaCrypto(msg) => DaemonError::BadRequest(msg),
         other => DaemonError::from(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use animus_core::noema::{
+        HandshakeAcceptConfig, HandshakeInitConfig, NoemaRatchetSession, NoemaSessionInitiator,
+        NoemaSessionResponder,
+    };
+    use animus_protocol::{Channel, ChannelSpec};
+    use chrono::Utc;
+
+    use super::{LocusNodeRuntime, MAX_ACTIVE_NSRP_SESSIONS};
+    use crate::state::DaemonState;
+
+    fn establish_test_session(node: &LocusNodeRuntime, session_id: &str) -> NoemaRatchetSession {
+        let now = Utc::now().to_rfc3339();
+        let prefix = "a".repeat(64);
+        let (initiator, init) = NoemaSessionInitiator::initiate_handshake(
+            &node.keypair,
+            HandshakeInitConfig {
+                local_lineage_chain: node.lineage_chain.clone(),
+                responder_locus_id: &node.locus_id,
+                session_id: Some(session_id),
+                fencing_epoch: 1,
+                cognitive_prefix_hash: &prefix,
+                hybrid_pq_kem_slot: None,
+                root_ed25519_pk: node.root_ed25519_pk,
+                min_revocation_epoch: 1,
+                now_rfc3339: &now,
+            },
+        )
+        .unwrap();
+        let (_resp_session, ack) = NoemaSessionResponder::accept_handshake(
+            &init,
+            &node.keypair,
+            HandshakeAcceptConfig {
+                local_lineage_chain: node.lineage_chain.clone(),
+                expected_field_root_id: &node.field_root_id,
+                root_ed25519_pk: node.root_ed25519_pk,
+                min_revocation_epoch: 1,
+                min_fencing_epoch: 1,
+                expected_cognitive_prefix_hash: &prefix,
+                hybrid_pq_kem_slot: None,
+                now_rfc3339: &now,
+            },
+        )
+        .unwrap();
+        initiator.complete_handshake(&ack, &now).unwrap()
+    }
+
+    #[tokio::test]
+    async fn insert_session_enforces_fifo_cap_and_updates_in_place() {
+        let dir = tempfile::Builder::new()
+            .prefix("aloc-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let spec = ChannelSpec::from_profile_dir(
+            Channel::Dev,
+            dir.path().join(Channel::Dev.profile_dir_name()),
+        );
+        animus_core::profile::init_profile(&spec, false).unwrap();
+        let config = animus_core::profile::load_profile(&spec).unwrap().config;
+        let state = DaemonState::new(spec, config, None).unwrap();
+        let prime_id = state.noema.prime_locus_id().await;
+        let node = state.noema.get_locus(&prime_id).await.unwrap();
+
+        for idx in 0..MAX_ACTIVE_NSRP_SESSIONS {
+            let sid = format!("sess-{idx:04}");
+            let session = establish_test_session(&node, &sid);
+            node.insert_session(session).await;
+        }
+        assert_eq!(node.sessions.read().await.len(), MAX_ACTIVE_NSRP_SESSIONS);
+        assert!(node.sessions.read().await.contains_key("sess-0000"));
+
+        let refreshed = establish_test_session(&node, "sess-0000");
+        node.insert_session(refreshed).await;
+        assert_eq!(node.sessions.read().await.len(), MAX_ACTIVE_NSRP_SESSIONS);
+        assert!(node.sessions.read().await.contains_key("sess-0000"));
+        assert!(node.sessions.read().await.contains_key("sess-0001"));
+
+        let overflow_one = establish_test_session(&node, "sess-overflow-1");
+        node.insert_session(overflow_one).await;
+        {
+            let sessions = node.sessions.read().await;
+            assert_eq!(sessions.len(), MAX_ACTIVE_NSRP_SESSIONS);
+            assert!(!sessions.contains_key("sess-0000"));
+            assert!(sessions.contains_key("sess-0001"));
+            assert!(sessions.contains_key("sess-overflow-1"));
+        }
+
+        let overflow_two = establish_test_session(&node, "sess-overflow-2");
+        node.insert_session(overflow_two).await;
+        {
+            let sessions = node.sessions.read().await;
+            assert_eq!(sessions.len(), MAX_ACTIVE_NSRP_SESSIONS);
+            assert!(!sessions.contains_key("sess-0001"));
+            assert!(sessions.contains_key("sess-0002"));
+            assert!(sessions.contains_key("sess-overflow-2"));
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_aborts_unresponsive_in_process_listener_after_drain_timeout() {
+        let dir = tempfile::Builder::new()
+            .prefix("aloc-sd-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let spec = ChannelSpec::from_profile_dir(
+            Channel::Dev,
+            dir.path().join(Channel::Dev.profile_dir_name()),
+        );
+        animus_core::profile::init_profile(&spec, false).unwrap();
+        let config = animus_core::profile::load_profile(&spec).unwrap().config;
+        let state = DaemonState::new(spec, config, None).unwrap();
+        let prime_id = state.noema.prime_locus_id().await;
+        let node = state.noema.get_locus(&prime_id).await.unwrap();
+
+        let session = establish_test_session(&node, "sess-before-shutdown");
+        node.insert_session(session).await;
+
+        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(std::future::pending::<()>());
+        let abort_probe = task.abort_handle();
+        node.process
+            .lock()
+            .await
+            .replace(super::LocusProcessHandle::InProcessListener { shutdown_tx, task });
+
+        node.shutdown().await;
+        for _ in 0..50 {
+            if abort_probe.is_finished() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        assert!(abort_probe.is_finished());
+        assert_eq!(
+            node.state.read().await.role,
+            animus_protocol::LocusRole::Retired
+        );
+        assert!(node.sessions.read().await.is_empty());
+        assert!(node.session_order.lock().await.is_empty());
     }
 }
