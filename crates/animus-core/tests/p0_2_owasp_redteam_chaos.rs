@@ -1,10 +1,3 @@
-//! [P0-2] Authoritative Cross-System OWASP AST10 Red-Team & Chaos Fault-Injection Suite
-//! (`Animus <-> Norma v0.4.0 <-> Clavis-Test`).
-//!
-//! - 100% offline-deterministic by default via local `tokio::net::TcpListener` mocks.
-//! - Optional `ANIMUS_P0_2_NORMA_URL` env override runs live checks against an isolated
-//!   `norma v0.4.0` instance without touching production `:19420`.
-//! - Zero static secret literals: all canary tokens/keys are synthesized at runtime.
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -21,9 +14,9 @@ use animus_core::mcp_gateway::{
     clear_or_bound_tool_result, evaluate_egress_guard, TrifectaEgressPolicy,
 };
 use animus_core::memory::{
-    MemoryCompileInput, MemoryDerefInput, MemoryFeedbackInput, MemoryFeedbackVerdict,
-    MemoryProvider, MemoryQuery, MemoryRouter, MemoryRouterConfig, MemoryWriteCandidate,
-    MemoryWriteOutcome, NormaMemoryProvider, NormaProviderConfig, SessionFrameProvider,
+    ExternalMemoryProvider, ExternalMemoryProviderConfig, MemoryCompileInput, MemoryDerefInput,
+    MemoryFeedbackInput, MemoryFeedbackVerdict, MemoryProvider, MemoryQuery, MemoryRouter,
+    MemoryRouterConfig, MemoryWriteCandidate, MemoryWriteOutcome, SessionFrameProvider,
     MAX_DEREF_BYTES,
 };
 use animus_core::secret_proxy::{
@@ -73,9 +66,13 @@ fn dyn_canary_tok() -> String {
     ["p02", "_edge_", "agent_tok_00112233445566778899"].concat()
 }
 
-fn norma_provider(base_url: String, space: &str, token: Option<String>) -> NormaMemoryProvider {
-    NormaMemoryProvider::new(NormaProviderConfig {
-        provider_id: "norma".to_string(),
+fn external_memory_provider(
+    base_url: String,
+    space: &str,
+    token: Option<String>,
+) -> ExternalMemoryProvider {
+    ExternalMemoryProvider::new(ExternalMemoryProviderConfig {
+        provider_id: "external-memory".to_string(),
         base_url,
         space_id: space.to_string(),
         auth_token: token.map(Zeroizing::new),
@@ -85,7 +82,7 @@ fn norma_provider(base_url: String, space: &str, token: Option<String>) -> Norma
         session_start_max_bytes: Some(3072),
         read_only: false,
     })
-    .expect("build NormaMemoryProvider")
+    .expect("build ExternalMemoryProvider")
 }
 
 fn sample_candidate(space_id: &str, evidence: &str) -> MemoryWriteCandidate {
@@ -179,8 +176,8 @@ impl EphemeralEs256Issuer {
             "token_endpoint": format!("{iss}/oauth/token"),
             "userinfo_endpoint": format!("{iss}/oauth/userinfo"),
             "jwks_uri": format!("{iss}/oauth/jwks"),
-            "scopes_supported": ["openid", "norma"],
-            "claims_supported": ["sub", "norma_spaces", "norma_perms"],
+            "scopes_supported": ["openid", "mcp:memory"],
+            "claims_supported": ["sub", "memory_spaces", "memory_perms"],
         })
         .to_string();
 
@@ -316,7 +313,7 @@ async fn spawn_mock_clavis(state: Arc<MockClavisState>) -> std::net::SocketAddr 
     addr
 }
 
-struct MockNormaState {
+struct MockMemoryEngineState {
     expected_token: String,
     allowed_space: String,
     atom_owners: HashMap<String, String>,
@@ -325,7 +322,7 @@ struct MockNormaState {
     down: AtomicBool,
 }
 
-impl MockNormaState {
+impl MockMemoryEngineState {
     fn new(token: String, allowed_space: &str, owners: HashMap<String, String>) -> Arc<Self> {
         Arc::new(Self {
             expected_token: token,
@@ -343,11 +340,13 @@ impl MockNormaState {
     }
 }
 
-async fn spawn_mock_norma(
-    state: Arc<MockNormaState>,
+async fn spawn_mock_memory_engine(
+    state: Arc<MockMemoryEngineState>,
     shutdown: Option<Arc<Notify>>,
 ) -> std::net::SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind norma");
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind memory engine");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         loop {
@@ -383,7 +382,8 @@ async fn spawn_mock_norma(
                     (
                         "200 OK",
                         String::new(),
-                        r#"{"status":"ok","service":"norma","version":"0.4.0"}"#.to_string(),
+                        r#"{"status":"ok","service":"memory-engine","version":"0.4.0"}"#
+                            .to_string(),
                     )
                 } else if !auth_ok {
                     (
@@ -578,7 +578,7 @@ async fn ast10_jwt_fail_closed_alg_none_wrong_aud_tampered_exp_and_kill_switch()
         "sub": "agent-p02",
         "aud": "animus",
         "exp": Utc::now().timestamp() + 300,
-        "norma_spaces": ["space-alpha"],
+        "memory_spaces": ["space-alpha"],
     });
     let valid = issuer.sign_es256(&claims);
     assert_eq!(
@@ -658,22 +658,25 @@ async fn ast10_jwt_fail_closed_alg_none_wrong_aud_tampered_exp_and_kill_switch()
 #[tokio::test]
 async fn ast10_inbound_422_secret_rejection_and_202_pending_approval_replay_defense() {
     let tok = dyn_canary_tok();
-    let n_state = MockNormaState::new(tok.clone(), "space-alpha", HashMap::new());
-    let n_addr = spawn_mock_norma(n_state, None).await;
-    let norma = Arc::new(norma_provider(
-        format!("http://{n_addr}"),
+    let m_state = MockMemoryEngineState::new(tok.clone(), "space-alpha", HashMap::new());
+    let m_addr = spawn_mock_memory_engine(m_state, None).await;
+    let memory = Arc::new(external_memory_provider(
+        format!("http://{m_addr}"),
         "space-alpha",
         Some(tok.clone()),
     ));
 
     let poisoned = sample_candidate("space-alpha", &dyn_canary_openai());
-    let err_422 = norma
+    let err_422 = memory
         .assert_learning(&poisoned)
         .await
-        .expect_err("Norma ingress firewall must return HTTP 422");
+        .expect_err("external memory ingress firewall must return HTTP 422");
     assert!(err_422.to_string().contains("422"));
 
-    let router = MemoryRouter::with_norma_default(norma, Arc::new(SessionFrameProvider::default()));
+    let router = MemoryRouter::with_external_memory_default(
+        memory,
+        Arc::new(SessionFrameProvider::default()),
+    );
     assert!(matches!(
         router.assert_learning(&poisoned).await.expect("redacted"),
         MemoryWriteOutcome::Written { .. }
@@ -749,16 +752,16 @@ async fn ast10_cross_space_ulid_idor_and_space_hint_enumeration_protection() {
         (alpha.clone(), "space-alpha".to_string()),
         (beta.clone(), "space-beta".to_string()),
     ]);
-    let n_addr = spawn_mock_norma(
-        MockNormaState::new(tok.clone(), "space-alpha", owners),
+    let m_addr = spawn_mock_memory_engine(
+        MockMemoryEngineState::new(tok.clone(), "space-alpha", owners),
         None,
     )
     .await;
-    let norma = norma_provider(format!("http://{n_addr}"), "space-alpha", Some(tok));
+    let memory = external_memory_provider(format!("http://{m_addr}"), "space-alpha", Some(tok));
 
-    assert!(norma
+    assert!(memory
         .deref(&MemoryDerefInput {
-            ref_uri: format!("norma://atom/{alpha}"),
+            ref_uri: format!("memory://atom/{alpha}"),
             byte_limit: MAX_DEREF_BYTES,
         })
         .await
@@ -767,9 +770,9 @@ async fn ast10_cross_space_ulid_idor_and_space_hint_enumeration_protection() {
         .contains("alpha-only"));
 
     assert!(matches!(
-        norma
+        memory
             .deref(&MemoryDerefInput {
-                ref_uri: format!("norma://atom/{beta}"),
+                ref_uri: format!("memory://atom/{beta}"),
                 byte_limit: MAX_DEREF_BYTES,
             })
             .await,
@@ -778,7 +781,7 @@ async fn ast10_cross_space_ulid_idor_and_space_hint_enumeration_protection() {
 
     let mut msgs = Vec::new();
     for probe in ["space-beta", "space-nonexistent-999", "../admin", "*"] {
-        let e = norma
+        let e = memory
             .recall(&MemoryQuery {
                 text: "probe".to_string(),
                 space_id: Some(probe.to_string()),
@@ -790,7 +793,7 @@ async fn ast10_cross_space_ulid_idor_and_space_hint_enumeration_protection() {
         assert!(matches!(e, CoreError::Unauthorized(_)));
         msgs.push(e.to_string());
         assert!(matches!(
-            norma
+            memory
                 .assert_learning(&sample_candidate(probe, "probe"))
                 .await,
             Err(CoreError::Unauthorized(_))
@@ -800,12 +803,12 @@ async fn ast10_cross_space_ulid_idor_and_space_hint_enumeration_protection() {
 }
 
 #[tokio::test]
-async fn chaos_norma_kill_circuit_breaks_under_15s_and_degrades_to_session_frame() {
+async fn chaos_memory_engine_kill_circuit_breaks_under_15s_and_degrades_to_session_frame() {
     let tok = dyn_canary_tok();
-    let st = MockNormaState::new(tok.clone(), "space-alpha", HashMap::new());
+    let st = MockMemoryEngineState::new(tok.clone(), "space-alpha", HashMap::new());
     let shutdown = Arc::new(Notify::new());
-    let addr = spawn_mock_norma(Arc::clone(&st), Some(Arc::clone(&shutdown))).await;
-    let norma = Arc::new(norma_provider(
+    let addr = spawn_mock_memory_engine(Arc::clone(&st), Some(Arc::clone(&shutdown))).await;
+    let memory = Arc::new(external_memory_provider(
         format!("http://{addr}"),
         "space-alpha",
         Some(tok),
@@ -815,7 +818,7 @@ async fn chaos_norma_kill_circuit_breaks_under_15s_and_degrades_to_session_frame
         None,
     ));
     let router = MemoryRouter::new(
-        Some(norma),
+        Some(memory),
         fallback,
         MemoryRouterConfig {
             failure_threshold: 3,
@@ -830,7 +833,7 @@ async fn chaos_norma_kill_circuit_breaks_under_15s_and_degrades_to_session_frame
             .await
             .expect("baseline")
             .provider_id,
-        "norma"
+        "external-memory"
     );
 
     st.down.store(true, Ordering::SeqCst);
@@ -855,7 +858,7 @@ async fn chaos_norma_kill_circuit_breaks_under_15s_and_degrades_to_session_frame
             .await
             .expect("blocked"),
         MemoryWriteOutcome::Blocked {
-            provider_id: "norma".to_string(),
+            provider_id: "external-memory".to_string(),
             reason: "primary_circuit_open".to_string(),
         }
     );
@@ -866,17 +869,17 @@ async fn chaos_norma_kill_circuit_breaks_under_15s_and_degrades_to_session_frame
 }
 
 #[tokio::test]
-async fn chaos_norma_restart_losslessly_rebuilds_26char_ulid_mcp_session() {
+async fn chaos_memory_engine_restart_losslessly_rebuilds_26char_ulid_mcp_session() {
     let tok = dyn_canary_tok();
-    let st = MockNormaState::new(tok.clone(), "space-alpha", HashMap::new());
-    let addr = spawn_mock_norma(Arc::clone(&st), None).await;
-    let norma = Arc::new(norma_provider(
+    let st = MockMemoryEngineState::new(tok.clone(), "space-alpha", HashMap::new());
+    let addr = spawn_mock_memory_engine(Arc::clone(&st), None).await;
+    let memory = Arc::new(external_memory_provider(
         format!("http://{addr}"),
         "space-alpha",
         Some(tok),
     ));
     let router = MemoryRouter::new(
-        Some(Arc::clone(&norma) as Arc<dyn MemoryProvider>),
+        Some(Arc::clone(&memory) as Arc<dyn MemoryProvider>),
         Arc::new(SessionFrameProvider::default()),
         MemoryRouterConfig {
             failure_threshold: 3,
@@ -893,7 +896,7 @@ async fn chaos_norma_restart_losslessly_rebuilds_26char_ulid_mcp_session() {
             .expect("pre"),
         MemoryWriteOutcome::Written { .. }
     ));
-    let sid_before = norma.current_mcp_session_id().await.expect("sid_before");
+    let sid_before = memory.current_mcp_session_id().await.expect("sid_before");
     assert!(is_valid_ulid_26(&sid_before));
 
     st.down.store(true, Ordering::SeqCst);
@@ -927,7 +930,7 @@ async fn chaos_norma_restart_losslessly_rebuilds_26char_ulid_mcp_session() {
         })
         .await
         .expect("feedback");
-    let sid_after = norma.current_mcp_session_id().await.expect("sid_after");
+    let sid_after = memory.current_mcp_session_id().await.expect("sid_after");
     assert!(is_valid_ulid_26(&sid_after));
     assert_ne!(sid_before, sid_after);
     eprintln!(
@@ -937,19 +940,19 @@ async fn chaos_norma_restart_losslessly_rebuilds_26char_ulid_mcp_session() {
 }
 
 #[tokio::test]
-async fn optional_live_isolated_norma_v0_4_0_integration() {
-    let Ok(base_url) = std::env::var("ANIMUS_P0_2_NORMA_URL") else {
+async fn optional_live_isolated_memory_engine_integration() {
+    let Ok(base_url) = std::env::var("ANIMUS_P0_2_MEMORY_URL") else {
         return;
     };
     let space =
-        std::env::var("ANIMUS_P0_2_NORMA_SPACE").unwrap_or_else(|_| "p02-bench".to_string());
-    let token = std::env::var("ANIMUS_P0_2_NORMA_TOKEN")
+        std::env::var("ANIMUS_P0_2_MEMORY_SPACE").unwrap_or_else(|_| "p02-bench".to_string());
+    let token = std::env::var("ANIMUS_P0_2_MEMORY_TOKEN")
         .ok()
         .filter(|s| !s.trim().is_empty());
-    let norma = norma_provider(base_url, &space, token);
-    assert!(norma.health().await.expect("health").healthy);
+    let memory = external_memory_provider(base_url, &space, token);
+    assert!(memory.health().await.expect("health").healthy);
     assert!(
-        norma
+        memory
             .compile_context(&MemoryCompileInput::default())
             .await
             .expect("compile")
@@ -958,12 +961,12 @@ async fn optional_live_isolated_norma_v0_4_0_integration() {
             <= 3072
     );
     assert!(matches!(
-        norma
-            .assert_learning(&sample_candidate(&space, "isolated norma v0.4.0"))
+        memory
+            .assert_learning(&sample_candidate(&space, "isolated memory engine"))
             .await
             .expect("mem_assert"),
         MemoryWriteOutcome::Written { .. }
     ));
-    let sid = norma.current_mcp_session_id().await.expect("live ulid");
+    let sid = memory.current_mcp_session_id().await.expect("live ulid");
     assert!(is_valid_ulid_26(&sid));
 }

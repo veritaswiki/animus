@@ -31,9 +31,9 @@ pub struct VerifiedPrincipal {
     #[serde(default)]
     pub roles: Vec<String>,
     #[serde(default)]
-    pub norma_spaces: Vec<String>,
+    pub memory_spaces: Vec<String>,
     #[serde(default)]
-    pub norma_perms: Vec<String>,
+    pub memory_perms: Vec<String>,
     #[serde(default)]
     pub cardo_roles: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

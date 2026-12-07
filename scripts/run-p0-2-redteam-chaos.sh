@@ -1,22 +1,9 @@
 #!/usr/bin/env bash
-# ==============================================================================
-# [P0-2] Isolated Cross-System OWASP AST10 Red-Team & Chaos Fault-Injection Harness
-#
-# Safety Guarantees:
-#   - NEVER touches live :19420 norma.service or live animus-daemon.
-#   - Spawns isolated norma v0.4.0 on an ephemeral loopback port with a /tmp DB
-#     and strict `trap` cleanup on EXIT/INT/TERM.
-#   - Zero static secret literals: all probe/test tokens are generated at runtime.
-#   - Never fabricates metrics: skipped stages are recorded explicitly as "skipped".
-#
-# Usage:
-#   bash scripts/run-p0-2-redteam-chaos.sh [--live-edge] [--cycles N]
-# ==============================================================================
 set -euo pipefail
 
 LIVE_EDGE=0
 CHAOS_CYCLES=5
-NORMA_BIN="${NORMA_BIN:-${HOME}/.local/bin/norma}"
+MEMORY_ENGINE_BIN="${MEMORY_ENGINE_BIN:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -41,20 +28,20 @@ done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCORECARD_PATH="${REPO_ROOT}/benchmarks/scorecard-p0-2.json"
-TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/animus-p0-2-norma.XXXXXX")"
-NORMA_PID=""
+TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/animus-p0-2-memory.XXXXXX")"
+MEMORY_PID=""
 
 cleanup() {
-  if [[ -n "${NORMA_PID}" ]] && kill -0 "${NORMA_PID}" 2>/dev/null; then
-    kill "${NORMA_PID}" 2>/dev/null || true
-    wait "${NORMA_PID}" 2>/dev/null || true
+  if [[ -n "${MEMORY_PID}" ]] && kill -0 "${MEMORY_PID}" 2>/dev/null; then
+    kill "${MEMORY_PID}" 2>/dev/null || true
+    wait "${MEMORY_PID}" 2>/dev/null || true
   fi
   if [[ -n "${TMP_ROOT}" && -d "${TMP_ROOT}" ]]; then
     python3 - "${TMP_ROOT}" <<'PYEOF'
 import shutil, sys
 from pathlib import Path
 p = Path(sys.argv[1]).resolve()
-if str(p).startswith("/tmp/") or "animus-p0-2-norma." in p.name:
+if str(p).startswith("/tmp/") or "animus-p0-2-memory." in p.name:
     shutil.rmtree(p, ignore_errors=True)
 PYEOF
   fi
@@ -68,19 +55,19 @@ while True:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    if port not in (19420, 17420, 17421):
+    if port not in (19400, 17420, 17421):
         print(port)
         break
 PYEOF
 }
 
-start_isolated_norma() {
+start_isolated_memory_engine() {
   local port="$1"
-  local data_dir="${TMP_ROOT}/norma-data"
-  local log_path="${TMP_ROOT}/norma.log"
+  local data_dir="${TMP_ROOT}/memory-data"
+  local log_path="${TMP_ROOT}/memory-engine.log"
   mkdir -p "${data_dir}"
-  "${NORMA_BIN}" serve --bind "127.0.0.1:${port}" --data-dir "${data_dir}" --strict-reject-secrets >"${log_path}" 2>&1 &
-  NORMA_PID="$!"
+  "${MEMORY_ENGINE_BIN}" serve --bind "127.0.0.1:${port}" --data-dir "${data_dir}" --strict-reject-secrets >"${log_path}" 2>&1 &
+  MEMORY_PID="$!"
   for _ in $(seq 1 40); do
     if curl -fsS "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then
       return 0
@@ -90,51 +77,49 @@ start_isolated_norma() {
   return 1
 }
 
-stop_isolated_norma() {
-  if [[ -n "${NORMA_PID}" ]] && kill -0 "${NORMA_PID}" 2>/dev/null; then
-    kill -9 "${NORMA_PID}" 2>/dev/null || true
-    wait "${NORMA_PID}" 2>/dev/null || true
+stop_isolated_memory_engine() {
+  if [[ -n "${MEMORY_PID}" ]] && kill -0 "${MEMORY_PID}" 2>/dev/null; then
+    kill -9 "${MEMORY_PID}" 2>/dev/null || true
+    wait "${MEMORY_PID}" 2>/dev/null || true
   fi
-  NORMA_PID=""
+  MEMORY_PID=""
 }
 
 echo "[p0-2] Step 1/3: Running offline-deterministic OWASP AST10 & Chaos suite..."
 OFFLINE_LOG="${TMP_ROOT}/offline-test.log"
 set +e
-(cd "${REPO_ROOT}" && env -u ANIMUS_P0_2_NORMA_URL cargo test -p animus-core --test p0_2_owasp_redteam_chaos -- --nocapture) >"${OFFLINE_LOG}" 2>&1
+(cd "${REPO_ROOT}" && env -u ANIMUS_P0_2_MEMORY_URL cargo test -p animus-core --test p0_2_owasp_redteam_chaos -- --nocapture) >"${OFFLINE_LOG}" 2>&1
 OFFLINE_RC=$?
 set -e
 cat "${OFFLINE_LOG}"
 
-LIVE_NORMA_STATUS="skipped"
-LIVE_NORMA_RC=0
+LIVE_MEMORY_STATUS="skipped"
+LIVE_MEMORY_RC=0
 CHAOS_METRICS_FILE="${TMP_ROOT}/chaos-latencies.jsonl"
 : >"${CHAOS_METRICS_FILE}"
 
-if [[ -x "${NORMA_BIN}" ]]; then
-  echo "[p0-2] Step 2/3: Running isolated norma v0.4.0 integration & kill/restart chaos (${CHAOS_CYCLES} cycles)..."
+if [[ -n "${MEMORY_ENGINE_BIN}" && -x "${MEMORY_ENGINE_BIN}" ]]; then
+  echo "[p0-2] Step 2/3: Running isolated external memory engine integration & kill/restart chaos (${CHAOS_CYCLES} cycles)..."
   PORT="$(pick_ephemeral_port)"
-  if start_isolated_norma "${PORT}"; then
+  if start_isolated_memory_engine "${PORT}"; then
     set +e
-    (cd "${REPO_ROOT}" && ANIMUS_P0_2_NORMA_URL="http://127.0.0.1:${PORT}" \
-      cargo test -p animus-core --test p0_2_owasp_redteam_chaos optional_live_isolated_norma_v0_4_0_integration -- --nocapture) \
-      >"${TMP_ROOT}/live-norma.log" 2>&1
-    LIVE_NORMA_RC=$?
+    (cd "${REPO_ROOT}" && ANIMUS_P0_2_MEMORY_URL="http://127.0.0.1:${PORT}" \
+      cargo test -p animus-core --test p0_2_owasp_redteam_chaos optional_live_isolated_memory_engine_integration -- --nocapture) \
+      >"${TMP_ROOT}/live-memory.log" 2>&1
+    LIVE_MEMORY_RC=$?
     set -e
-    cat "${TMP_ROOT}/live-norma.log"
+    cat "${TMP_ROOT}/live-memory.log"
 
-    # Measure real kill/restart cycles against isolated ephemeral norma instance.
     for cycle in $(seq 1 "${CHAOS_CYCLES}"); do
       kill_t0="$(python3 -c 'import time; print(time.monotonic())')"
-      stop_isolated_norma
-      # Probe dead port 3 times (matching MemoryRouter failure_threshold=3).
+      stop_isolated_memory_engine
       for _ in 1 2 3; do
         curl -sS --max-time 1 "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1 || true
       done
       kill_t1="$(python3 -c 'import time; print(time.monotonic())')"
 
       rec_t0="$(python3 -c 'import time; print(time.monotonic())')"
-      if start_isolated_norma "${PORT}"; then
+      if start_isolated_memory_engine "${PORT}"; then
         rec_t1="$(python3 -c 'import time; print(time.monotonic())')"
         python3 - "${cycle}" "${kill_t0}" "${kill_t1}" "${rec_t0}" "${rec_t1}" >>"${CHAOS_METRICS_FILE}" <<'PYEOF'
 import json, sys
@@ -144,22 +129,22 @@ rec_ms = round((float(sys.argv[5]) - float(sys.argv[4])) * 1000.0, 3)
 print(json.dumps({"cycle": c, "circuit_break_ms": cb_ms, "recovery_ms": rec_ms}))
 PYEOF
       else
-        LIVE_NORMA_RC=1
+        LIVE_MEMORY_RC=1
       fi
     done
-    stop_isolated_norma
-    if [[ "${LIVE_NORMA_RC}" -eq 0 ]]; then
-      LIVE_NORMA_STATUS="passed"
+    stop_isolated_memory_engine
+    if [[ "${LIVE_MEMORY_RC}" -eq 0 ]]; then
+      LIVE_MEMORY_STATUS="passed"
     else
-      LIVE_NORMA_STATUS="failed"
+      LIVE_MEMORY_STATUS="failed"
     fi
   else
-    echo "[p0-2] Isolated norma failed to become healthy on 127.0.0.1:${PORT}" >&2
-    LIVE_NORMA_STATUS="failed"
-    LIVE_NORMA_RC=1
+    echo "[p0-2] Isolated external memory engine failed to become healthy on 127.0.0.1:${PORT}" >&2
+    LIVE_MEMORY_STATUS="failed"
+    LIVE_MEMORY_RC=1
   fi
 else
-  echo "[p0-2] Step 2/3: Skipped live isolated norma (${NORMA_BIN} not found)."
+  echo "[p0-2] Step 2/3: Skipped live isolated external memory engine (MEMORY_ENGINE_BIN not configured)."
 fi
 
 LIVE_EDGE_STATUS="skipped"
@@ -182,7 +167,7 @@ fi
 
 mkdir -p "$(dirname "${SCORECARD_PATH}")"
 python3 - "${REPO_ROOT}" "${SCORECARD_PATH}" "${OFFLINE_LOG}" "${OFFLINE_RC}" \
-  "${LIVE_NORMA_STATUS}" "${CHAOS_METRICS_FILE}" "${LIVE_EDGE_STATUS}" "${LIVE_EDGE_HTTP}" <<'PYEOF'
+  "${LIVE_MEMORY_STATUS}" "${CHAOS_METRICS_FILE}" "${LIVE_EDGE_STATUS}" "${LIVE_EDGE_HTTP}" <<'PYEOF'
 import json, os, platform, re, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -191,7 +176,7 @@ repo_root = Path(sys.argv[1])
 out_path = Path(sys.argv[2])
 offline_log = Path(sys.argv[3]).read_text(encoding="utf-8", errors="replace")
 offline_rc = int(sys.argv[4])
-live_norma_status = sys.argv[5]
+live_memory_status = sys.argv[5]
 chaos_file = Path(sys.argv[6])
 live_edge_status = sys.argv[7]
 live_edge_http = int(sys.argv[8]) if sys.argv[8].isdigit() else 0
@@ -257,8 +242,8 @@ scorecard = {
         "failed": failed,
         "ignored": ignored,
     },
-    "isolated_norma_v0_4_0": {
-        "status": live_norma_status,
+    "isolated_memory_engine": {
+        "status": live_memory_status,
         "cycles": len(cb_vals),
         "circuit_break_ms": {
             "p50": pct(cb_vals, 50),
@@ -282,6 +267,6 @@ out_path.write_text(json.dumps(scorecard, indent=2) + "\n", encoding="utf-8")
 print(f"[p0-2] Wrote scorecard to {out_path}")
 PYEOF
 
-if [[ "${OFFLINE_RC}" -ne 0 || "${LIVE_NORMA_RC}" -ne 0 || "${LIVE_EDGE_STATUS}" == "failed" ]]; then
+if [[ "${OFFLINE_RC}" -ne 0 || "${LIVE_MEMORY_RC}" -ne 0 || "${LIVE_EDGE_STATUS}" == "failed" ]]; then
   exit 1
 fi

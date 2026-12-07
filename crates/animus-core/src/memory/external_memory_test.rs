@@ -11,16 +11,16 @@ mod tests {
     use crate::ai_memory::build_identity_slot;
     use crate::error::CoreError;
     use crate::memory::{
-        MemoryCompileInput, MemoryDerefInput, MemoryFeedbackInput, MemoryFeedbackVerdict,
-        MemoryProvider, MemoryQuery, MemoryRouter, MemoryRouterConfig, MemoryWriteCandidate,
-        MemoryWriteOutcome, NormaMemoryProvider, NormaProviderConfig, SessionFrameProvider,
+        ExternalMemoryProvider, ExternalMemoryProviderConfig, MemoryCompileInput, MemoryDerefInput,
+        MemoryFeedbackInput, MemoryFeedbackVerdict, MemoryProvider, MemoryQuery, MemoryRouter,
+        MemoryRouterConfig, MemoryWriteCandidate, MemoryWriteOutcome, SessionFrameProvider,
         MAX_DEREF_BYTES,
     };
 
     const MOCK_PREFIX_HASH: &str =
         "1111111111111111111111111111111111111111111111111111111111111111";
 
-    async fn spawn_mock_norma_server(
+    async fn spawn_mock_memory_server(
         expected_token: String,
         allowed_space: String,
     ) -> std::net::SocketAddr {
@@ -46,7 +46,8 @@ mod tests {
                         (
                             "200 OK",
                             "",
-                            r#"{"status":"ok","service":"norma","version":"0.4.0"}"#.to_string(),
+                            r#"{"status":"ok","service":"memory-engine","version":"0.4.0"}"#
+                                .to_string(),
                         )
                     } else if !auth_ok {
                         (
@@ -78,7 +79,7 @@ mod tests {
                                 "200 OK",
                                 "",
                                 serde_json::json!({
-                                    "frame_id": "frm-norma-01",
+                                    "frame_id": "frm-memory-01",
                                     "space_id": space,
                                     "prefix_hash": MOCK_PREFIX_HASH,
                                     "prefix_unchanged": unchanged,
@@ -104,7 +105,7 @@ mod tests {
                                 serde_json::json!({
                                     "space_id": space,
                                     "hits": [{
-                                        "atom_id": "01JNORMAATOM00000000000001",
+                                        "atom_id": "01JMEMATOM0000000000000001",
                                         "clause": "forbid unsafe_code -> use safe Rust",
                                         "score": 0.96
                                     }]
@@ -165,7 +166,7 @@ mod tests {
                                     (
                                         "200 OK",
                                         "",
-                                        r#"{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"atom_id":"01JNORMAASSERT000000000001"}}}"#.to_string(),
+                                        r#"{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"atom_id":"01JMEMASSERT00000000000001"}}}"#.to_string(),
                                     )
                                 }
                             } else {
@@ -207,19 +208,20 @@ mod tests {
                 splitter_rule_update: "partition stable_prefix first".to_string(),
             }),
             space_id: Some(space_id.to_string()),
-            tags: vec!["norma".to_string()],
+            tags: vec!["external-memory".to_string()],
         }
     }
 
     #[tokio::test]
-    async fn norma_provider_e2e_kv_cache_403_422_confounded_and_circuit_breaker_fallback() {
-        let token = ["nrm", "_scoped_", "workbiz_tok_9911"].concat();
-        let addr = spawn_mock_norma_server(token.clone(), "work-biz".to_string()).await;
+    async fn external_memory_provider_e2e_kv_cache_403_422_confounded_and_circuit_breaker_fallback()
+    {
+        let token = ["mem", "_scoped_", "workbiz_tok_9911"].concat();
+        let addr = spawn_mock_memory_server(token.clone(), "work-biz".to_string()).await;
         let base_url = format!("http://{addr}");
 
-        let norma = Arc::new(
-            NormaMemoryProvider::new(NormaProviderConfig {
-                provider_id: "norma".to_string(),
+        let provider = Arc::new(
+            ExternalMemoryProvider::new(ExternalMemoryProviderConfig {
+                provider_id: "external-memory".to_string(),
                 base_url: base_url.clone(),
                 space_id: "work-biz".to_string(),
                 auth_token: Some(Zeroizing::new(token.clone())),
@@ -232,11 +234,10 @@ mod tests {
             .unwrap(),
         );
 
-        // 1. Health + compile_context + known_prefix_hash KV-cache short-circuit.
-        assert!(norma.health().await.unwrap().healthy);
-        let c1 = norma
+        assert!(provider.health().await.unwrap().healthy);
+        let c1 = provider
             .compile_context(&MemoryCompileInput {
-                active_goal: Some("Verify Norma SPI".to_string()),
+                active_goal: Some("Verify External Memory SPI".to_string()),
                 ..MemoryCompileInput::default()
             })
             .await
@@ -244,9 +245,9 @@ mod tests {
         assert!(!c1.prefix_unchanged);
         assert_eq!(c1.frame.prefix_hash, MOCK_PREFIX_HASH);
 
-        let c2 = norma
+        let c2 = provider
             .compile_context(&MemoryCompileInput {
-                active_goal: Some("Verify Norma SPI".to_string()),
+                active_goal: Some("Verify External Memory SPI".to_string()),
                 known_prefix_hash: Some(MOCK_PREFIX_HASH.to_string()),
                 ..MemoryCompileInput::default()
             })
@@ -254,8 +255,7 @@ mod tests {
             .unwrap();
         assert!(c2.prefix_unchanged);
 
-        // 2. Recall + deref (strictly clamped <= 16 KiB).
-        let recalled = norma
+        let recalled = provider
             .recall(&MemoryQuery {
                 text: "unsafe_code".to_string(),
                 space_id: Some("work-biz".to_string()),
@@ -265,11 +265,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(recalled.len(), 1);
-        assert_eq!(recalled[0].id, "01JNORMAATOM00000000000001");
+        assert_eq!(recalled[0].id, "01JMEMATOM0000000000000001");
 
-        let derefed = norma
+        let derefed = provider
             .deref(&MemoryDerefInput {
-                ref_uri: "norma://blob/01JBLOB".to_string(),
+                ref_uri: "memory://blob/01JBLOB".to_string(),
                 byte_limit: 65_536,
             })
             .await
@@ -277,21 +277,20 @@ mod tests {
         assert!(derefed.byte_len <= MAX_DEREF_BYTES);
         assert!(derefed.truncated);
 
-        // 3. assert_learning (MCP initialize + Mcp-Session-Id + mem_assert) & record_feedback.
-        let written = norma
+        let written = provider
             .assert_learning(&sample_candidate("work-biz"))
             .await
             .unwrap();
         assert_eq!(
             written,
             MemoryWriteOutcome::Written {
-                provider_id: "norma".to_string(),
-                record_id: "01JNORMAASSERT000000000001".to_string(),
+                provider_id: "external-memory".to_string(),
+                record_id: "01JMEMASSERT00000000000001".to_string(),
             }
         );
-        norma
+        provider
             .record_feedback(&MemoryFeedbackInput {
-                record_id: "frm-norma-01".to_string(),
+                record_id: "frm-memory-01".to_string(),
                 verdict: MemoryFeedbackVerdict::Helped,
                 reason: Some("cached prefix hit".to_string()),
                 session_id: None,
@@ -299,18 +298,16 @@ mod tests {
             .await
             .unwrap();
 
-        // 4. Confounded verdict blocked fail-closed without calling Norma.
         let confounded = MemoryWriteCandidate {
             verdict: AttributionVerdict::Confounded,
             ..sample_candidate("work-biz")
         };
         assert!(matches!(
-            norma.assert_learning(&confounded).await.unwrap(),
+            provider.assert_learning(&confounded).await.unwrap(),
             MemoryWriteOutcome::Blocked { .. }
         ));
 
-        // 5. Cross-space 403 fail-closed (both HTTP recall and MCP assert).
-        let cross_err = norma
+        let cross_err = provider
             .recall(&MemoryQuery {
                 text: "secret".to_string(),
                 space_id: Some("ops-infra".to_string()),
@@ -320,25 +317,22 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(cross_err, CoreError::Unauthorized(_)));
-        let cross_write = norma
+        let cross_write = provider
             .assert_learning(&sample_candidate("ops-infra"))
             .await
             .unwrap_err();
         assert!(matches!(cross_write, CoreError::Unauthorized(_)));
 
-        // 6. Ingress firewall 422 rejection fail-closed.
         let mut fw_cand = sample_candidate("work-biz");
         fw_cand.evidence = ["TRIGGER", "_422_", "SECRET"].concat();
-        assert!(norma.assert_learning(&fw_cand).await.is_err());
+        assert!(provider.assert_learning(&fw_cand).await.is_err());
 
-        // 7. Disconnect -> 3 consecutive failures -> 15s circuit breaker -> auto-fallback to SessionFrameProvider
-        //    and hot_swap recovery to healthy Norma!
         let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dead_addr = dead.local_addr().unwrap();
         drop(dead);
-        let offline_norma = Arc::new(
-            NormaMemoryProvider::new(NormaProviderConfig {
-                provider_id: "norma-offline".to_string(),
+        let offline_provider = Arc::new(
+            ExternalMemoryProvider::new(ExternalMemoryProviderConfig {
+                provider_id: "external-memory-offline".to_string(),
                 base_url: format!("http://{dead_addr}"),
                 space_id: "work-biz".to_string(),
                 auth_token: Some(Zeroizing::new(token)),
@@ -360,7 +354,7 @@ mod tests {
             None,
         ));
         let router = MemoryRouter::new(
-            Some(offline_norma),
+            Some(offline_provider),
             fallback,
             MemoryRouterConfig {
                 failure_threshold: 3,
@@ -382,13 +376,12 @@ mod tests {
                 .await
                 .unwrap(),
             MemoryWriteOutcome::Blocked {
-                provider_id: "norma-offline".to_string(),
+                provider_id: "external-memory-offline".to_string(),
                 reason: "primary_circuit_open".to_string(),
             }
         );
 
-        // Hot-swap to healthy Norma resets circuit breaker and restores primary traffic.
-        router.hot_swap(norma).await.unwrap();
+        router.hot_swap(provider).await.unwrap();
         assert!(!router.is_circuit_open());
         let recovered = router
             .compile_context(&MemoryCompileInput {
@@ -397,7 +390,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(recovered.provider_id, "norma");
+        assert_eq!(recovered.provider_id, "external-memory");
         assert!(recovered.prefix_unchanged);
     }
 }

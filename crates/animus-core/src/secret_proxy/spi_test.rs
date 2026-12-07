@@ -19,9 +19,9 @@ mod tests {
     #[test]
     fn secret_ref_parses_all_frozen_schemes_and_rejects_injection() {
         assert_eq!(
-            SecretRef::parse("env:NORMA_AUTH_TOKEN").unwrap(),
+            SecretRef::parse("env:MEMORY_AUTH_TOKEN").unwrap(),
             SecretRef::Env {
-                var_name: "NORMA_AUTH_TOKEN".to_string()
+                var_name: "MEMORY_AUTH_TOKEN".to_string()
             }
         );
         assert_eq!(
@@ -40,9 +40,9 @@ mod tests {
             }
         );
         assert_eq!(
-            SecretRef::parse("clavis://norma/animus_rw?mode=lease").unwrap(),
+            SecretRef::parse("clavis://memory/animus_rw?mode=lease").unwrap(),
             SecretRef::Clavis {
-                service: "norma".to_string(),
+                service: "memory".to_string(),
                 credential: "animus_rw".to_string(),
                 mode: ClavisMode::Lease,
             }
@@ -56,9 +56,9 @@ mod tests {
             }
         );
         assert_eq!(
-            SecretRef::parse("bw://norma-prod/password").unwrap(),
+            SecretRef::parse("bw://memory-prod/password").unwrap(),
             SecretRef::Bitwarden {
-                item: "norma-prod".to_string(),
+                item: "memory-prod".to_string(),
                 field: "password".to_string(),
             }
         );
@@ -235,7 +235,7 @@ mod tests {
 
         let workdir = tempdir().unwrap();
         let LeaseOutcome::Granted(lease) = clavis
-            .resolve_lease("clavis://norma/animus_rw?mode=lease", "unit-test")
+            .resolve_lease("clavis://memory/animus_rw?mode=lease", "unit-test")
             .await
             .unwrap()
         else {
@@ -278,7 +278,7 @@ mod tests {
                 .unwrap();
         assert!(!bad_clavis.health().await.unwrap());
         let bad_err = bad_clavis
-            .resolve_lease("clavis://norma/animus_rw?mode=lease", "test")
+            .resolve_lease("clavis://memory/animus_rw?mode=lease", "test")
             .await
             .unwrap_err();
         assert!(matches!(bad_err, CoreError::Unauthorized(_)));
@@ -296,7 +296,7 @@ mod tests {
         .unwrap();
         assert!(offline_clavis.health().await.is_err());
         assert!(offline_clavis
-            .resolve_lease("clavis://norma/animus_rw?mode=lease", "test")
+            .resolve_lease("clavis://memory/animus_rw?mode=lease", "test")
             .await
             .is_err());
 

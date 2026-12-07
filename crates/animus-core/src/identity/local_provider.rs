@@ -89,8 +89,8 @@ impl IdentityProvider for LocalBearerIdentityProvider {
             email: None,
             scopes: self.scopes.clone(),
             roles: self.roles.clone(),
-            norma_spaces: Vec::new(),
-            norma_perms: Vec::new(),
+            memory_spaces: Vec::new(),
+            memory_perms: Vec::new(),
             cardo_roles: Vec::new(),
             expires_at: None,
         })
