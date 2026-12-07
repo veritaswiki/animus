@@ -1,302 +1,122 @@
-/**
- * Communication client (REST, Daemon Sessions/Changes/Approvals/SSE, A2A SSE & WS).
- */
-
-export const A2A_CLIENT_CONSTANTS = Object.freeze({
-  WIRE_VERSION: "1.0",
-  MEDIA_TYPE: "application/a2a+json",
-  EXT_GENUI_V1: "https://animus.wiki/extensions/genui/v1",
-  EXT_GUARDED_APPROVAL_V1: "https://animus.wiki/extensions/guarded-approval/v1",
-  MEDIA_TYPE_CARD: "application/vnd.animus.card+json",
-  MEDIA_TYPE_UI_TEMPLATE: "application/vnd.animus.ui-template+json",
-  MEDIA_TYPE_HTML_WIDGET_REF: "application/vnd.animus.html-widget-ref+json",
-});
-
-const WS_PING_INTERVAL_MS = 25_000;
-const JSON_HEADERS = Object.freeze({ "content-type": "application/json" });
+export const A2A_CLIENT_CONSTANTS = Object.freeze({ WIRE_VERSION: "1.0", MEDIA_TYPE: "application/a2a+json", EXT_GENUI_V1: "https://animus.wiki/extensions/genui/v1", EXT_GUARDED_APPROVAL_V1: "https://animus.wiki/extensions/guarded-approval/v1", MEDIA_TYPE_CARD: "application/vnd.animus.card+json", MEDIA_TYPE_UI_TEMPLATE: "application/vnd.animus.ui-template+json", MEDIA_TYPE_HTML_WIDGET_REF: "application/vnd.animus.html-widget-ref+json" });
+const H = Object.freeze({ "content-type": "application/json" });
+const enc = encodeURIComponent, V1 = "/api/v1", isArr = Array.isArray;
+const jInit = (m, b) => ({ method: m, headers: H, body: JSON.stringify(b) });
+const errText = (d, fb) => d.detail || d.error?.message || (typeof d.error === "string" ? d.error : "") || fb;
+const safe = async (fn, fb) => { try { return await fn(); } catch (e) { return typeof fb === "function" ? fb(e) : fb; } };
+const getJson = (u) => safe(async () => { const r = await fetch(u); return r.ok ? r.json().catch(() => null) : null; }, null);
 export const LONG_TASK_TIMEOUT_MS = 300_000;
-
-export async function fetchWithTimeout(url, init = {}, timeoutMs = LONG_TASK_TIMEOUT_MS) {
-  const externalSignal = init.signal;
-  if (typeof AbortController === "undefined") return fetch(url, init);
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs) : null;
-  const onAbort = () => controller.abort();
-  if (externalSignal) {
-    if (externalSignal.aborted) controller.abort();
-    else externalSignal.addEventListener("abort", onAbort, { once: true });
-  }
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } catch (err) {
-    if (timedOut) {
-      const e = new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
-      e.name = "TimeoutError";
-      throw e;
-    }
-    throw err;
-  } finally {
-    if (timer !== null) clearTimeout(timer);
-    if (externalSignal) externalSignal.removeEventListener("abort", onAbort);
-  }
+export async function fetchWithTimeout(url, init = {}, ms = LONG_TASK_TIMEOUT_MS) {
+const ext = init.signal;
+if (typeof AbortController === "undefined") return fetch(url, init);
+const c = new AbortController();
+let to = false;
+const t = ms > 0 ? setTimeout(() => { to = true; c.abort(); }, ms) : null;
+const ab = () => c.abort();
+if (ext) ext.aborted ? ab() : ext.addEventListener("abort", ab, { once: true });
+try { return await fetch(url, { ...init, signal: c.signal }); }
+catch (e) { if (to) { const x = new Error(`Request timed out after ${Math.round(ms / 1000)}s`); x.name = "TimeoutError"; throw x; } throw e; }
+finally { if (t !== null) clearTimeout(t); if (ext) ext.removeEventListener("abort", ab); }
 }
-
-async function postJson(url, payload = {}, opts = null) {
-  const init = {
-    method: "POST",
-    headers: JSON_HEADERS,
-    body: JSON.stringify(payload),
-    ...(opts?.signal ? { signal: opts.signal } : {}),
-  };
-  const res = opts ? await fetchWithTimeout(url, init, opts.timeoutMs ?? LONG_TASK_TIMEOUT_MS) : await fetch(url, init);
-  const data = await res.json().catch(() => ({}));
-  return { ok: res.ok, status: res.status, data };
+async function postJson(url, p = {}, o = null) {
+const init = { ...jInit("POST", p), ...(o?.signal ? { signal: o.signal } : {}) };
+const r = o ? await fetchWithTimeout(url, init, o.timeoutMs ?? LONG_TASK_TIMEOUT_MS) : await fetch(url, init);
+return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) };
 }
-
-async function getJsonOrNull(url) {
-  try {
-    const res = await fetch(url);
-    return res.ok ? await res.json().catch(() => null) : null;
-  } catch {
-    return null;
-  }
-}
-
-export const fetchPreferences = () => getJsonOrNull("/api/v1/preferences");
-
-export async function patchPreferences(patch) {
-  try {
-    const res = await fetch("/api/v1/preferences", { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(patch) });
-    return res.ok ? await res.json() : null;
-  } catch {
-    return null;
-  }
-}
-
+export const fetchPreferences = () => getJson(`${V1}/preferences`);
+export const patchPreferences = (p) => safe(async () => { const r = await fetch(`${V1}/preferences`, jInit("PATCH", p)); return r.ok ? r.json() : null; }, null);
 export async function fetchFleetAndAcl() {
-  const [hRes, aclRes] = await Promise.all([fetch("/api/v1/harnesses"), fetch("/api/v1/acl")]);
-  if (!hRes.ok) {
-    const err = await hRes.json().catch(() => ({}));
-    return {
-      ok: false,
-      status: hRes.status,
-      error: err.detail || err.error?.message || (typeof err.error === "string" ? err.error : "") || hRes.statusText || "Failed to load fleet",
-    };
-  }
-  const hData = await hRes.json();
-  const aclData = aclRes.ok ? await aclRes.json() : { rules: [] };
-  return { ok: true, harnesses: hData.harnesses || [], aclRules: aclData.rules || [] };
+const [h, a] = await Promise.all([fetch(`${V1}/harnesses`), fetch(`${V1}/acl`)]);
+if (!h.ok) return { ok: false, status: h.status, error: errText(await h.json().catch(() => ({})), h.statusText || "Failed to load fleet") };
+return { ok: true, harnesses: (await h.json()).harnesses || [], aclRules: a.ok ? (await a.json()).rules || [] : [] };
 }
-
-export async function fetchMeshHosts() {
-  try {
-    const res = await fetch("/api/v1/mesh/hosts");
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) return { ok: false, status: res.status, hosts: [], error: data.detail || data.error?.message || res.statusText || "Failed to load hosts" };
-    return { ok: true, status: res.status, hosts: Array.isArray(data.hosts) ? data.hosts : [] };
-  } catch (err) {
-    return { ok: false, status: 0, hosts: [], error: err instanceof Error ? err.message : "" };
-  }
+export const fetchMeshHosts = () => safe(async () => {
+const r = await fetch(`${V1}/mesh/hosts`), d = await r.json().catch(() => ({}));
+return r.ok ? { ok: true, status: r.status, hosts: isArr(d.hosts) ? d.hosts : [] } : { ok: false, status: r.status, hosts: [], error: errText(d, r.statusText || "Failed to load hosts") };
+}, (e) => ({ ok: false, status: 0, hosts: [], error: e instanceof Error ? e.message : "" }));
+export const fetchSessions = async () => { const d = await getJson(`${V1}/sessions`); return d ? { ok: true, status: 200, sessions: isArr(d.sessions) ? d.sessions : [] } : { ok: false, status: 0, sessions: [] }; };
+export const createRemoteSession = (p = {}) => safe(() => postJson(`${V1}/sessions`, p), (e) => ({ ok: false, status: 0, data: { detail: e instanceof Error ? e.message : "" } }));
+export const deleteRemoteSession = (id) => safe(async () => { const r = await fetch(`${V1}/sessions/${enc(id)}`, { method: "DELETE" }); return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) }; }, { ok: false, status: 0, data: {} });
+export const postSessionPrompt = (id, p, o = {}) => postJson(`${V1}/sessions/${enc(id)}/prompt`, p, o);
+export const postSessionCancel = (id) => safe(() => postJson(`${V1}/sessions/${enc(id)}/cancel`, {}), { ok: false, status: 0, data: {} });
+export const postSessionRollover = (id, p = {}) => postJson(`${V1}/sessions/${enc(id)}/rollover`, p);
+export async function fetchWorkspaceChanges(id) {
+const d = await getJson(`${V1}/workspace/changes${id ? `?sessionId=${enc(id)}` : ""}`);
+if (!d || typeof d !== "object") return null;
+const raw = isArr(d.files) ? d.files : isArr(d.changes) ? d.changes : isArr(d.modifiedFiles) ? d.modifiedFiles : [];
+return {
+branch: d.branch || d.head || "",
+clean: Boolean(d.clean ?? !raw.length),
+files: raw.map((f) => ({ path: String(f.path || f.file || ""), status: String(f.status || f.kind || "M").toUpperCase().slice(0, 2), additions: Number(f.additions ?? f.added ?? 0), deletions: Number(f.deletions ?? f.removed ?? 0), diff: f.diff || f.patch || "", expanded: false })),
+};
 }
-
-export async function fetchSessions() {
-  const data = await getJsonOrNull("/api/v1/sessions");
-  return data ? { ok: true, status: 200, sessions: Array.isArray(data.sessions) ? data.sessions : [] } : { ok: false, status: 0, sessions: [] };
+export const fetchDaemonApprovals = async () => { const d = await getJson(`${V1}/approvals`); return d && isArr(d.approvals) ? d.approvals : null; };
+export const postDaemonApprovalDecision = (id, decision, reason, diffSha256) => postJson(`${V1}/approvals/${enc(id)}/decide`, { decision, reason: reason || undefined, diffSha256: diffSha256 || "" });
+export const fetchHarnessApprovals = async (h) => { const d = await getJson(`${V1}/harnesses/${enc(h)}/approvals`); return d ? d.approvals || [] : null; };
+export const postApprovalDecision = (h, id, decision, reason) => postJson(`${V1}/harnesses/${enc(h)}/approvals/${enc(id)}/decide`, { decision, reason: reason || undefined });
+export const postOpsControl = (h, p) => fetch(`${V1}/harnesses/${enc(h)}/ops`, jInit("POST", p));
+export const postA2aStreamingMessage = (h, text) => fetch(`/a2a/${enc(h)}/message:stream`, {
+method: "POST",
+headers: { "content-type": A2A_CLIENT_CONSTANTS.MEDIA_TYPE, "A2A-Version": A2A_CLIENT_CONSTANTS.WIRE_VERSION, "A2A-Extensions": `${A2A_CLIENT_CONSTANTS.EXT_GENUI_V1},${A2A_CLIENT_CONSTANTS.EXT_GUARDED_APPROVAL_V1}` },
+body: JSON.stringify({ tenant: h, message: { messageId: crypto.randomUUID(), role: "ROLE_USER", parts: [{ text, mediaType: "text/plain" }] } }),
+});
+export const postA2aFederate = (sourceHarnessId, targetHarnessId, prompt) => fetch(`${V1}/a2a/federate`, jInit("POST", { sourceHarnessId, targetHarnessId, prompt }));
+export const postCreateEnrollment = (channel, suggestedId) => postJson(`${V1}/harnesses/enrollments`, { channel, suggestedId });
+export const fetchHostAgents = async (h) => { const d = await getJson(`/api/hosts/${enc(h)}/agents`); return d && isArr(d.agents) ? d.agents : null; };
+export const postMeshDispatch = (p, o = {}) => postJson("/api/mesh/dispatch", p, o);
+export const postMeshSessionAction = (h, id, a, p = {}, o = {}) => postJson(`/api/mesh/sessions/${enc(h)}/${enc(id)}/${enc(a)}`, p, o);
+export const postMeshHotReload = (h, p = {}) => postJson(`/api/mesh/hosts/${enc(h)}/hot-reload`, p);
+export const fetchNoemaTopology = async () => { const r = await fetch("/api/noema/topology"); return { ok: r.ok, status: r.status, data: await r.json().catch(() => null) }; };
+export const postNoemaSpawn = (p = {}) => postJson("/api/noema/loci/spawn", p);
+export const postNoemaPromote = (id, p = {}) => postJson(`/api/noema/loci/${enc(id)}/promote`, p);
+export const postNoemaRetire = (id, p = {}) => postJson(`/api/noema/loci/${enc(id)}/retire`, p);
+export const postNoemaMitosis = (p = {}) => postJson("/api/noema/mitosis", p);
+export function openDaemonEventsSse(cb = {}) {
+if (typeof EventSource === "undefined") return null;
+let closed = false;
+const es = new EventSource(`${V1}/events`), on = (e, fn) => es.addEventListener(e, fn);
+on("open", () => { if (!closed) cb.onOpen?.(); });
+on("message", (ev) => { if (!closed && ev.data && ev.data !== "keepalive") try { cb.onEvent?.(JSON.parse(ev.data)); } catch {} });
+on("resync_required", (ev) => { if (!closed) { let p = {}; if (ev?.data) try { p = JSON.parse(ev.data); } catch {} cb.onResync?.(p); } });
+on("error", () => { if (!closed) cb.onError?.(); });
+return { close() { closed = true; es.close(); } };
 }
-
-export async function createRemoteSession(payload = {}) {
-  try {
-    return await postJson("/api/v1/sessions", payload);
-  } catch (err) {
-    return { ok: false, status: 0, data: { detail: err instanceof Error ? err.message : "" } };
-  }
+export async function consumeSseResponse(res, onFrame, onRawJson) {
+const rd = res.body?.getReader();
+if (!rd) return;
+const dec = new TextDecoder();
+let buf = "", i;
+for (;;) {
+const { done, value } = await rd.read();
+if (done) break;
+buf += dec.decode(value, { stream: true });
+while ((i = buf.indexOf("\n\n")) !== -1) {
+const ls = buf.slice(0, i).split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim());
+buf = buf.slice(i + 2);
+if (!ls.length) continue;
+const s = ls.join("\n");
+onRawJson?.(s);
+try { const f = JSON.parse(s); onFrame?.(f.result || f); } catch {}
 }
-
-export async function deleteRemoteSession(sessionId) {
-  try {
-    const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
-    return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
-  } catch {
-    return { ok: false, status: 0, data: {} };
-  }
 }
-
-export const postSessionPrompt = (sessionId, payload, opts = {}) =>
-  postJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/prompt`, payload, opts);
-
-export async function postSessionCancel(sessionId) {
-  try {
-    return await postJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/cancel`, {});
-  } catch {
-    return { ok: false, status: 0, data: {} };
-  }
 }
-
-export async function fetchWorkspaceChanges(sessionId) {
-  const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
-  const data = await getJsonOrNull(`/api/v1/workspace/changes${q}`);
-  if (!data || typeof data !== "object") return null;
-  const raw = Array.isArray(data.files) ? data.files : Array.isArray(data.changes) ? data.changes : Array.isArray(data.modifiedFiles) ? data.modifiedFiles : [];
-  return {
-    branch: data.branch || data.head || "",
-    clean: Boolean(data.clean ?? raw.length === 0),
-    files: raw.map((f) => ({
-      path: String(f.path || f.file || ""),
-      status: String(f.status || f.kind || "M").toUpperCase().slice(0, 2),
-      additions: Number(f.additions ?? f.added ?? 0),
-      deletions: Number(f.deletions ?? f.removed ?? 0),
-      diff: f.diff || f.patch || "",
-      expanded: false,
-    })),
-  };
-}
-
-export async function fetchDaemonApprovals() {
-  const data = await getJsonOrNull("/api/v1/approvals");
-  return data && Array.isArray(data.approvals) ? data.approvals : null;
-}
-
-export const postDaemonApprovalDecision = (approvalId, decision, reason, diffSha256) =>
-  postJson(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
-    decision,
-    reason: reason || undefined,
-    diffSha256: diffSha256 || "",
-  });
-
-export async function fetchHarnessApprovals(harnessId) {
-  const data = await getJsonOrNull(`/api/v1/harnesses/${encodeURIComponent(harnessId)}/approvals`);
-  return data ? data.approvals || [] : null;
-}
-
-export const postApprovalDecision = (harnessId, approvalId, decision, reason) =>
-  postJson(`/api/v1/harnesses/${encodeURIComponent(harnessId)}/approvals/${encodeURIComponent(approvalId)}/decide`, {
-    decision,
-    reason: reason || undefined,
-  });
-
-export const postOpsControl = (harnessId, payload) =>
-  fetch(`/api/v1/harnesses/${encodeURIComponent(harnessId)}/ops`, {
-    method: "POST",
-    headers: JSON_HEADERS,
-    body: JSON.stringify(payload),
-  });
-
-export const postA2aStreamingMessage = (harnessId, text) =>
-  fetch(`/a2a/${encodeURIComponent(harnessId)}/message:stream`, {
-    method: "POST",
-    headers: {
-      "content-type": A2A_CLIENT_CONSTANTS.MEDIA_TYPE,
-      "A2A-Version": A2A_CLIENT_CONSTANTS.WIRE_VERSION,
-      "A2A-Extensions": `${A2A_CLIENT_CONSTANTS.EXT_GENUI_V1},${A2A_CLIENT_CONSTANTS.EXT_GUARDED_APPROVAL_V1}`,
-    },
-    body: JSON.stringify({
-      tenant: harnessId,
-      message: { messageId: crypto.randomUUID(), role: "ROLE_USER", parts: [{ text, mediaType: "text/plain" }] },
-    }),
-  });
-
-export const postA2aFederate = (sourceHarnessId, targetHarnessId, prompt) =>
-  fetch("/api/v1/a2a/federate", {
-    method: "POST",
-    headers: JSON_HEADERS,
-    body: JSON.stringify({ sourceHarnessId, targetHarnessId, prompt }),
-  });
-
-export const postCreateEnrollment = (channel, suggestedId) =>
-  postJson("/api/v1/harnesses/enrollments", { channel, suggestedId });
-
-export async function fetchHostAgents(hostId) {
-  const data = await getJsonOrNull(`/api/hosts/${encodeURIComponent(hostId)}/agents`);
-  return data && Array.isArray(data.agents) ? data.agents : null;
-}
-
-export const postMeshDispatch = (payload, opts = {}) => postJson("/api/mesh/dispatch", payload, opts);
-
-export const postMeshSessionAction = (hostId, sessionId, action, payload = {}, opts = {}) =>
-  postJson(`/api/mesh/sessions/${encodeURIComponent(hostId)}/${encodeURIComponent(sessionId)}/${encodeURIComponent(action)}`, payload, opts);
-
-export const postMeshHotReload = (hostId, payload = {}) =>
-  postJson(`/api/mesh/hosts/${encodeURIComponent(hostId)}/hot-reload`, payload);
-
-export async function fetchNoemaTopology() {
-  const res = await fetch("/api/noema/topology");
-  const data = await res.json().catch(() => null);
-  return { ok: res.ok, status: res.status, data };
-}
-
-export const postNoemaSpawn = (payload = {}) => postJson("/api/noema/loci/spawn", payload);
-export const postNoemaPromote = (id, payload = {}) => postJson(`/api/noema/loci/${encodeURIComponent(id)}/promote`, payload);
-export const postNoemaRetire = (id, payload = {}) => postJson(`/api/noema/loci/${encodeURIComponent(id)}/retire`, payload);
-export const postNoemaMitosis = (payload = {}) => postJson("/api/noema/mitosis", payload);
-
-export function openDaemonEventsSse(callbacks = {}) {
-  if (typeof EventSource === "undefined") return null;
-  let closed = false;
-  const es = new EventSource("/api/v1/events");
-  es.addEventListener("open", () => { if (!closed) callbacks.onOpen?.(); });
-  es.addEventListener("message", (ev) => {
-    if (closed || !ev.data || ev.data === "keepalive") return;
-    try { callbacks.onEvent?.(JSON.parse(ev.data)); } catch { /* ignore */ }
-  });
-  es.addEventListener("error", () => { if (!closed) callbacks.onError?.(); });
-  return { close() { closed = true; es.close(); } };
-}
-
-export async function consumeSseResponse(response, onFrame, onRawJson) {
-  const reader = response.body?.getReader();
-  if (!reader) return;
-  const decoder = new TextDecoder();
-  let buf = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    let idx;
-    while ((idx = buf.indexOf("\n\n")) !== -1) {
-      const rawBlock = buf.slice(0, idx);
-      buf = buf.slice(idx + 2);
-      const dataLines = rawBlock.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim());
-      if (dataLines.length === 0) continue;
-      const jsonStr = dataLines.join("\n");
-      onRawJson?.(jsonStr);
-      try {
-        const frame = JSON.parse(jsonStr);
-        onFrame?.(frame.result || frame);
-      } catch { /* ignore */ }
-    }
-  }
-}
-
-export async function openHarnessWebSocket(harnessId, callbacks) {
-  const res = await fetch("/api/v1/ws-ticket", {
-    method: "POST",
-    headers: JSON_HEADERS,
-    body: JSON.stringify({ targetScope: `harness:${harnessId}` }),
-  });
-  if (!res.ok) { callbacks.onAuthError?.(); return null; }
-  const { ticket } = await res.json();
-  const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${proto}//${location.host}/api/v1/harnesses/${encodeURIComponent(harnessId)}/ws`, [
-    "animus-v1",
-    `animus-ticket.${ticket}`,
-  ]);
-  let closed = false;
-  const pingTimer = setInterval(() => {
-    if (!closed && ws.readyState === WebSocket.OPEN) ws.send("ping");
-  }, WS_PING_INTERVAL_MS);
-  const cleanup = () => { closed = true; clearInterval(pingTimer); };
-  ws.addEventListener("open", () => { if (!closed) callbacks.onOpen?.(harnessId); });
-  ws.addEventListener("close", () => { const wasActive = !closed; cleanup(); if (wasActive) callbacks.onClose?.(harnessId); });
-  ws.addEventListener("message", (ev) => {
-    if (closed || ev.data === "pong") return;
-    try { callbacks.onFrame?.(harnessId, JSON.parse(ev.data)); } catch { /* ignore */ }
-  });
-  return {
-    harnessId,
-    close() {
-      cleanup();
-      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close();
-    },
-  };
+export async function openHarnessWebSocket(hId, cb = {}) {
+let ws;
+try {
+const r = await fetch(`${V1}/ws-ticket`, jInit("POST", { targetScope: `harness:${hId}` }));
+if (!r.ok) { cb.onAuthError?.(); return null; }
+const { ticket } = await r.json();
+if (!ticket || typeof WebSocket === "undefined") throw new Error("WebSocket unavailable");
+const proto = typeof location !== "undefined" && location.protocol === "https:" ? "wss:" : "ws:";
+ws = new WebSocket(`${proto}//${typeof location !== "undefined" ? location.host : "localhost"}${V1}/harnesses/${enc(hId)}/ws`, ["animus-v1", `animus-ticket.${ticket}`]);
+} catch (err) { cb.onError?.(err); return null; }
+let closed = false;
+const ping = setInterval(() => { if (!closed && ws.readyState === WebSocket.OPEN) ws.send("ping"); }, 25_000);
+const done = () => { closed = true; clearInterval(ping); };
+const on = (e, fn) => ws.addEventListener(e, fn);
+on("open", () => { if (!closed) cb.onOpen?.(hId); });
+on("error", (ev) => { if (!closed) cb.onError?.(ev); });
+on("close", () => { const a = !closed; done(); if (a) cb.onClose?.(hId); });
+on("message", (ev) => { if (!closed && ev.data !== "pong") try { cb.onFrame?.(hId, JSON.parse(ev.data)); } catch {} });
+return { harnessId: hId, close() { done(); if (ws.readyState < 2) ws.close(); } };
 }
