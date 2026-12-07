@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
 import {
@@ -16,6 +17,93 @@ import { APP_SPA_CSP } from "../src/worker/security/headers.ts";
 import { createTestEnv } from "./harness.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
+const PUBLIC_DIR = resolve(REPO_ROOT, "web/app/public");
+const SHARED_DIR = resolve(REPO_ROOT, "web/shared");
+const DIST_DIR = resolve(REPO_ROOT, "web/app/dist");
+const DIST_CRITICAL_FILES = [
+  "api.js",
+  "store.js",
+  "genui.js",
+  "controllers/fleet-runtime.js",
+  "views/chat.js",
+  "views/mesh.js",
+  "views/workbench.js",
+];
+const DIST_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function latestMtimeMs(dir: string): number {
+  let latest = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = resolve(dir, entry.name);
+    if (entry.isDirectory()) {
+      const sub = latestMtimeMs(full);
+      if (sub > latest) latest = sub;
+    } else {
+      const m = statSync(full).mtimeMs;
+      if (m > latest) latest = m;
+    }
+  }
+  return latest;
+}
+
+function isDistFresh(): boolean {
+  try {
+    let oldestDist = Number.POSITIVE_INFINITY;
+    for (const rel of DIST_CRITICAL_FILES) {
+      const full = resolve(DIST_DIR, rel);
+      if (!existsSync(full)) return false;
+      const m = statSync(full).mtimeMs;
+      if (m < oldestDist) oldestDist = m;
+    }
+    if (!Number.isFinite(oldestDist)) return false;
+    if (latestMtimeMs(PUBLIC_DIR) > oldestDist) return false;
+    if (existsSync(SHARED_DIR) && latestMtimeMs(SHARED_DIR) > oldestDist) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ensureDistBuilt(): void {
+  const lockKey = Buffer.from(DIST_DIR).toString("hex").slice(-16);
+  const lockPath = resolve(tmpdir(), `animus-web-app-dist-${lockKey}.lock`);
+  const deadline = Date.now() + 35_000;
+  let fd: number | null = null;
+  while (fd === null) {
+    try {
+      fd = openSync(lockPath, "wx");
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "EEXIST") throw err;
+      try {
+        if (Date.now() - statSync(lockPath).mtimeMs > 30_000) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for dist build lock: ${lockPath}`);
+      }
+      Atomics.wait(DIST_SLEEP_BUF, 0, 0, 50);
+    }
+  }
+  try {
+    if (!isDistFresh()) {
+      execFileSync(process.execPath, [resolve(REPO_ROOT, "web/app/scripts/build.mjs")], {
+        cwd: resolve(REPO_ROOT, "web/app"),
+        stdio: "pipe",
+      });
+    }
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {}
+    try {
+      unlinkSync(lockPath);
+    } catch {}
+  }
+}
 
 test("Tier 1 CardSchema matches crates/animus-protocol/src/genui.rs all 7 snake_case block variants", () => {
   const card: CardSchema = {
@@ -255,14 +343,7 @@ test("scripts/deploy-cf.mjs config generation, JSONC parsing, zero-pollution & -
 });
 
 test("SPA Tier 2 delegated window.message listener zero-leak & incremental append-only chat rendering", async () => {
-  // Ensure dist/ is built so browser modules (dist/genui.js, dist/views/chat.js) can be imported directly
-  const distGenuiPath = resolve(REPO_ROOT, "web/app/dist/genui.js");
-  if (!existsSync(distGenuiPath)) {
-    execFileSync(process.execPath, [resolve(REPO_ROOT, "web/app/scripts/build.mjs")], {
-      cwd: resolve(REPO_ROOT, "web/app"),
-      stdio: "pipe",
-    });
-  }
+  ensureDistBuilt();
 
   // Minimal DOM + Window harness to test real SPA modules deterministically under Node 22
   class FakeElement {
