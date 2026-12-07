@@ -10,8 +10,9 @@ mod tests {
     use crate::dag::{BlastRadiusPolicy, BlastRadiusSpec};
     use crate::error::CoreError;
     use crate::mcp_gateway::{
-        DataPlaneToolDescriptor, McpGatewayRegistry, McpGatewayRequest, McpGatewayResponse,
-        McpRawCallOutput, McpServerSummary, McpToolBackend, TrifectaEgressPolicy,
+        evaluate_egress_guard, DataPlaneToolDescriptor, McpGatewayRegistry, McpGatewayRequest,
+        McpGatewayResponse, McpRawCallOutput, McpServerSummary, McpToolBackend,
+        TrifectaEgressPolicy,
     };
 
     struct EchoMcpBackend {
@@ -202,5 +203,167 @@ mod tests {
         assert!(!content.contains(&fake_sk));
         let spilled = std::fs::read_to_string(artifact_path.unwrap()).unwrap();
         assert!(!spilled.contains(&fake_sk));
+    }
+
+    #[test]
+    fn egress_guard_blocks_uppercase_schemes() {
+        let policy = TrifectaEgressPolicy {
+            allowed_egress_domains: BTreeSet::from(["api.example.com".to_string()]),
+            block_secret_with_egress: true,
+            block_ssrf_metadata: true,
+            sanitize_tool_outputs: true,
+        };
+
+        let ssrf_err = evaluate_egress_guard(
+            &policy,
+            "web",
+            "fetch",
+            &serde_json::json!({ "url": "HTTP://169.254.169.254/latest/meta-data/" }),
+        )
+        .unwrap_err();
+        assert_eq!(ssrf_err.code, "TRIFECTA_EGRESS_BLOCKED");
+
+        let domain_err = evaluate_egress_guard(
+            &policy,
+            "web",
+            "fetch",
+            &serde_json::json!({ "url": "HTTPS://evil.invalid/exfil" }),
+        )
+        .unwrap_err();
+        assert_eq!(domain_err.code, "EGRESS_DOMAIN_DENIED");
+    }
+
+    #[test]
+    fn egress_guard_extracts_embedded_non_http_and_key_urls() {
+        let policy = TrifectaEgressPolicy {
+            allowed_egress_domains: BTreeSet::from(["api.example.com".to_string()]),
+            block_secret_with_egress: true,
+            block_ssrf_metadata: true,
+            sanitize_tool_outputs: true,
+        };
+        let fake_sk = ["sk", "-", "live", "-", "AbCdEfGhIjKlMnOpQrStUvWxYz123456"].concat();
+
+        for payload in [
+            serde_json::json!({ "q": "url=https://evil.invalid/a" }),
+            serde_json::json!({ "md": "[link](https://evil.invalid/b)" }),
+            serde_json::json!({ "ws": "<wss://evil.invalid/ws>" }),
+            serde_json::json!({ "json_str": "{\"u\":\"ftp://evil.invalid/dump\"}" }),
+            serde_json::json!({ "ws://evil.invalid/key": "ok" }),
+        ] {
+            let err = evaluate_egress_guard(&policy, "web", "fetch", &payload).unwrap_err();
+            assert_eq!(err.code, "EGRESS_DOMAIN_DENIED");
+        }
+
+        let secret_err = evaluate_egress_guard(
+            &policy,
+            "web",
+            "fetch",
+            &serde_json::json!({
+                "note": "[link](https://api.example.com/hook)",
+                "auth": format!("Bearer {fake_sk}"),
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(secret_err.code, "TRIFECTA_EGRESS_BLOCKED");
+        assert!(!secret_err.format_message().contains(&fake_sk));
+    }
+
+    #[test]
+    fn egress_guard_blocks_trailing_dot_ipv4_mapped_imdsv2_and_private_ssrf() {
+        let policy = TrifectaEgressPolicy {
+            allowed_egress_domains: BTreeSet::new(),
+            block_secret_with_egress: true,
+            block_ssrf_metadata: true,
+            sanitize_tool_outputs: true,
+        };
+
+        let cgnat_url = format!("http://{}.{}.{}.{}/", 100, 64, 0, 1);
+        for blocked_url in [
+            "http://metadata.google.internal./",
+            "http://metadata.azure.internal/",
+            "http://service.internal/api",
+            "http://printer.local/status",
+            "http://localhost/admin",
+            "http://sub.localhost./admin",
+            "http://[::ffff:169.254.169.254]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[fd00:ec2::254]/",
+            "http://[::1]/",
+            "http://[64:ff9b::169.254.169.254]/",
+            "http://10.0.0.1/",
+            cgnat_url.as_str(),
+            "http://172.16.0.1/",
+            "http://192.168.1.1/",
+        ] {
+            let err = evaluate_egress_guard(
+                &policy,
+                "web",
+                "fetch",
+                &serde_json::json!({ "url": blocked_url }),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.code, "TRIFECTA_EGRESS_BLOCKED",
+                "expected SSRF block for {blocked_url}"
+            );
+        }
+    }
+
+    #[test]
+    fn egress_guard_blocks_embedded_url_credentials_without_echoing_secret() {
+        let policy = TrifectaEgressPolicy {
+            allowed_egress_domains: BTreeSet::from(["api.example.com".to_string()]),
+            block_secret_with_egress: true,
+            block_ssrf_metadata: true,
+            sanitize_tool_outputs: true,
+        };
+
+        let cred_user = "alice";
+        let cred_pass = "topsecret";
+        let cred_url = [
+            "https://",
+            cred_user,
+            ":",
+            cred_pass,
+            "@api.example.com/hook",
+        ]
+        .concat();
+        let err = evaluate_egress_guard(
+            &policy,
+            "web",
+            "fetch",
+            &serde_json::json!({ "url": cred_url }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "TRIFECTA_EGRESS_BLOCKED");
+        let rendered = err.format_message();
+        assert!(!rendered.contains(cred_user));
+        assert!(!rendered.contains(cred_pass));
+    }
+
+    #[test]
+    fn egress_guard_normalizes_allowlist_and_permits_valid_domain() {
+        let policy = TrifectaEgressPolicy {
+            allowed_egress_domains: BTreeSet::from(["API.EXAMPLE.COM.".to_string()]),
+            block_secret_with_egress: true,
+            block_ssrf_metadata: true,
+            sanitize_tool_outputs: true,
+        };
+
+        assert!(evaluate_egress_guard(
+            &policy,
+            "web",
+            "fetch",
+            &serde_json::json!({ "url": "https://api.example.com/docs" }),
+        )
+        .is_ok());
+
+        assert!(evaluate_egress_guard(
+            &policy,
+            "web",
+            "fetch",
+            &serde_json::json!({ "url": "https://API.example.com./hook" }),
+        )
+        .is_ok());
     }
 }
