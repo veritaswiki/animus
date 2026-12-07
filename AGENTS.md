@@ -21,6 +21,7 @@ cargo test --workspace                # when touching crates/
 - **Async executor hygiene**: never call `std::sync::{Mutex,RwLock}`, `std::thread::sleep`, or `std::fs::*` in async files; use `tokio::sync`, `tokio::fs`, or `tokio::task::spawn_blocking` (or annotate `// ASYNC-SYNC-OK:`).
 - **Secret zeroization**: use `zeroize` for secret-bearing types; never hand-roll `ptr::write_bytes` or bypass `Drop` with `mem::forget`/`ManuallyDrop::new`/`Box::leak`.
 - **Anti-God-File ceiling**: all new or refactored production files must stay `<= 750` LOC; never grow ratcheted files in `scripts/arch-check.sh`.
+- **Zero prose comments**: production code must contain zero human prose comments (`//`, `///`, `//!`, `/* */`, `#`); rely on self-explanatory naming, types, and structure, keeping ONLY machine-parsed compiler/L1 directives (`// SAFETY:`, `// INVARIANT:`, `// SLICE-SAFE:`, `// ASYNC-SYNC-OK:`, `@ts-*`, `SPDX`). Track `total_loc` and non-comment `code_sloc` separately during code-reduction accounting.
 
 ## Product & Runtime Red Lines
 
