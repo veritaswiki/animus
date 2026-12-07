@@ -3,6 +3,7 @@
 //! Used for Harness-to-Harness peer invocation (direct or via `app.animus.wiki/a2a/<harnessId>`)
 //! and end-to-end verification tests.
 
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use animus_protocol::a2a::{
@@ -23,6 +24,123 @@ pub const DEFAULT_A2A_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default overall request timeout for outbound A2A requests (prevents unbounded hangs).
 pub const DEFAULT_A2A_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+pub(crate) const MAX_A2A_JSON_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_A2A_SSE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
+    ip.is_link_local() || ip.is_unspecified() || ip == Ipv4Addr::new(100, 100, 100, 200)
+}
+
+fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
+    if ip.is_unspecified() {
+        return true;
+    }
+    if (ip.segments()[0] & 0xffc0) == 0xfe80 {
+        return true;
+    }
+    if ip == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254) {
+        return true;
+    }
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return is_blocked_ipv4(mapped);
+    }
+    false
+}
+
+pub(crate) fn validate_outbound_http_url(raw: &str) -> Result<reqwest::Url, DaemonError> {
+    let parsed = reqwest::Url::parse(raw)
+        .map_err(|e| DaemonError::BadRequest(format!("invalid outbound URL: {e}")))?;
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(DaemonError::SecurityViolation(
+            "outbound URL must not contain embedded credentials".to_string(),
+        ));
+    }
+
+    if parsed.fragment().is_some() {
+        return Err(DaemonError::BadRequest(
+            "outbound URL must not contain a fragment".to_string(),
+        ));
+    }
+
+    let Some(host) = parsed.host() else {
+        return Err(DaemonError::BadRequest(
+            "outbound URL must include a host".to_string(),
+        ));
+    };
+
+    let is_loopback = match &host {
+        url::Host::Domain(domain) => {
+            let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
+            if normalized.is_empty()
+                || normalized == "metadata.google.internal"
+                || normalized == "metadata.goog"
+                || normalized.ends_with(".metadata.google.internal")
+                || normalized.ends_with(".metadata.goog")
+            {
+                return Err(DaemonError::SecurityViolation(format!(
+                    "blocked metadata or invalid outbound host '{domain}'"
+                )));
+            }
+            normalized == "localhost"
+        }
+        url::Host::Ipv4(ip) => {
+            if is_blocked_ipv4(*ip) {
+                return Err(DaemonError::SecurityViolation(format!(
+                    "blocked outbound IP address '{ip}'"
+                )));
+            }
+            *ip == Ipv4Addr::LOCALHOST
+        }
+        url::Host::Ipv6(ip) => {
+            if is_blocked_ipv6(*ip) {
+                return Err(DaemonError::SecurityViolation(format!(
+                    "blocked outbound IP address '{ip}'"
+                )));
+            }
+            *ip == Ipv6Addr::LOCALHOST
+        }
+    };
+
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" if is_loopback => Ok(parsed),
+        "http" => Err(DaemonError::SecurityViolation(
+            "plaintext http outbound URL is only allowed for loopback hosts".to_string(),
+        )),
+        scheme => Err(DaemonError::SecurityViolation(format!(
+            "unsupported outbound URL scheme '{scheme}'"
+        ))),
+    }
+}
+
+pub(crate) async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, DaemonError> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(DaemonError::BadRequest(format!(
+                "response body exceeds maximum allowed size of {max_bytes} bytes"
+            )));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| DaemonError::Internal(format!("failed to read response body: {e}")))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(DaemonError::BadRequest(format!(
+                "response body exceeds maximum allowed size of {max_bytes} bytes"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
 /// Typed Google A2A `v1.0.1` client supporting Discovery, JSON-RPC 2.0, HTTP+JSON, and SSE streaming.
 #[derive(Clone)]
 pub struct A2aClient {
@@ -42,10 +160,17 @@ impl A2aClient {
     /// and `.no_proxy()` parity across `animus-core` / `animus-cli`.
     pub fn new() -> Self {
         Self::with_timeouts(DEFAULT_A2A_CONNECT_TIMEOUT, DEFAULT_A2A_REQUEST_TIMEOUT)
-            .unwrap_or_else(|_| Self {
-                http: reqwest::Client::new(),
-                identity: None,
-                extensions: Vec::new(),
+            .unwrap_or_else(|_| {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .no_proxy()
+                    .build()
+                    .unwrap_or_else(|_| reqwest::Client::new());
+                Self {
+                    http,
+                    identity: None,
+                    extensions: Vec::new(),
+                }
             })
     }
 
@@ -63,6 +188,7 @@ impl A2aClient {
         let http = reqwest::Client::builder()
             .connect_timeout(connect_timeout)
             .timeout(request_timeout)
+            .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
             .map_err(|e| DaemonError::Internal(format!("failed to build A2A HTTP client: {e}")))?;
@@ -94,10 +220,11 @@ impl A2aClient {
     pub async fn fetch_agent_card(&self, base_url: &str) -> Result<AgentCard, DaemonError> {
         let audience = base_url.trim_end_matches('/');
         let url = format!("{audience}{AGENT_CARD_WELL_KNOWN_PATH}");
+        let validated = validate_outbound_http_url(&url)?;
         let headers = self.build_headers(audience, b"", None)?;
         let resp = self
             .http
-            .get(&url)
+            .get(validated)
             .headers(headers)
             .send()
             .await
@@ -108,8 +235,8 @@ impl A2aClient {
                 resp.status()
             )));
         }
-        resp.json::<AgentCard>()
-            .await
+        let bytes = read_bounded_body(resp, MAX_A2A_JSON_RESPONSE_BYTES).await?;
+        serde_json::from_slice(&bytes)
             .map_err(|e| DaemonError::Internal(format!("AgentCard parse failed: {e}")))
     }
 
@@ -150,6 +277,7 @@ impl A2aClient {
         rpc_endpoint: &str,
         req: &SendMessageRequest,
     ) -> Result<Vec<StreamResponse>, DaemonError> {
+        let validated = validate_outbound_http_url(rpc_endpoint)?;
         let rpc = JsonRpcRequest::new(
             JsonRpcId::String(uuid::Uuid::new_v4().to_string()),
             methods::SEND_STREAMING_MESSAGE,
@@ -159,7 +287,7 @@ impl A2aClient {
         let headers = self.build_headers(rpc_endpoint, &body, Some("application/json"))?;
         let resp = self
             .http
-            .post(rpc_endpoint)
+            .post(validated)
             .headers(headers)
             .header(ACCEPT, "text/event-stream")
             .body(body)
@@ -173,9 +301,8 @@ impl A2aClient {
                 resp.status()
             )));
         }
-        let text = resp
-            .text()
-            .await
+        let bytes = read_bounded_body(resp, MAX_A2A_SSE_RESPONSE_BYTES).await?;
+        let text = String::from_utf8(bytes)
             .map_err(|e| DaemonError::Internal(format!("read SSE body failed: {e}")))?;
         parse_sse_stream_responses(&text, true)
     }
@@ -188,11 +315,12 @@ impl A2aClient {
     ) -> Result<SendMessageResponse, DaemonError> {
         let audience = base_url.trim_end_matches('/');
         let url = format!("{audience}/message:send");
+        let validated = validate_outbound_http_url(&url)?;
         let body = serde_json::to_vec(req)?;
         let headers = self.build_headers(audience, &body, Some(A2A_MEDIA_TYPE))?;
         let resp = self
             .http
-            .post(&url)
+            .post(validated)
             .headers(headers)
             .body(body)
             .send()
@@ -200,15 +328,15 @@ impl A2aClient {
             .map_err(|e| DaemonError::Internal(format!("A2A HTTP send failed: {e}")))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = read_bounded_body(resp, MAX_A2A_JSON_RESPONSE_BYTES)
+                .await
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
             return Err(DaemonError::BadRequest(format!(
                 "A2A HTTP SendMessage failed ({status}): {err_body}"
             )));
         }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| DaemonError::Internal(format!("read HTTP body failed: {e}")))?;
+        let bytes = read_bounded_body(resp, MAX_A2A_JSON_RESPONSE_BYTES).await?;
         Ok(serde_json::from_slice(&bytes)?)
     }
 
@@ -220,11 +348,12 @@ impl A2aClient {
     ) -> Result<Vec<StreamResponse>, DaemonError> {
         let audience = base_url.trim_end_matches('/');
         let url = format!("{audience}/message:stream");
+        let validated = validate_outbound_http_url(&url)?;
         let body = serde_json::to_vec(req)?;
         let headers = self.build_headers(audience, &body, Some(A2A_MEDIA_TYPE))?;
         let resp = self
             .http
-            .post(&url)
+            .post(validated)
             .headers(headers)
             .header(ACCEPT, "text/event-stream")
             .body(body)
@@ -233,14 +362,16 @@ impl A2aClient {
             .map_err(|e| DaemonError::Internal(format!("A2A HTTP stream failed: {e}")))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = read_bounded_body(resp, MAX_A2A_JSON_RESPONSE_BYTES)
+                .await
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
             return Err(DaemonError::BadRequest(format!(
                 "A2A HTTP SendStreamingMessage failed ({status}): {err_body}"
             )));
         }
-        let text = resp
-            .text()
-            .await
+        let bytes = read_bounded_body(resp, MAX_A2A_SSE_RESPONSE_BYTES).await?;
+        let text = String::from_utf8(bytes)
             .map_err(|e| DaemonError::Internal(format!("read SSE body failed: {e}")))?;
         parse_sse_stream_responses(&text, false)
     }
@@ -314,6 +445,7 @@ impl A2aClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, DaemonError> {
+        let validated = validate_outbound_http_url(rpc_endpoint)?;
         let rpc = JsonRpcRequest::new(
             JsonRpcId::String(uuid::Uuid::new_v4().to_string()),
             method,
@@ -323,16 +455,21 @@ impl A2aClient {
         let headers = self.build_headers(rpc_endpoint, &body, Some("application/json"))?;
         let resp = self
             .http
-            .post(rpc_endpoint)
+            .post(validated)
             .headers(headers)
             .body(body)
             .send()
             .await
             .map_err(|e| DaemonError::Internal(format!("A2A RPC '{method}' failed: {e}")))?;
 
-        let decoded: JsonRpcResponse = resp
-            .json()
-            .await
+        if !resp.status().is_success() {
+            return Err(DaemonError::BadRequest(format!(
+                "A2A RPC '{method}' failed with HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = read_bounded_body(resp, MAX_A2A_JSON_RESPONSE_BYTES).await?;
+        let decoded: JsonRpcResponse = serde_json::from_slice(&bytes)
             .map_err(|e| DaemonError::Internal(format!("A2A RPC decode failed: {e}")))?;
         if let Some(err) = decoded.error {
             return Err(DaemonError::BadRequest(format!(
@@ -411,4 +548,135 @@ pub fn parse_sse_stream_responses(
         }
     }
     Ok(frames)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn validate_outbound_http_url_allows_valid_and_rejects_ssrf() {
+        assert!(validate_outbound_http_url("https://peer.example.com/a2a").is_ok());
+        assert!(validate_outbound_http_url("http://127.0.0.1:17420").is_ok());
+        assert!(validate_outbound_http_url("http://localhost:17420/a2a").is_ok());
+        assert!(validate_outbound_http_url("http://[::1]:17420").is_ok());
+
+        let embedded_creds_url = format!("https://user:pass{}peer.example.com", "@");
+        let cloud_meta_v4_url = format!("https://{}/", Ipv4Addr::new(100, 100, 100, 200));
+        for blocked in [
+            "http://peer.example.com",
+            "file:///etc/passwd",
+            embedded_creds_url.as_str(),
+            "https://peer.example.com/a2a#frag",
+            "http://169.254.169.254/latest/meta-data/",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://169.254.10.20/",
+            "https://[::ffff:169.254.169.254]/",
+            "https://[fd00:ec2::254]/",
+            "https://[fe80::1]/",
+            cloud_meta_v4_url.as_str(),
+            "https://0.0.0.0/",
+            "https://[::]/",
+            "https://metadata.google.internal./",
+            "https://metadata.google.internal/",
+            "https://metadata.goog./",
+        ] {
+            assert!(
+                validate_outbound_http_url(blocked).is_err(),
+                "expected URL to be rejected: {blocked}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_agent_card_fails_closed_on_redirect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut req_buf = [0u8; 1024];
+            let _ = socket.read(&mut req_buf).await;
+            let raw = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = socket.write_all(raw.as_bytes()).await;
+        });
+
+        let client = A2aClient::new();
+        let err = client
+            .fetch_agent_card(&format!("http://{addr}"))
+            .await
+            .expect_err("302 redirect must fail closed");
+        assert!(err.to_string().contains("302"), "unexpected error: {err}");
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn read_bounded_body_and_client_reject_oversized_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut req_buf = [0u8; 1024];
+            let _ = socket.read(&mut req_buf).await;
+            let oversized_len = MAX_A2A_JSON_RESPONSE_BYTES + 1;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {oversized_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(header.as_bytes()).await;
+            let chunk = vec![b'a'; 64 * 1024];
+            let mut remaining = oversized_len;
+            while remaining > 0 {
+                let to_write = remaining.min(chunk.len());
+                if socket.write_all(&chunk[..to_write]).await.is_err() {
+                    break;
+                }
+                remaining -= to_write;
+            }
+        });
+
+        let client = A2aClient::new();
+        let err = client
+            .fetch_agent_card(&format!("http://{addr}"))
+            .await
+            .expect_err("oversized body must be rejected");
+        assert!(
+            err.to_string().contains("maximum allowed size"),
+            "unexpected error: {err}"
+        );
+        let _ = server.await;
+
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr2 = listener2.local_addr().expect("addr2");
+        let server2 = tokio::spawn(async move {
+            let (mut socket, _) = listener2.accept().await.expect("accept");
+            let mut req_buf = [0u8; 1024];
+            let _ = socket.read(&mut req_buf).await;
+            let body = "0123456789abcdef0123456789abcdef";
+            let raw = format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(raw.as_bytes()).await;
+        });
+
+        let raw_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .expect("client");
+        let resp = raw_client
+            .get(format!("http://{addr2}/chunked"))
+            .send()
+            .await
+            .expect("send");
+        let err2 = read_bounded_body(resp, 16)
+            .await
+            .expect_err("chunked body exceeding limit must fail");
+        assert!(
+            err2.to_string().contains("maximum allowed size"),
+            "unexpected error: {err2}"
+        );
+        let _ = server2.await;
+    }
 }

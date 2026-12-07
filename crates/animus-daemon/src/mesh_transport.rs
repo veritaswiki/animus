@@ -16,7 +16,9 @@ use animus_protocol::{
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-use crate::a2a_client::A2aClient;
+use crate::a2a_client::{
+    read_bounded_body, validate_outbound_http_url, A2aClient, MAX_A2A_JSON_RESPONSE_BYTES,
+};
 use crate::error::DaemonError;
 use crate::mesh::RELAY_DISPATCH_TIMEOUT_SECS;
 use crate::mesh_dispatch::dispatch_local_mesh;
@@ -150,16 +152,20 @@ pub async fn dispatch_direct_a2a_peer(
                 peer.host_id
             ))
         })?;
+    validate_outbound_http_url(endpoint)?;
 
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(RELAY_DISPATCH_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .build()
         .map_err(|e| DaemonError::Internal(format!("mesh HTTP client error: {e}")))?;
 
     let (target_url, body_json) = if is_session_control {
         let sid = req.session_id.as_deref().unwrap_or("default");
+        validate_mesh_path_segment("host_id", &peer.host_id)?;
+        validate_mesh_path_segment("session_id", sid)?;
         let url = format!(
             "{endpoint}/api/v1/mesh/sessions/{}/{}/{}",
             peer.host_id,
@@ -180,8 +186,9 @@ pub async fn dispatch_direct_a2a_peer(
             serde_json::to_value(req)?,
         )
     };
+    let validated_target = validate_outbound_http_url(&target_url)?;
 
-    let mut builder = http.post(&target_url).json(&body_json);
+    let mut builder = http.post(validated_target).json(&body_json);
     if let Some(tp) = traceparent {
         builder = builder.header("traceparent", tp);
     }
@@ -194,9 +201,8 @@ pub async fn dispatch_direct_a2a_peer(
     })?;
 
     if resp.status().is_success() {
-        return resp
-            .json::<MeshDispatchResponse>()
-            .await
+        let bytes = read_bounded_body(resp, MAX_A2A_JSON_RESPONSE_BYTES).await?;
+        return serde_json::from_slice::<MeshDispatchResponse>(&bytes)
             .map_err(|e| DaemonError::Internal(format!("invalid peer mesh response: {e}")));
     }
 
@@ -205,7 +211,10 @@ pub async fn dispatch_direct_a2a_peer(
     }
 
     let status_code = resp.status().as_u16();
-    let err_text = resp.text().await.unwrap_or_default();
+    let err_text = read_bounded_body(resp, MAX_A2A_JSON_RESPONSE_BYTES)
+        .await
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
     match status_code {
         400 => Err(DaemonError::BadRequest(err_text)),
         404 => Err(DaemonError::NotFound(err_text)),
@@ -302,4 +311,63 @@ async fn fallback_a2a_send_message(
         error: None,
         latency_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+fn validate_mesh_path_segment(label: &str, value: &str) -> Result<(), DaemonError> {
+    if value.is_empty()
+        || value.len() > 128
+        || value == "."
+        || value == ".."
+        || value.contains("..")
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(DaemonError::BadRequest(format!(
+            "invalid mesh path segment '{label}'"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_mesh_path_segment_allows_valid_and_rejects_traversal() {
+        let max_len = "a".repeat(128);
+        for valid in [
+            "host-1",
+            "node_01.prod",
+            "sess-abc_123.v2",
+            max_len.as_str(),
+        ] {
+            assert!(
+                validate_mesh_path_segment("host_id", valid).is_ok(),
+                "expected valid segment: {valid}"
+            );
+        }
+
+        let too_long = "a".repeat(129);
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "../etc",
+            "a..b",
+            "host/evil",
+            "host?x=1",
+            "host#frag",
+            "host name",
+            too_long.as_str(),
+        ] {
+            let err = validate_mesh_path_segment("session_id", invalid)
+                .expect_err("expected invalid segment to fail");
+            assert!(
+                matches!(err, DaemonError::BadRequest(_)),
+                "expected BadRequest for '{invalid}', got {err:?}"
+            );
+        }
+    }
 }
