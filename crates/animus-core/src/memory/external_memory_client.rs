@@ -9,8 +9,25 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::error::CoreError;
+use crate::memory::http_provider::{
+    join_endpoint_path, read_bounded_json, validate_memory_base_url, MAX_MEMORY_HTTP_BODY_BYTES,
+};
 use crate::memory::spi::MemoryRecord;
 use crate::secret_proxy::SecretStore;
+
+const MAX_MCP_SESSION_ID_BYTES: usize = 256;
+
+fn validate_mcp_session_id(raw: &str) -> Result<String, CoreError> {
+    if raw.is_empty()
+        || raw.len() > MAX_MCP_SESSION_ID_BYTES
+        || !raw.bytes().all(|b| (0x21..=0x7E).contains(&b))
+    {
+        return Err(CoreError::MemoryError(
+            "external memory mcp initialize returned invalid Mcp-Session-Id".to_string(),
+        ));
+    }
+    Ok(raw.to_string())
+}
 
 #[derive(Clone)]
 pub struct ExternalMemoryProviderConfig {
@@ -122,12 +139,10 @@ impl ExternalMemoryClient {
                 "external memory provider requires an explicit out-of-repo base_url".to_string(),
             ));
         }
-        let base_url = Url::parse(&cfg.base_url).map_err(|e| CoreError::InvalidUrl {
-            url: cfg.base_url.clone(),
-            reason: e.to_string(),
-        })?;
+        let base_url = validate_memory_base_url(&cfg.base_url)?;
         let http = reqwest::Client::builder()
             .pool_max_idle_per_host(8)
+            .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
             .map_err(|e| CoreError::HttpError(e.to_string()))?;
@@ -143,10 +158,7 @@ impl ExternalMemoryClient {
     }
 
     pub(crate) fn endpoint(&self, path: &str) -> Result<Url, CoreError> {
-        self.base_url.join(path).map_err(|e| CoreError::InvalidUrl {
-            url: format!("{}{path}", self.base_url),
-            reason: e.to_string(),
-        })
+        join_endpoint_path(&self.base_url, path)
     }
 
     fn with_auth(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -202,9 +214,7 @@ impl ExternalMemoryClient {
         if !(200..300).contains(&status) {
             return Err(self.map_status(op, status));
         }
-        resp.json()
-            .await
-            .map_err(|e| CoreError::MemoryError(format!("invalid external memory {op} JSON: {e}")))
+        read_bounded_json(resp, MAX_MEMORY_HTTP_BODY_BYTES, op).await
     }
 
     async fn ensure_mcp_session(&self) -> Result<String, CoreError> {
@@ -239,16 +249,16 @@ impl ExternalMemoryClient {
         if !(200..300).contains(&status) {
             return Err(self.map_status("mcp_initialize", status));
         }
-        let sid = resp
+        let raw_sid = resp
             .headers()
             .get("mcp-session-id")
             .and_then(|v| v.to_str().ok())
-            .map(ToOwned::to_owned)
             .ok_or_else(|| {
                 CoreError::MemoryError(
                     "external memory mcp initialize missing Mcp-Session-Id".to_string(),
                 )
             })?;
+        let sid = validate_mcp_session_id(raw_sid)?;
         *guard = Some(sid.clone());
         Ok(sid)
     }
@@ -308,9 +318,7 @@ impl ExternalMemoryClient {
                 return Err(self.map_status(tool_name, status));
             }
 
-            let body: serde_json::Value = resp.json().await.map_err(|e| {
-                CoreError::MemoryError(format!("invalid external memory mcp JSON: {e}"))
-            })?;
+            let body = read_bounded_json(resp, MAX_MEMORY_HTTP_BODY_BYTES, tool_name).await?;
             if let Some(err) = body.get("error") {
                 let code = err.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
                 let msg = err

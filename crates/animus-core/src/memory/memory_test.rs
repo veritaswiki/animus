@@ -520,4 +520,298 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn http_memory_provider_debug_redacts_bearer_secret() {
+        let secret = ["tok", "_live_debug_", "leak_check_9981"].concat();
+        let cfg = MemoryProviderConfig {
+            id: "debug-redact-test".to_string(),
+            kind: MemoryProviderKind::HttpMemory,
+            endpoint: "https://mem.example.com/tenant-a".to_string(),
+            max_active_rules: Some(4),
+            session_start_max_bytes: Some(2048),
+            read_only: true,
+            extra: BTreeMap::from([(
+                "auth_token".to_string(),
+                serde_json::Value::String(secret.clone()),
+            )]),
+        };
+        let provider = HttpMemoryProvider::from_config(
+            &cfg,
+            &VarlockProxyConfig::default(),
+            &SecretStore::default(),
+        )
+        .unwrap();
+        let dbg = format!("{provider:?}");
+        assert!(!dbg.contains(&secret));
+        assert!(dbg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn http_memory_provider_rejects_ssrf_credentials_plaintext_remote_and_path_overrides() {
+        let bad_endpoints = [
+            "http://169.254.169.254",
+            "https://169.254.169.254/latest",
+            "https://metadata.google.internal",
+            "https://metadata.google.internal.",
+            "https://metadata.goog",
+            "https://metadata.azure.internal",
+            "https://metadata",
+            "https://[::ffff:169.254.169.254]",
+            "https://[fe80::1]",
+            "https://[fd00:ec2::254]",
+            "https://u:p@example.com",
+            "http://mem.example.com",
+            "file:///etc/passwd",
+            "ftp://127.0.0.1:8080",
+        ];
+        for endpoint in bad_endpoints {
+            let cfg = MemoryProviderConfig {
+                id: "bad-url".to_string(),
+                kind: MemoryProviderKind::HttpMemory,
+                endpoint: endpoint.to_string(),
+                max_active_rules: None,
+                session_start_max_bytes: None,
+                read_only: true,
+                extra: BTreeMap::new(),
+            };
+            assert!(
+                HttpMemoryProvider::from_config(
+                    &cfg,
+                    &VarlockProxyConfig::default(),
+                    &SecretStore::default(),
+                )
+                .is_err(),
+                "expected endpoint to be rejected: {endpoint}"
+            );
+        }
+
+        let bad_paths = [
+            "https://evil.example/p",
+            "http://169.254.169.254/latest/meta-data",
+            "//evil.example/p",
+            "../etc",
+            "/v1/../secret",
+            "/recall?foo=bar",
+            "/recall#frag",
+            "/recall\\bad",
+            "/recall\r\nX-Injected: 1",
+            "",
+        ];
+        for bad_path in bad_paths {
+            let cfg = MemoryProviderConfig {
+                id: "bad-path".to_string(),
+                kind: MemoryProviderKind::HttpMemory,
+                endpoint: "https://mem.example.com/tenant-a".to_string(),
+                max_active_rules: None,
+                session_start_max_bytes: None,
+                read_only: true,
+                extra: BTreeMap::from([(
+                    "recall_path".to_string(),
+                    serde_json::Value::String(bad_path.to_string()),
+                )]),
+            };
+            assert!(
+                HttpMemoryProvider::from_config(
+                    &cfg,
+                    &VarlockProxyConfig::default(),
+                    &SecretStore::default(),
+                )
+                .is_err(),
+                "expected recall_path to be rejected: {bad_path:?}"
+            );
+        }
+
+        for good_endpoint in [
+            "https://mem.example.com/tenant-a",
+            "http://localhost:8080/sub",
+            "http://127.0.0.1:8080/sub",
+            "http://[::1]:8080/sub",
+        ] {
+            let cfg = MemoryProviderConfig {
+                id: "good-url".to_string(),
+                kind: MemoryProviderKind::HttpMemory,
+                endpoint: good_endpoint.to_string(),
+                max_active_rules: None,
+                session_start_max_bytes: None,
+                read_only: true,
+                extra: BTreeMap::new(),
+            };
+            assert!(
+                HttpMemoryProvider::from_config(
+                    &cfg,
+                    &VarlockProxyConfig::default(),
+                    &SecretStore::default(),
+                )
+                .is_ok(),
+                "expected endpoint to be accepted: {good_endpoint}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn http_memory_provider_preserves_subpath_blocks_redirects_bounds_body_and_enforces_first_record_budget(
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let redirect_hits = Arc::new(AtomicUsize::new(0));
+        let redirect_hits_srv = redirect_hits.clone();
+
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let redirect_hits_conn = redirect_hits_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    if first_line.starts_with("GET /redirect-target")
+                        || first_line.starts_with("POST /redirect-target")
+                    {
+                        redirect_hits_conn.fetch_add(1, Ordering::SeqCst);
+                        let body = r#"{"ok":true}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("GET /tenant/v2/health") {
+                        let body = r#"{"ok":true}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("POST /tenant/v2/recall") {
+                        let now = Utc::now().to_rfc3339();
+                        let huge_content = "x".repeat(2048);
+                        let body = format!(
+                            r#"{{"memories":[{{"id":"m-big","title":"Oversized Title Record","content":"{huge_content}","confidence":0.9,"tags":[],"created_at":"{now}"}}]}}"#
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("POST /tenant/v2/redirect-recall") {
+                        let resp = format!(
+                            "HTTP/1.1 302 Found\r\nLocation: http://{addr}/redirect-target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("POST /tenant/v2/oversized-recall") {
+                        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"memories\":\"";
+                        let _ = sock.write_all(header.as_bytes()).await;
+                        let chunk = vec![b'a'; 64 * 1024];
+                        for _ in 0..70 {
+                            if sock.write_all(&chunk).await.is_err() {
+                                break;
+                            }
+                        }
+                        let _ = sock.write_all(b"\"}").await;
+                    } else {
+                        let body = r#"{"error":"wrong path"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        let cfg = MemoryProviderConfig {
+            id: "subpath-test".to_string(),
+            kind: MemoryProviderKind::HttpMemory,
+            endpoint: format!("http://{addr}/tenant/v2"),
+            max_active_rules: Some(5),
+            session_start_max_bytes: Some(2048),
+            read_only: true,
+            extra: BTreeMap::new(),
+        };
+        let provider = HttpMemoryProvider::from_config(
+            &cfg,
+            &VarlockProxyConfig::default(),
+            &SecretStore::default(),
+        )
+        .unwrap();
+        assert!(provider.health().await.unwrap().healthy);
+
+        let recalled = provider
+            .recall(&MemoryQuery {
+                text: "budget".to_string(),
+                space_id: None,
+                limit: 5,
+                max_bytes: Some(64),
+            })
+            .await
+            .unwrap();
+        assert_eq!(recalled.len(), 1);
+        assert!(recalled[0].title.len() + recalled[0].content.len() <= 64);
+
+        let tight = provider
+            .recall(&MemoryQuery {
+                text: "budget-tight".to_string(),
+                space_id: None,
+                limit: 5,
+                max_bytes: Some(8),
+            })
+            .await
+            .unwrap();
+        assert_eq!(tight.len(), 1);
+        assert!(tight[0].title.len() + tight[0].content.len() <= 8);
+        assert!(tight[0].content.is_empty());
+
+        let redirect_cfg = MemoryProviderConfig {
+            extra: BTreeMap::from([(
+                "recall_path".to_string(),
+                serde_json::Value::String("/redirect-recall".to_string()),
+            )]),
+            ..cfg.clone()
+        };
+        let redirect_provider = HttpMemoryProvider::from_config(
+            &redirect_cfg,
+            &VarlockProxyConfig::default(),
+            &SecretStore::default(),
+        )
+        .unwrap();
+        let redirect_err = redirect_provider
+            .recall(&MemoryQuery {
+                text: "redirect".to_string(),
+                space_id: None,
+                limit: 5,
+                max_bytes: Some(128),
+            })
+            .await;
+        assert!(redirect_err.is_err());
+        assert_eq!(redirect_hits.load(Ordering::SeqCst), 0);
+
+        let oversized_cfg = MemoryProviderConfig {
+            extra: BTreeMap::from([(
+                "recall_path".to_string(),
+                serde_json::Value::String("/oversized-recall".to_string()),
+            )]),
+            ..cfg
+        };
+        let oversized_provider = HttpMemoryProvider::from_config(
+            &oversized_cfg,
+            &VarlockProxyConfig::default(),
+            &SecretStore::default(),
+        )
+        .unwrap();
+        let oversized_err = oversized_provider
+            .recall(&MemoryQuery {
+                text: "oom".to_string(),
+                space_id: None,
+                limit: 5,
+                max_bytes: Some(128),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(oversized_err, CoreError::MemoryError(_)));
+    }
 }

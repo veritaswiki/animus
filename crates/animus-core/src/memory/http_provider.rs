@@ -1,7 +1,6 @@
-//! External HTTP [`MemoryProvider`] adapter configured strictly from out-of-repo `config.toml`
-//! (zero hardcoded hosts, ports, or retired dialects).
-
 use std::collections::BTreeMap;
+use std::fmt;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use animus_protocol::security::{sha256_hex, truncate_utf8_bytes};
@@ -9,7 +8,8 @@ use animus_protocol::{
     AttentionFrameSlot, MemoryProviderConfig, MemorySlotKind, VarlockProxyConfig,
 };
 use async_trait::async_trait;
-use url::Url;
+use url::{Host, Url};
+use zeroize::Zeroizing;
 
 use crate::ai_memory::{build_active_goal_slot, compile_attention_frame};
 use crate::error::CoreError;
@@ -20,7 +20,186 @@ use crate::memory::spi::{
 };
 use crate::secret_proxy::SecretStore;
 
-/// REST path dialect for out-of-repo external HTTP memory services.
+pub(crate) const MAX_MEMORY_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+pub(crate) fn validate_memory_base_url(raw: &str) -> Result<Url, CoreError> {
+    let url = Url::parse(raw).map_err(|e| CoreError::InvalidUrl {
+        url: raw.to_string(),
+        reason: e.to_string(),
+    })?;
+    let scheme = url.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err(CoreError::InvalidUrl {
+            url: raw.to_string(),
+            reason: format!("unsupported URL scheme '{scheme}'; only http and https are allowed"),
+        });
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(CoreError::InvalidUrl {
+            url: raw.to_string(),
+            reason: "embedded URL credentials are not allowed".to_string(),
+        });
+    }
+    let is_explicit_loopback = match url.host() {
+        None => {
+            return Err(CoreError::InvalidUrl {
+                url: raw.to_string(),
+                reason: "URL must specify a host".to_string(),
+            });
+        }
+        Some(Host::Domain(domain)) => {
+            let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
+            if normalized.is_empty() {
+                return Err(CoreError::InvalidUrl {
+                    url: raw.to_string(),
+                    reason: "URL host must not be empty".to_string(),
+                });
+            }
+            if matches!(
+                normalized.as_str(),
+                "metadata.google.internal"
+                    | "metadata.goog"
+                    | "metadata.azure.internal"
+                    | "metadata"
+            ) {
+                return Err(CoreError::InvalidUrl {
+                    url: raw.to_string(),
+                    reason: "cloud metadata host is blocked".to_string(),
+                });
+            }
+            normalized == "localhost"
+        }
+        Some(Host::Ipv4(v4)) => {
+            if v4.is_link_local() {
+                return Err(CoreError::InvalidUrl {
+                    url: raw.to_string(),
+                    reason: "link-local IPv4 host is blocked".to_string(),
+                });
+            }
+            v4 == Ipv4Addr::LOCALHOST
+        }
+        Some(Host::Ipv6(v6)) => {
+            if is_blocked_ipv6(v6) {
+                return Err(CoreError::InvalidUrl {
+                    url: raw.to_string(),
+                    reason: "link-local or metadata IPv6 host is blocked".to_string(),
+                });
+            }
+            v6 == Ipv6Addr::LOCALHOST
+        }
+    };
+    if scheme == "http" && !is_explicit_loopback {
+        return Err(CoreError::InvalidUrl {
+            url: raw.to_string(),
+            reason: "plaintext http:// is only allowed for explicit loopback hosts (localhost, 127.0.0.1, ::1)".to_string(),
+        });
+    }
+    Ok(url)
+}
+
+fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        if v4.is_link_local() {
+            return true;
+        }
+    }
+    let segs = v6.segments();
+    if (segs[0] & 0xffc0) == 0xfe80 {
+        return true;
+    }
+    v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+}
+
+pub(crate) fn validate_relative_endpoint_path(path: &str) -> Result<&str, CoreError> {
+    if path.trim().is_empty() {
+        return Err(CoreError::InvalidUrl {
+            url: path.to_string(),
+            reason: "endpoint path must not be empty".to_string(),
+        });
+    }
+    if path.contains("://") || path.starts_with("//") {
+        return Err(CoreError::InvalidUrl {
+            url: path.to_string(),
+            reason: "endpoint path must be relative and must not specify a scheme or authority"
+                .to_string(),
+        });
+    }
+    if path
+        .chars()
+        .any(|c| matches!(c, '\r' | '\n' | '\0' | '?' | '#' | '\\') || c.is_control())
+    {
+        return Err(CoreError::InvalidUrl {
+            url: path.to_string(),
+            reason: "endpoint path contains forbidden characters".to_string(),
+        });
+    }
+    if path.split('/').any(|seg| seg == "..") {
+        return Err(CoreError::InvalidUrl {
+            url: path.to_string(),
+            reason: "endpoint path must not contain '..' segments".to_string(),
+        });
+    }
+    Ok(path)
+}
+
+pub(crate) fn join_endpoint_path(base_url: &Url, path: &str) -> Result<Url, CoreError> {
+    let validated = validate_relative_endpoint_path(path)?;
+    let mut joined = base_url.clone();
+    let base_path = base_url.path().trim_end_matches('/');
+    let rel_path = validated.trim_start_matches('/');
+    let combined = if base_path.is_empty() {
+        format!("/{rel_path}")
+    } else if rel_path.is_empty() {
+        base_path.to_string()
+    } else {
+        format!("{base_path}/{rel_path}")
+    };
+    joined.set_path(&combined);
+    if joined.scheme() != base_url.scheme()
+        || joined.host_str() != base_url.host_str()
+        || joined.port_or_known_default() != base_url.port_or_known_default()
+    {
+        return Err(CoreError::InvalidUrl {
+            url: joined.to_string(),
+            reason: "endpoint path altered base_url origin".to_string(),
+        });
+    }
+    Ok(joined)
+}
+
+pub(crate) async fn read_bounded_json(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    op: &str,
+) -> Result<serde_json::Value, CoreError> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(CoreError::MemoryError(format!(
+                "{op} response body exceeds maximum size of {max_bytes} bytes"
+            )));
+        }
+    }
+    let initial_cap = resp
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .map_or(0, |len| len.min(max_bytes));
+    let mut buf = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| CoreError::MemoryError(format!("failed reading {op} response body: {e}")))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(CoreError::MemoryError(format!(
+                "{op} response body exceeds maximum size of {max_bytes} bytes"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf)
+        .map_err(|e| CoreError::MemoryError(format!("invalid {op} JSON: {e}")))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMemoryDialect {
     GenericRest,
@@ -48,8 +227,7 @@ impl HttpMemoryDialect {
     }
 }
 
-/// External HTTP [`MemoryProvider`] configured strictly from out-of-repo `config.toml`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpMemoryProvider {
     config: MemoryProviderConfig,
     base_url: Url,
@@ -59,12 +237,31 @@ pub struct HttpMemoryProvider {
     write_path: String,
     deref_path: Option<String>,
     feedback_path: Option<String>,
-    auth_header: Option<String>,
+    auth_header: Option<Zeroizing<String>>,
     http: reqwest::Client,
 }
 
+impl fmt::Debug for HttpMemoryProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpMemoryProvider")
+            .field("provider_id", &self.config.id)
+            .field("base_url", &self.base_url.as_str())
+            .field("dialect", &self.dialect)
+            .field("health_path", &self.health_path)
+            .field("recall_path", &self.recall_path)
+            .field("write_path", &self.write_path)
+            .field("deref_path", &self.deref_path)
+            .field("feedback_path", &self.feedback_path)
+            .field(
+                "auth_header",
+                &self.auth_header.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("read_only", &self.config.read_only)
+            .finish()
+    }
+}
+
 impl HttpMemoryProvider {
-    /// Builds an [`HttpMemoryProvider`] from an out-of-repo [`MemoryProviderConfig`].
     pub fn from_config(
         config: &MemoryProviderConfig,
         varlock_cfg: &VarlockProxyConfig,
@@ -76,10 +273,7 @@ impl HttpMemoryProvider {
                 config.id
             )));
         }
-        let base_url = Url::parse(&config.endpoint).map_err(|e| CoreError::InvalidUrl {
-            url: config.endpoint.clone(),
-            reason: e.to_string(),
-        })?;
+        let base_url = validate_memory_base_url(&config.endpoint)?;
         let dialect = HttpMemoryDialect::from_extra(&config.extra);
         let (default_health, default_recall, default_write) = dialect.paths();
 
@@ -92,10 +286,23 @@ impl HttpMemoryProvider {
         let deref_path = extra_str(&config.extra, "deref_path");
         let feedback_path = extra_str(&config.extra, "feedback_path");
 
+        validate_relative_endpoint_path(&health_path)?;
+        validate_relative_endpoint_path(&recall_path)?;
+        validate_relative_endpoint_path(&write_path)?;
+        if let Some(ref p) = deref_path {
+            validate_relative_endpoint_path(p)?;
+        }
+        if let Some(ref p) = feedback_path {
+            validate_relative_endpoint_path(p)?;
+        }
+
         let auth_header = if let Some(raw_token) = extra_str(&config.extra, "auth_token") {
             match secret_store.resolve_placeholder(varlock_cfg, &raw_token)? {
-                Some(secret) => Some(format!("Bearer {}", secret.expose_for_boundary_signing())),
-                None => Some(format!("Bearer {raw_token}")),
+                Some(secret) => Some(Zeroizing::new(format!(
+                    "Bearer {}",
+                    secret.expose_for_boundary_signing()
+                ))),
+                None => Some(Zeroizing::new(format!("Bearer {raw_token}"))),
             }
         } else {
             None
@@ -103,6 +310,7 @@ impl HttpMemoryProvider {
 
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
             .map_err(|e| CoreError::HttpError(e.to_string()))?;
@@ -121,21 +329,17 @@ impl HttpMemoryProvider {
         })
     }
 
-    /// Configured REST dialect.
     pub const fn dialect(&self) -> HttpMemoryDialect {
         self.dialect
     }
 
     fn endpoint_url(&self, path: &str) -> Result<Url, CoreError> {
-        self.base_url.join(path).map_err(|e| CoreError::InvalidUrl {
-            url: format!("{}{path}", self.base_url),
-            reason: e.to_string(),
-        })
+        join_endpoint_path(&self.base_url, path)
     }
 
     fn with_auth(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match &self.auth_header {
-            Some(h) => builder.header("Authorization", h),
+            Some(h) => builder.header("Authorization", h.as_str()),
             None => builder,
         }
     }
@@ -280,10 +484,7 @@ impl MemoryProvider for HttpMemoryProvider {
                 resp.status()
             )));
         }
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| CoreError::MemoryError(format!("invalid recall JSON: {e}")))?;
+        let body = read_bounded_json(resp, MAX_MEMORY_HTTP_BODY_BYTES, "recall").await?;
 
         let items_val = if body.is_array() {
             body
@@ -303,12 +504,22 @@ impl MemoryProvider for HttpMemoryProvider {
         if let Some(max_b) = byte_budget {
             let mut used = 0usize;
             let mut bounded = Vec::new();
-            for rec in records {
+            for mut rec in records {
                 let cost = rec.title.len().saturating_add(rec.content.len());
-                if used.saturating_add(cost) > max_b && !bounded.is_empty() {
-                    break;
+                if used.saturating_add(cost) > max_b {
+                    if !bounded.is_empty() {
+                        break;
+                    }
+                    if rec.title.len() > max_b {
+                        rec.title = truncate_utf8_bytes(&rec.title, max_b).to_string();
+                        rec.content.clear();
+                    } else {
+                        let rem = max_b.saturating_sub(rec.title.len());
+                        rec.content = truncate_utf8_bytes(&rec.content, rem).to_string();
+                    }
                 }
-                used = used.saturating_add(cost);
+                let final_cost = rec.title.len().saturating_add(rec.content.len());
+                used = used.saturating_add(final_cost);
                 bounded.push(rec);
             }
             records = bounded;
@@ -340,10 +551,7 @@ impl MemoryProvider for HttpMemoryProvider {
                 resp.status()
             )));
         }
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| CoreError::MemoryError(format!("invalid deref JSON: {e}")))?;
+        let body = read_bounded_json(resp, MAX_MEMORY_HTTP_BODY_BYTES, "deref").await?;
         let raw = body
             .get("content")
             .and_then(|v| v.as_str())
@@ -398,10 +606,7 @@ impl MemoryProvider for HttpMemoryProvider {
                 resp.status()
             )));
         }
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .unwrap_or_else(|_| serde_json::json!({"id": "accepted"}));
+        let body = read_bounded_json(resp, MAX_MEMORY_HTTP_BODY_BYTES, "write").await?;
         let record_id = body
             .get("id")
             .and_then(|v| v.as_str())
