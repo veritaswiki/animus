@@ -1,8 +1,5 @@
-//! Relay authentication and Varlock security boundary configuration.
-
 use serde::{Deserialize, Serialize};
 
-/// `[a2a]` Google A2A multi-harness interop & outbound relay settings.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct A2aRelayConfig {
@@ -10,7 +7,6 @@ pub struct A2aRelayConfig {
     pub agent_name: String,
     pub agent_description: String,
     pub relay_url: String,
-    /// Varlock placeholder reference (e.g. `@secret:animus_relay_token`).
     pub relay_auth_token: String,
     pub reconnect_backoff_ms: u64,
 }
@@ -40,14 +36,12 @@ impl std::fmt::Debug for A2aRelayConfig {
     }
 }
 
-/// `[security]` section wrapping Varlock placeholder credential proxying.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct SecurityConfig {
     pub varlock: VarlockProxyConfig,
 }
 
-/// Varlock-style `@secret:<name>` credential boundary policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VarlockProxyConfig {
@@ -68,13 +62,40 @@ impl Default for VarlockProxyConfig {
     }
 }
 
+fn is_safe_route_path(path: &str) -> bool {
+    if !path.starts_with('/')
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|seg| seg == "..")
+    {
+        return false;
+    }
+    let path_lc = path.to_ascii_lowercase();
+    !(path_lc.contains("%2e")
+        || path_lc.contains("%2f")
+        || path_lc.contains("%5c")
+        || path_lc.contains("%00"))
+}
+
+fn path_matches_segment_prefix(path: &str, path_prefix: &str) -> bool {
+    if path_prefix == "/" {
+        return true;
+    }
+    let norm_prefix = path_prefix.trim_end_matches('/');
+    if norm_prefix.is_empty() || !norm_prefix.starts_with('/') {
+        return false;
+    }
+    path == norm_prefix
+        || path
+            .strip_prefix(norm_prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 impl VarlockProxyConfig {
-    /// Returns `true` if `value` is a Varlock placeholder reference.
     pub fn is_placeholder(&self, value: &str) -> bool {
         self.extract_secret_name(value).is_some()
     }
 
-    /// Extracts `<name>` from `<placeholder_prefix><name>` when non-empty.
     pub fn extract_secret_name<'a>(&self, value: &'a str) -> Option<&'a str> {
         let rest = value.strip_prefix(&self.placeholder_prefix)?;
         if rest.is_empty() || rest.chars().any(char::is_whitespace) {
@@ -84,7 +105,6 @@ impl VarlockProxyConfig {
         }
     }
 
-    /// Checks whether a secret placeholder may be substituted at `(domain, path, method)`.
     pub fn is_route_allowed(
         &self,
         secret_name: &str,
@@ -95,12 +115,17 @@ impl VarlockProxyConfig {
         if !self.enabled {
             return false;
         }
-        let domain_lc = domain.to_ascii_lowercase();
+        let norm_domain = domain.trim_end_matches('.');
+        if norm_domain.is_empty() || !is_safe_route_path(path) {
+            return false;
+        }
         let method_uc = method.to_ascii_uppercase();
         self.allowed_routes.iter().any(|route| {
-            route.secret_name == secret_name
-                && route.domain.eq_ignore_ascii_case(&domain_lc)
-                && path.starts_with(&route.path_prefix)
+            let norm_route_domain = route.domain.trim_end_matches('.');
+            !norm_route_domain.is_empty()
+                && route.secret_name == secret_name
+                && norm_route_domain.eq_ignore_ascii_case(norm_domain)
+                && path_matches_segment_prefix(path, &route.path_prefix)
                 && route
                     .methods
                     .iter()
@@ -109,11 +134,75 @@ impl VarlockProxyConfig {
     }
 }
 
-/// Single `(domain, path_prefix, methods)` allowlist entry for Varlock secret substitution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VarlockRoute {
     pub secret_name: String,
     pub domain: String,
     pub path_prefix: String,
     pub methods: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_config(path_prefix: &str) -> VarlockProxyConfig {
+        VarlockProxyConfig {
+            enabled: true,
+            placeholder_prefix: "@secret:".to_string(),
+            scrub_env: true,
+            allowed_routes: vec![VarlockRoute {
+                secret_name: "repo_tok".to_string(),
+                domain: "api.example.com".to_string(),
+                path_prefix: path_prefix.to_string(),
+                methods: vec!["GET".to_string(), "POST".to_string()],
+            }],
+        }
+    }
+
+    #[test]
+    fn route_matching_enforces_segment_boundaries_and_rejects_traversal() {
+        let cfg = sample_config("/v1/repos");
+
+        assert!(cfg.is_route_allowed("repo_tok", "api.example.com", "/v1/repos", "GET"));
+        assert!(cfg.is_route_allowed("repo_tok", "api.example.com", "/v1/repos/123", "GET"));
+        assert!(cfg.is_route_allowed("repo_tok", "API.EXAMPLE.COM.", "/v1/repos/123", "post"));
+
+        assert!(!cfg.is_route_allowed(
+            "repo_tok",
+            "api.example.com",
+            "/v1/repos-evil/delete",
+            "GET"
+        ));
+        assert!(!cfg.is_route_allowed(
+            "repo_tok",
+            "api.example.com",
+            "/v1/repos/%2e%2e/admin",
+            "GET"
+        ));
+        assert!(!cfg.is_route_allowed(
+            "repo_tok",
+            "api.example.com",
+            "/v1/repos/%2E%2E/admin",
+            "GET"
+        ));
+        assert!(!cfg.is_route_allowed("repo_tok", "api.example.com", "/v1/repos/%2fadmin", "GET"));
+        assert!(!cfg.is_route_allowed("repo_tok", "api.example.com", "/v1/repos/%5cadmin", "GET"));
+        assert!(!cfg.is_route_allowed("repo_tok", "api.example.com", "/v1/repos/%00admin", "GET"));
+        assert!(!cfg.is_route_allowed("repo_tok", "api.example.com", "/v1/repos\\admin", "GET"));
+        assert!(!cfg.is_route_allowed("repo_tok", "api.example.com", "/v1/repos/../admin", "GET"));
+        assert!(!cfg.is_route_allowed("repo_tok", "api.example.com", "/v1/repos/\nadmin", "GET"));
+        assert!(!cfg.is_route_allowed("repo_tok", "api.example.com", "v1/repos", "GET"));
+        assert!(!cfg.is_route_allowed("repo_tok", "", "/v1/repos", "GET"));
+        assert!(!cfg.is_route_allowed("repo_tok", "...", "/v1/repos", "GET"));
+    }
+
+    #[test]
+    fn root_prefix_allows_any_valid_slash_path() {
+        let cfg = sample_config("/");
+        assert!(cfg.is_route_allowed("repo_tok", "api.example.com", "/", "GET"));
+        assert!(cfg.is_route_allowed("repo_tok", "api.example.com", "/v2/items/42", "GET"));
+        assert!(!cfg.is_route_allowed("repo_tok", "api.example.com", "/../secret", "GET"));
+        assert!(!cfg.is_route_allowed("repo_tok", "api.example.com", "/%2e%2e/secret", "GET"));
+    }
 }
