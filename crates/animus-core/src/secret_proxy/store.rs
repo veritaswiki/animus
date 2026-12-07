@@ -1,19 +1,21 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 
 use animus_protocol::security::{scrub_env, ENV_SECRET_PREFIX};
 use animus_protocol::VarlockProxyConfig;
 use tokio::process::Command as TokioCommand;
+use zeroize::Zeroizing;
 
 use crate::error::CoreError;
-use crate::fs_util::verify_private_file_mode;
+use crate::fs_util::FILE_MODE_PRIVATE;
 use crate::profile::ensure_outside_repo;
 
-/// Wrapper around resolved secret material whose [`Debug`] and [`Display`] always redact
-/// and whose raw bytes are zeroized on drop.
+pub(super) const MAX_VAULT_FILE_BYTES: usize = 512 * 1024;
+
 #[derive(Clone, PartialEq, Eq, zeroize::ZeroizeOnDrop)]
 pub struct SecretValue {
     name: String,
@@ -21,7 +23,6 @@ pub struct SecretValue {
 }
 
 impl SecretValue {
-    /// Creates a new redacted-on-format secret wrapper.
     pub fn new(name: impl Into<String>, raw: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -29,12 +30,10 @@ impl SecretValue {
         }
     }
 
-    /// Logical secret name (e.g. `animus_relay_token`).
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Explicit accessor for boundary signing only; never log this value.
     pub fn expose_for_boundary_signing(&self) -> &str {
         &self.raw
     }
@@ -52,12 +51,10 @@ impl fmt::Display for SecretValue {
     }
 }
 
-/// Out-of-repo credential store resolving `@secret:<name>` from a `0600` vault TOML file and/or
-/// `ANIMUS_SECRET_<UPPER_NAME>` environment variables. NEVER reads in-repo `.env` files.
 #[derive(Clone, Default)]
 pub struct SecretStore {
     vault_path: Option<PathBuf>,
-    entries: BTreeMap<String, String>,
+    entries: BTreeMap<String, Zeroizing<String>>,
     allow_env_fallback: bool,
 }
 
@@ -72,10 +69,25 @@ impl fmt::Debug for SecretStore {
     }
 }
 
+fn verify_vault_metadata_mode(path: &Path, meta: &fs::Metadata) -> Result<(), CoreError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(CoreError::PermissionViolation {
+                path: path.display().to_string(),
+                actual: mode,
+                expected: FILE_MODE_PRIVATE,
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, meta);
+    Ok(())
+}
+
 impl SecretStore {
-    /// Loads secrets from an out-of-repo `0600` TOML vault (`key = "value"`).
-    ///
-    /// Refuses vault files located inside a git repository or readable by group/others on Unix.
     pub fn from_vault_file(
         vault_path: impl AsRef<Path>,
         allow_env_fallback: bool,
@@ -84,17 +96,74 @@ impl SecretStore {
         ensure_outside_repo(path, None)?;
 
         let mut entries = BTreeMap::new();
-        if path.exists() {
-            verify_private_file_mode(path)?;
-            let raw = fs::read_to_string(path)?;
-            if !raw.trim().is_empty() {
-                let table: BTreeMap<String, toml::Value> = toml::from_str(&raw)?;
-                for (k, v) in table {
-                    if let Some(s) = v.as_str() {
-                        entries.insert(k, s.to_string());
+        match fs::symlink_metadata(path) {
+            Ok(sym_meta) => {
+                if sym_meta.file_type().is_symlink() {
+                    return Err(CoreError::SecretProviderError(format!(
+                        "refusing to read symlink vault file '{}'",
+                        path.display()
+                    )));
+                }
+                let mut file = fs::File::open(path)?;
+                let meta = file.metadata()?;
+                if !meta.is_file() {
+                    return Err(CoreError::SecretProviderError(format!(
+                        "vault path '{}' is not a regular file",
+                        path.display()
+                    )));
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if sym_meta.dev() != meta.dev() || sym_meta.ino() != meta.ino() {
+                        return Err(CoreError::SecretProviderError(format!(
+                            "vault file '{}' changed during open",
+                            path.display()
+                        )));
+                    }
+                }
+                verify_vault_metadata_mode(path, &meta)?;
+
+                let mut buf = Zeroizing::new(Vec::new());
+                let mut chunk = Zeroizing::new([0u8; 8192]);
+                loop {
+                    let n = file.read(chunk.as_mut_slice())?;
+                    if n == 0 {
+                        break;
+                    }
+                    if buf.len().saturating_add(n) > MAX_VAULT_FILE_BYTES {
+                        return Err(CoreError::SecretProviderError(format!(
+                            "vault file '{}' exceeded {} byte cap",
+                            path.display(),
+                            MAX_VAULT_FILE_BYTES
+                        )));
+                    }
+                    if let Some(slice) = chunk.get(..n) {
+                        buf.extend_from_slice(slice);
+                    }
+                }
+
+                let raw = Zeroizing::new(
+                    std::str::from_utf8(buf.as_slice())
+                        .map_err(|_| {
+                            CoreError::SecretProviderError(format!(
+                                "vault file '{}' is not valid UTF-8",
+                                path.display()
+                            ))
+                        })?
+                        .to_string(),
+                );
+                if !raw.trim().is_empty() {
+                    let table: BTreeMap<String, toml::Value> = toml::from_str(&raw)?;
+                    for (k, v) in table {
+                        if let Some(s) = v.as_str() {
+                            entries.insert(k, Zeroizing::new(s.to_string()));
+                        }
                     }
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(CoreError::Io(e)),
         }
 
         Ok(Self {
@@ -104,24 +173,24 @@ impl SecretStore {
         })
     }
 
-    /// Creates an in-memory secret store (primarily for isolated tests and injected runtimes).
     pub fn from_map(entries: BTreeMap<String, String>, allow_env_fallback: bool) -> Self {
         Self {
             vault_path: None,
-            entries,
+            entries: entries
+                .into_iter()
+                .map(|(k, v)| (k, Zeroizing::new(v)))
+                .collect(),
             allow_env_fallback,
         }
     }
 
-    /// Vault file path if backed by disk.
     pub fn vault_path(&self) -> Option<&Path> {
         self.vault_path.as_deref()
     }
 
-    /// Resolves a secret by logical name (without `@secret:` prefix).
     pub fn resolve_name(&self, secret_name: &str) -> Result<SecretValue, CoreError> {
         if let Some(val) = self.entries.get(secret_name) {
-            return Ok(SecretValue::new(secret_name, val.clone()));
+            return Ok(SecretValue::new(secret_name, val.as_str()));
         }
         if self.allow_env_fallback {
             let env_key = format!(
@@ -146,7 +215,6 @@ impl SecretStore {
         Err(CoreError::SecretNotFound(secret_name.to_string()))
     }
 
-    /// Resolves a Varlock placeholder string (`@secret:<name>`) or returns `Ok(None)` if not a placeholder.
     pub fn resolve_placeholder(
         &self,
         cfg: &VarlockProxyConfig,
@@ -159,9 +227,6 @@ impl SecretStore {
     }
 }
 
-/// Builds a minimal sanitized environment map (`SCRUB_ENV`) for ACP/tool child processes.
-///
-/// Delegates to canonical [`animus_protocol::security::scrub_env`].
 pub fn build_scrubbed_env<I>(source_env: I, extra_allowlist: &[&str]) -> BTreeMap<String, String>
 where
     I: IntoIterator<Item = (String, String)>,
@@ -169,14 +234,12 @@ where
     scrub_env(source_env, extra_allowlist, &BTreeMap::new())
 }
 
-/// Applies `SCRUB_ENV` to a standard blocking [`std::process::Command`].
 pub fn apply_scrubbed_env(cmd: &mut StdCommand, extra_allowlist: &[&str]) {
     let clean = build_scrubbed_env(std::env::vars(), extra_allowlist);
     cmd.env_clear();
     cmd.envs(clean);
 }
 
-/// Applies `SCRUB_ENV` to an async [`tokio::process::Command`].
 pub fn apply_scrubbed_tokio_env(cmd: &mut TokioCommand, extra_allowlist: &[&str]) {
     let clean = build_scrubbed_env(std::env::vars(), extra_allowlist);
     cmd.env_clear();

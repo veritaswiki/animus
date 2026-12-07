@@ -5,7 +5,10 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    use super::super::external_cli_provider::MAX_CLI_SECRET_BYTES;
+    use super::super::local_provider::{parse_dotenv_key, MAX_SECRET_FILE_BYTES};
     use super::super::redaction::{percent_encode_basic, percent_encode_basic_lower};
+    use super::super::store::MAX_VAULT_FILE_BYTES;
     use super::super::*;
     use crate::error::CoreError;
     use crate::profile::write_private_file;
@@ -13,6 +16,7 @@ mod tests {
     use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
     use base64::Engine as _;
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     #[test]
     fn scrub_env_strips_secrets_and_preserves_safe_baseline() {
@@ -391,6 +395,169 @@ mod tests {
             for hv in resp_headers.values() {
                 assert!(!hv.contains(needle), "header leaked variant: {needle}");
             }
+        }
+    }
+
+    #[test]
+    fn local_provider_debug_redacts_env_override_values() {
+        let synthetic_val = ["synth", "_override_", "val_884422"].concat();
+        let provider =
+            LocalEnvFileSecretProvider::default().with_env_overrides(BTreeMap::from([(
+                "SYNTH_ENV_KEY".to_string(),
+                synthetic_val.clone(),
+            )]));
+        let dbg = format!("{provider:?}");
+        assert!(dbg.contains("SYNTH_ENV_KEY"));
+        assert!(!dbg.contains(&synthetic_val));
+    }
+
+    #[tokio::test]
+    async fn dotenv_parser_skips_malformed_lines_and_resolves_subsequent_keys() {
+        let expected = ["synth", "_dotenv_", "tok_773311"].concat();
+        let content = format!(
+            "# comment\nMALFORMED_LINE_WITHOUT_EQUALS\n  another bad line\nexport TARGET_KEY=\"{expected}\"\n"
+        );
+        assert_eq!(
+            parse_dotenv_key(&content, "TARGET_KEY").as_deref(),
+            Some(expected.as_str())
+        );
+
+        let dir = tempdir().unwrap();
+        let env_path = dir.path().join("creds.env");
+        write_private_file(&env_path, &content).unwrap();
+
+        let provider = LocalEnvFileSecretProvider::default();
+        let uri = format!("file:{}#env:TARGET_KEY", env_path.display());
+        let LeaseOutcome::Granted(lease) =
+            provider.resolve_lease(&uri, "dotenv-test").await.unwrap()
+        else {
+            panic!("expected Granted lease");
+        };
+        assert_eq!(lease.expose_for_boundary(), expected);
+    }
+
+    #[tokio::test]
+    async fn resolve_file_and_vault_reject_oversized_non_0600_and_symlink_files() {
+        let dir = tempdir().unwrap();
+        let provider = LocalEnvFileSecretProvider::default();
+
+        let oversized_secret = dir.path().join("oversized.txt");
+        let big_secret_payload = "a".repeat(MAX_SECRET_FILE_BYTES + 16);
+        write_private_file(&oversized_secret, &big_secret_payload).unwrap();
+        let big_uri = format!("file:{}", oversized_secret.display());
+        let big_err = provider
+            .resolve_lease(&big_uri, "cap-test")
+            .await
+            .unwrap_err();
+        assert!(matches!(big_err, CoreError::SecretProviderError(_)));
+
+        let oversized_vault = dir.path().join("oversized_vault.toml");
+        let big_vault_payload = format!("k = \"{}\"\n", "b".repeat(MAX_VAULT_FILE_BYTES + 16));
+        write_private_file(&oversized_vault, &big_vault_payload).unwrap();
+        let big_vault_err = SecretStore::from_vault_file(&oversized_vault, false).unwrap_err();
+        assert!(matches!(big_vault_err, CoreError::SecretProviderError(_)));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+
+            let target = dir.path().join("real_secret.txt");
+            let synth_tok = ["synth", "_file_", "tok_551199"].concat();
+            write_private_file(&target, &synth_tok).unwrap();
+
+            let link = dir.path().join("link_secret.txt");
+            symlink(&target, &link).unwrap();
+            let link_uri = format!("file:{}", link.display());
+            let link_err = provider
+                .resolve_lease(&link_uri, "symlink-test")
+                .await
+                .unwrap_err();
+            assert!(matches!(link_err, CoreError::SecretProviderError(_)));
+
+            let vault_target = dir.path().join("real_vault.toml");
+            write_private_file(&vault_target, &format!("tok = \"{synth_tok}\"\n")).unwrap();
+            let vault_link = dir.path().join("link_vault.toml");
+            symlink(&vault_target, &vault_link).unwrap();
+            let vault_link_err = SecretStore::from_vault_file(&vault_link, false).unwrap_err();
+            assert!(matches!(vault_link_err, CoreError::SecretProviderError(_)));
+
+            std::fs::set_permissions(&vault_target, std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+            let perm_err = SecretStore::from_vault_file(&vault_target, false).unwrap_err();
+            assert!(matches!(perm_err, CoreError::PermissionViolation { .. }));
+
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let file_perm_uri = format!("file:{}", target.display());
+            let file_perm_err = provider
+                .resolve_lease(&file_perm_uri, "perm-test")
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                file_perm_err,
+                CoreError::PermissionViolation { .. }
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn external_cli_rejects_bitwarden_flag_injection_and_oversized_output() {
+        let bw = ExternalCliSecretProvider::bitwarden(Duration::from_secs(2));
+        let flag_ref = SecretRef::Bitwarden {
+            item: "--session".to_string(),
+            field: "password".to_string(),
+        };
+        assert!(matches!(
+            bw.build_allowlisted_argv(&flag_ref),
+            Err(CoreError::SecretProviderError(_))
+        ));
+        assert!(matches!(
+            bw.resolve_lease("bw://-flag/password", "flag-test").await,
+            Err(CoreError::SecretProviderError(_))
+        ));
+
+        let valid_bw = SecretRef::Bitwarden {
+            item: "prod-item".to_string(),
+            field: "password".to_string(),
+        };
+        let argv = bw.build_allowlisted_argv(&valid_bw).unwrap();
+        assert_eq!(argv, vec!["get", "password", "--", "prod-item"]);
+
+        let op = ExternalCliSecretProvider::one_password(Duration::from_secs(2));
+        let bad_op = SecretRef::OnePassword {
+            vault: "Dev Vault".to_string(),
+            item: "Item".to_string(),
+            field: "token".to_string(),
+        };
+        assert!(matches!(
+            op.build_allowlisted_argv(&bad_op),
+            Err(CoreError::SecretProviderError(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let bin_dir = tempdir().unwrap();
+            let flood_bin = bin_dir.path().join("mock-bw-flood");
+            let overshot_bytes = MAX_CLI_SECRET_BYTES + 4096;
+            std::fs::write(
+                &flood_bin,
+                format!(
+                    "#!/bin/sh\ndd if=/dev/zero bs=1024 count={} 2>/dev/null | tr '\\0' 'x'\n",
+                    overshot_bytes / 1024
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&flood_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+            let flood_provider = ExternalCliSecretProvider::bitwarden(Duration::from_secs(5))
+                .with_executable(&flood_bin)
+                .unwrap();
+            let err = flood_provider
+                .resolve_lease("bw://prod-item/password", "oversized-cli")
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::SecretProviderError(_)));
         }
     }
 }
