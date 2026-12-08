@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,7 +21,70 @@ use super::types::{
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Persistent dual-speed self-evolution engine stored under `<profile_dir>/evolution/`.
+const MAX_PROPOSAL_ID_BYTES: usize = 128;
+const MAX_PROPOSAL_FILE_BYTES: usize = 1024 * 1024;
+const MAX_PROPOSALS_LIST: usize = 2048;
+
+pub(crate) fn validate_proposal_id(proposal_id: &str) -> Result<(), CoreError> {
+    if proposal_id.is_empty() {
+        return Err(CoreError::ValidationFailed(vec![
+            "proposal_id must not be empty".to_string(),
+        ]));
+    }
+    if proposal_id.len() > MAX_PROPOSAL_ID_BYTES {
+        return Err(CoreError::ValidationFailed(vec![format!(
+            "proposal_id exceeds maximum length of {MAX_PROPOSAL_ID_BYTES} bytes"
+        )]));
+    }
+    if proposal_id == "." || proposal_id == ".." || proposal_id.contains("..") {
+        return Err(CoreError::ValidationFailed(vec![
+            "proposal_id must not contain path traversal segments".to_string(),
+        ]));
+    }
+    if proposal_id.contains('/') || proposal_id.contains('\\') {
+        return Err(CoreError::ValidationFailed(vec![
+            "proposal_id must not contain path separators".to_string(),
+        ]));
+    }
+    if !proposal_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(CoreError::ValidationFailed(vec![
+            "proposal_id must contain only ASCII [A-Za-z0-9._-] characters".to_string(),
+        ]));
+    }
+    Ok(())
+}
+
+fn read_bounded_proposal_file(path: &Path) -> Result<String, CoreError> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        return Err(CoreError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to read non-regular proposal file '{}'",
+                path.display()
+            ),
+        )));
+    }
+    let file = fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take((MAX_PROPOSAL_FILE_BYTES as u64) + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_PROPOSAL_FILE_BYTES {
+        return Err(CoreError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "proposal file '{}' exceeds maximum size of {MAX_PROPOSAL_FILE_BYTES} bytes",
+                path.display()
+            ),
+        )));
+    }
+    String::from_utf8(buf)
+        .map_err(|err| CoreError::Io(io::Error::new(io::ErrorKind::InvalidData, err)))
+}
+
 #[derive(Debug, Clone)]
 pub struct EvolutionEngine {
     root: PathBuf,
@@ -28,7 +92,6 @@ pub struct EvolutionEngine {
 }
 
 impl EvolutionEngine {
-    /// Opens or initializes an evolution store at `evolution_dir`.
     pub fn open(
         evolution_dir: impl AsRef<Path>,
         config: EvolutionConfig,
@@ -41,18 +104,14 @@ impl EvolutionEngine {
         Ok(Self { root, config })
     }
 
-    /// Appends a zero-rollout fast-loop trace sample.
     pub fn record_trace(&self, sample: &EvolutionTraceSample) -> Result<(), CoreError> {
         append_jsonl_private(&self.fast_traces_path(), sample)
     }
 
-    /// Reads all captured fast-loop trace samples.
     pub fn read_traces(&self) -> Result<Vec<EvolutionTraceSample>, CoreError> {
         read_jsonl_file(&self.fast_traces_path())
     }
 
-    /// Creates and persists a new Guarded [`EvolutionProposal`] with mandatory `Kill Date` and
-    /// causal attribution verdict.
     pub fn propose_change(&self, draft: ProposalDraft) -> Result<ProposalRecord, CoreError> {
         let now = Utc::now();
         let verdict = evaluate_attribution(&draft.replay);
@@ -62,7 +121,6 @@ impl EvolutionEngine {
             .max(1);
         let kill_date = now + Duration::days(i64::from(kill_days));
 
-        // Enforce blast-radius floor: always-on (c1..c4) mutations can never enter `Open`.
         let requested = draft
             .requested_lane
             .unwrap_or(self.config.default_approval_lane);
@@ -106,17 +164,18 @@ impl EvolutionEngine {
         Ok(record)
     }
 
-    /// Loads a single proposal record by ID.
     pub fn get_proposal(&self, proposal_id: &str) -> Result<ProposalRecord, CoreError> {
-        let path = self.proposal_path(proposal_id);
-        if !path.exists() {
-            return Err(CoreError::ProposalNotFound(proposal_id.to_string()));
-        }
-        let raw = fs::read_to_string(path)?;
+        let path = self.proposal_path(proposal_id)?;
+        let raw = match read_bounded_proposal_file(&path) {
+            Ok(content) => content,
+            Err(CoreError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+                return Err(CoreError::ProposalNotFound(proposal_id.to_string()));
+            }
+            Err(err) => return Err(err),
+        };
         Ok(serde_json::from_str(&raw)?)
     }
 
-    /// Lists proposals sorted newest-first, optionally filtered by [`ProposalStatus`].
     pub fn list_proposals(
         &self,
         filter: Option<ProposalStatus>,
@@ -126,12 +185,21 @@ impl EvolutionEngine {
             return Ok(Vec::new());
         }
         let mut records = Vec::new();
+        let mut scanned = 0usize;
         for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
+            if records.len() >= MAX_PROPOSALS_LIST || scanned >= MAX_PROPOSALS_LIST {
+                break;
+            }
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let raw = fs::read_to_string(&path)?;
+            scanned += 1;
+            let raw = read_bounded_proposal_file(&path)?;
             let rec: ProposalRecord = serde_json::from_str(&raw)?;
             if filter.is_none() || filter == Some(rec.status) {
                 records.push(rec);
@@ -141,8 +209,6 @@ impl EvolutionEngine {
         Ok(records)
     }
 
-    /// Approves a pending proposal after verifying blast-radius lane, causal attribution gate, and
-    /// optional `expected_diff_sha256` integrity binding.
     pub fn approve_proposal(
         &self,
         proposal_id: &str,
@@ -192,7 +258,6 @@ impl EvolutionEngine {
         Ok(rec)
     }
 
-    /// Rejects a pending proposal with an explicit rationale.
     pub fn reject_proposal(
         &self,
         proposal_id: &str,
@@ -214,8 +279,6 @@ impl EvolutionEngine {
         Ok(rec)
     }
 
-    /// Records an applied-change outcome (success or revert) and updates the proposal's observed
-    /// `revert_rate` if it exists in the store.
     pub fn record_applied_outcome(
         &self,
         proposal_id: impl Into<String>,
@@ -254,7 +317,6 @@ impl EvolutionEngine {
         self.revert_telemetry_report(20)
     }
 
-    /// Computes a [`RevertTelemetryReport`] over the latest `window_size` applied outcomes.
     pub fn revert_telemetry_report(
         &self,
         window_size: usize,
@@ -264,8 +326,6 @@ impl EvolutionEngine {
         Ok(telemetry.evaluate(self.config.default_approval_lane))
     }
 
-    /// Executes `Polish & Prune`, retiring proposals whose `Kill Date` expired while still
-    /// experimental or whose `revert_rate` breached `max_revert_rate`.
     pub fn polish_and_prune(&self, now: DateTime<Utc>) -> Result<PruneReport, CoreError> {
         let all = self.list_proposals(None)?;
         let mut pruned_ids = Vec::new();
@@ -313,7 +373,6 @@ impl EvolutionEngine {
         })
     }
 
-    /// Returns the path to this profile's `IMPOSSIBLE.md` capability regression checklist.
     pub fn impossible_file_path(&self) -> PathBuf {
         self.root.join("IMPOSSIBLE.md")
     }
@@ -322,8 +381,9 @@ impl EvolutionEngine {
         self.root.join("proposals")
     }
 
-    fn proposal_path(&self, proposal_id: &str) -> PathBuf {
-        self.proposals_dir().join(format!("{proposal_id}.json"))
+    fn proposal_path(&self, proposal_id: &str) -> Result<PathBuf, CoreError> {
+        validate_proposal_id(proposal_id)?;
+        Ok(self.proposals_dir().join(format!("{proposal_id}.json")))
     }
 
     fn fast_traces_path(&self) -> PathBuf {
@@ -335,11 +395,106 @@ impl EvolutionEngine {
     }
 
     fn save_proposal(&self, rec: &ProposalRecord) -> Result<(), CoreError> {
+        let path = self.proposal_path(&rec.proposal.proposal_id)?;
         let json = serde_json::to_string_pretty(rec)?;
-        write_private_file(&self.proposal_path(&rec.proposal.proposal_id), &json)
+        write_private_file(&path, &json)
     }
 
     fn read_outcomes(&self) -> Result<Vec<AppliedOutcome>, CoreError> {
         read_jsonl_file(&self.telemetry_path())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io;
+
+    use animus_protocol::EvolutionConfig;
+    use tempfile::tempdir;
+
+    use super::{validate_proposal_id, EvolutionEngine, MAX_PROPOSAL_FILE_BYTES};
+    use crate::error::CoreError;
+
+    #[test]
+    fn rejects_invalid_proposal_ids() {
+        let tmp = tempdir().unwrap();
+        let engine = EvolutionEngine::open(tmp.path().join("ev"), EvolutionConfig::default())
+            .expect("open engine");
+        let long_id = "a".repeat(129);
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "foo..bar",
+            "bad id",
+            "id@1",
+            long_id.as_str(),
+        ] {
+            assert!(matches!(
+                validate_proposal_id(invalid),
+                Err(CoreError::ValidationFailed(_))
+            ));
+            assert!(matches!(
+                engine.get_proposal(invalid),
+                Err(CoreError::ValidationFailed(_))
+            ));
+            assert!(matches!(
+                engine.approve_proposal(invalid, None, "op", None),
+                Err(CoreError::ValidationFailed(_))
+            ));
+            assert!(matches!(
+                engine.reject_proposal(invalid, "op", "reason"),
+                Err(CoreError::ValidationFailed(_))
+            ));
+        }
+
+        assert!(validate_proposal_id("ev-20260101000000-1").is_ok());
+        assert!(validate_proposal_id("prop_1.v2-rc").is_ok());
+        assert!(validate_proposal_id(&"a".repeat(128)).is_ok());
+    }
+
+    #[test]
+    fn rejects_oversized_proposal_file() {
+        let tmp = tempdir().unwrap();
+        let engine = EvolutionEngine::open(tmp.path().join("ev"), EvolutionConfig::default())
+            .expect("open engine");
+        let path = engine.proposals_dir().join("oversized.json");
+        fs::write(&path, vec![b'a'; MAX_PROPOSAL_FILE_BYTES + 1]).unwrap();
+
+        match engine.get_proposal("oversized") {
+            Err(CoreError::Io(err)) => assert_eq!(err.kind(), io::ErrorKind::InvalidData),
+            other => panic!("expected InvalidData Io error, got {other:?}"),
+        }
+
+        match engine.list_proposals(None) {
+            Err(CoreError::Io(err)) => assert_eq!(err.kind(), io::ErrorKind::InvalidData),
+            other => panic!("expected InvalidData Io error, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_proposal_file() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempdir().unwrap();
+        let engine = EvolutionEngine::open(tmp.path().join("ev"), EvolutionConfig::default())
+            .expect("open engine");
+        let outside = tmp.path().join("outside.json");
+        fs::write(&outside, "{}").unwrap();
+        let link = engine.proposals_dir().join("symlinked.json");
+        symlink(&outside, &link).unwrap();
+
+        match engine.get_proposal("symlinked") {
+            Err(CoreError::Io(err)) => assert_eq!(err.kind(), io::ErrorKind::InvalidInput),
+            other => panic!("expected InvalidInput Io error, got {other:?}"),
+        }
+
+        let listed = engine.list_proposals(None).unwrap();
+        assert!(listed.is_empty());
     }
 }
