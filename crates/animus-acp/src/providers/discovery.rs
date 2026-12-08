@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -9,22 +10,16 @@ use crate::auth::build_effective_search_path;
 
 use super::registry::AcpProviderRegistry;
 
-/// Maximum wall-clock wait when probing a discovered binary's `--version` output.
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
+pub(crate) const MAX_VERSION_PROBE_BYTES: usize = 64 * 1024;
+const PIPE_DRAIN_CHUNK_BYTES: usize = 4096;
 
-/// Non-invasively discovers locally available ACP providers on the current process `PATH`
-/// and standard user/system install fallback directories (plus any configured `AcpConfig.custom_providers`).
-///
-/// Returned [`MeshAgentDescriptor`] fields are strictly sanitized and NEVER expose absolute
-/// host filesystem paths.
 pub fn discover_local_agents(host_id: &str, acp_cfg: &AcpConfig) -> Vec<MeshAgentDescriptor> {
     let path_env = std::env::var_os("PATH");
     let effective_path = build_effective_search_path(path_env.as_deref());
     discover_local_agents_with_path(host_id, acp_cfg, effective_path.as_deref(), true)
 }
 
-/// Deterministic variant of [`discover_local_agents`] allowing explicit `PATH` and version-probing
-/// control (ideal for unit tests and isolated discovery).
 pub fn discover_local_agents_with_path(
     host_id: &str,
     acp_cfg: &AcpConfig,
@@ -43,9 +38,6 @@ pub fn discover_local_agents_with_path(
     }
 }
 
-/// Resolves an ACP provider executable binary on the current process `PATH`, standard fallback
-/// installation directories (`$HOME/.local/bin`, `$HOME/.npm-global/bin`, `$HOME/.bun/bin`,
-/// `$HOME/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`), or as a direct path.
 pub fn resolve_provider_binary(binary: &str) -> Option<PathBuf> {
     let path_env = std::env::var_os("PATH");
     let effective_path = build_effective_search_path(path_env.as_deref());
@@ -91,6 +83,28 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+fn drain_bounded_pipe<R: Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut captured = Vec::new();
+    let mut chunk = [0u8; PIPE_DRAIN_CHUNK_BYTES];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if captured.len() < max_bytes {
+                    let remaining = max_bytes.saturating_sub(captured.len());
+                    let take = n.min(remaining);
+                    if let Some(slice) = chunk.get(..take) {
+                        captured.extend_from_slice(slice);
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    captured
+}
+
 pub(super) fn probe_binary_version(binary_path: &Path, version_args: &[String]) -> Option<String> {
     let mut cmd = Command::new(binary_path);
     cmd.args(version_args)
@@ -103,8 +117,22 @@ pub(super) fn probe_binary_version(binary_path: &Path, version_args: &[String]) 
         cmd.env("PATH", path);
     }
 
-    let mut child = cmd.spawn().ok()?;
     let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    let mut child = loop {
+        match cmd.spawn() {
+            Ok(child) => break child,
+            Err(err) if err.raw_os_error() == Some(26) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return None,
+        }
+    };
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || drain_bounded_pipe(stdout, MAX_VERSION_PROBE_BYTES))
+    });
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || drain_bounded_pipe(stderr, MAX_VERSION_PROBE_BYTES))
+    });
     loop {
         match child.try_wait() {
             Ok(Some(_status)) => break,
@@ -124,16 +152,21 @@ pub(super) fn probe_binary_version(binary_path: &Path, version_args: &[String]) 
         }
     }
 
-    let output = child.wait_with_output().ok()?;
-    let combined = if !output.stdout.is_empty() {
-        String::from_utf8_lossy(&output.stdout).into_owned()
+    let stdout = stdout_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+
+    let combined = if !stdout.is_empty() {
+        String::from_utf8_lossy(&stdout).into_owned()
     } else {
-        String::from_utf8_lossy(&output.stderr).into_owned()
+        String::from_utf8_lossy(&stderr).into_owned()
     };
     sanitize_version_output(&combined)
 }
 
-/// Extracts a safe, path-free version string (<= 32 chars) from raw CLI version output.
 pub fn sanitize_version_output(raw: &str) -> Option<String> {
     let first_line = raw.lines().find(|l| !l.trim().is_empty())?.trim();
     for raw_tok in first_line.split_whitespace() {

@@ -1,41 +1,35 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Mutex as StdMutex; // ASYNC-SYNC-OK: test-support mock only, lock dropped before await
+use std::task::Poll;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::de::{DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 use crate::config::{assert_no_agent_flag, scrub_environment};
 use crate::error::AcpError;
 use crate::wire::{deserialize_object, extract_or_default};
 
-/// Request specification for offline zero-API structured evaluation, causal attribution,
-/// or patch generation via `agy -p --output-format json --json-schema <schema>`.
+pub const MAX_HEADLESS_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct HeadlessEvalRequest {
-    /// Prompt passed to `agy -p`.
     pub prompt: String,
-    /// JSON Schema value constraining the final structured output.
     pub json_schema: serde_json::Value,
-    /// Optional model name (e.g. account Gemini model).
     pub model: Option<String>,
-    /// Optional reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`).
     pub effort: Option<String>,
-    /// Optional working directory (e.g. isolated shadow-replay worktree).
     pub working_dir: Option<PathBuf>,
-    /// Optional extra directories exposed via `--add-dir`.
     pub additional_dirs: Vec<PathBuf>,
-    /// Optional extra arguments (hard-validated against `--agent`).
     pub extra_args: Vec<String>,
-    /// Run inside OS sandbox (`--sandbox`).
     pub sandbox: bool,
-    /// Execution timeout in seconds (0 = default runner timeout).
     pub timeout_secs: u64,
 }
 
@@ -55,7 +49,6 @@ impl HeadlessEvalRequest {
     }
 }
 
-/// Raw execution output returned by a [`CommandExecutor`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandOutput {
     pub exit_code: Option<i32>,
@@ -63,7 +56,6 @@ pub struct CommandOutput {
     pub stderr: String,
 }
 
-/// Injectable process execution backend for [`HeadlessEvalRunner`].
 #[async_trait]
 pub trait CommandExecutor: Send + Sync {
     async fn execute(
@@ -76,7 +68,66 @@ pub trait CommandExecutor: Send + Sync {
     ) -> Result<CommandOutput, AcpError>;
 }
 
-/// Production [`CommandExecutor`] invoking `tokio::process::Command` with scrubbed environment.
+async fn read_bounded_stream<R: AsyncRead + Unpin>(
+    stream: Option<R>,
+    stream_name: &'static str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AcpError> {
+    let Some(reader) = stream else {
+        return Ok(Vec::new());
+    };
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut limited = reader.take(limit);
+    let mut buf = Vec::new();
+    limited
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|err| AcpError::Transport(format!("headless {stream_name} read error: {err}")))?;
+    if buf.len() > max_bytes {
+        return Err(AcpError::Transport(format!(
+            "headless {stream_name} exceeded {max_bytes} byte limit"
+        )));
+    }
+    Ok(buf)
+}
+
+async fn try_join2<F1, F2, T1, T2, E>(f1: F1, f2: F2) -> Result<(T1, T2), E>
+where
+    F1: Future<Output = Result<T1, E>>,
+    F2: Future<Output = Result<T2, E>>,
+{
+    let mut f1 = std::pin::pin!(f1);
+    let mut f2 = std::pin::pin!(f2);
+    let mut r1: Option<T1> = None;
+    let mut r2: Option<T2> = None;
+
+    std::future::poll_fn(|cx| {
+        if r1.is_none() {
+            if let Poll::Ready(res) = f1.as_mut().poll(cx) {
+                match res {
+                    Ok(val) => r1 = Some(val),
+                    Err(err) => return Poll::Ready(Err(err)),
+                }
+            }
+        }
+        if r2.is_none() {
+            if let Poll::Ready(res) = f2.as_mut().poll(cx) {
+                match res {
+                    Ok(val) => r2 = Some(val),
+                    Err(err) => return Poll::Ready(Err(err)),
+                }
+            }
+        }
+        if r1.is_some() && r2.is_some() {
+            if let (Some(v1), Some(v2)) = (r1.take(), r2.take()) {
+                return Poll::Ready(Ok((v1, v2)));
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TokioCommandExecutor;
 
@@ -105,27 +156,49 @@ impl CommandExecutor for TokioCommandExecutor {
             cmd.current_dir(dir);
         }
 
-        let child = cmd.spawn().map_err(|err| {
+        let mut child = cmd.spawn().map_err(|err| {
             AcpError::Transport(format!("failed to spawn headless '{binary}': {err}"))
         })?;
 
-        let output = tokio::time::timeout(timeout, child.wait_with_output())
-            .await
-            .map_err(|_| AcpError::Timeout {
-                operation: format!("{binary} -p"),
-                timeout_ms: timeout.as_millis() as u64,
-            })?
-            .map_err(|err| AcpError::Transport(format!("headless wait error: {err}")))?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
 
-        Ok(CommandOutput {
-            exit_code: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        let run_fut = async {
+            let (stdout_bytes, stderr_bytes) = try_join2(
+                read_bounded_stream(stdout, "stdout", MAX_HEADLESS_OUTPUT_BYTES),
+                read_bounded_stream(stderr, "stderr", MAX_HEADLESS_OUTPUT_BYTES),
+            )
+            .await?;
+            let status = child
+                .wait()
+                .await
+                .map_err(|err| AcpError::Transport(format!("headless wait error: {err}")))?;
+            Ok::<_, AcpError>((status, stdout_bytes, stderr_bytes))
+        };
+
+        match tokio::time::timeout(timeout, run_fut).await {
+            Ok(Ok((status, stdout_bytes, stderr_bytes))) => Ok(CommandOutput {
+                exit_code: status.code(),
+                stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+            }),
+            Ok(Err(err)) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                Err(err)
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                Err(AcpError::Timeout {
+                    operation: format!("{binary} -p"),
+                    timeout_ms: timeout.as_millis() as u64,
+                })
+            }
+        }
     }
 }
 
-/// Usage metadata parsed from `agy -p --output-format json`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct HeadlessUsage {
     #[serde(default)]
@@ -150,7 +223,6 @@ impl<'de> Deserialize<'de> for HeadlessUsage {
     }
 }
 
-/// Structured result parsed from [`HeadlessEvalRunner::run_structured`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeadlessEvalResult<T> {
     pub structured_output: T,
@@ -158,8 +230,6 @@ pub struct HeadlessEvalResult<T> {
     pub raw_json: serde_json::Value,
 }
 
-/// Zero-API structured evaluator / causal attribution / patch generator wrapping
-/// `agy -p --output-format json --json-schema <schema>` with `SCRUB_ENV` and anti-`--agent` guards.
 pub struct HeadlessEvalRunner {
     binary: String,
     env_allowlist: Vec<String>,
@@ -168,12 +238,10 @@ pub struct HeadlessEvalRunner {
 }
 
 impl HeadlessEvalRunner {
-    /// Creates a production runner targeting `binary` (usually `"agy"`).
     pub fn new(binary: impl Into<String>) -> Self {
         Self::with_executor(binary, Arc::new(TokioCommandExecutor))
     }
 
-    /// Creates a runner with a custom [`CommandExecutor`] for deterministic testing.
     pub fn with_executor(binary: impl Into<String>, executor: Arc<dyn CommandExecutor>) -> Self {
         Self {
             binary: binary.into(),
@@ -183,14 +251,11 @@ impl HeadlessEvalRunner {
         }
     }
 
-    /// Adds an explicit non-sensitive environment override for child processes.
     pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.extra_env.insert(key.into(), value.into());
         self
     }
 
-    /// Builds verified CLI arguments for `agy -p --output-format json --json-schema <schema>`,
-    /// enforcing the hard `--agent` prohibition.
     pub fn build_args(&self, req: &HeadlessEvalRequest) -> Result<Vec<String>, AcpError> {
         if self.binary.trim().is_empty() {
             return Err(AcpError::InvalidConfig(
@@ -240,13 +305,10 @@ impl HeadlessEvalRunner {
         Ok(args)
     }
 
-    /// Computes the scrubbed environment (`SCRUB_ENV`) passed to `agy -p`.
     pub fn build_scrubbed_env(&self) -> BTreeMap<String, String> {
         scrub_environment(std::env::vars(), &self.env_allowlist, &self.extra_env)
     }
 
-    /// Executes `agy -p --output-format json --json-schema <schema>` and deserializes
-    /// the constrained structured output into `T`.
     pub async fn run_structured<T: DeserializeOwned>(
         &self,
         req: &HeadlessEvalRequest,
@@ -277,7 +339,6 @@ impl HeadlessEvalRunner {
             .and_then(|u| serde_json::from_value::<HeadlessUsage>(u.clone()).ok())
             .unwrap_or_default();
 
-        // Support both wrapper (`{ "structured_output": ... }` / `{ "result": ... }`) and direct JSON.
         let payload_value = if let Some(structured) = raw_json
             .get("structured_output")
             .or_else(|| raw_json.get("structuredOutput"))
@@ -302,7 +363,6 @@ impl HeadlessEvalRunner {
     }
 }
 
-/// Recorded invocation captured by [`MockCommandExecutor`].
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone)]
 pub struct RecordedInvocation {
@@ -312,7 +372,6 @@ pub struct RecordedInvocation {
     pub working_dir: Option<PathBuf>,
 }
 
-/// Deterministic mock [`CommandExecutor`] for testing [`HeadlessEvalRunner`].
 #[cfg(any(test, feature = "test-support"))]
 pub struct MockCommandExecutor {
     next_output: StdMutex<CommandOutput>,
@@ -377,5 +436,89 @@ impl CommandExecutor for MockCommandExecutor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_env() -> BTreeMap<String, String> {
+        let mut env = BTreeMap::new();
+        if let Some(path) = std::env::var_os("PATH") {
+            env.insert("PATH".to_string(), path.to_string_lossy().into_owned());
+        }
+        env
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tokio_command_executor_returns_normal_json_output_unchanged() {
+        let exec = TokioCommandExecutor;
+        let args = vec![
+            "-c".to_string(),
+            "printf '%s' '{\"verdict\":\"ok\",\"count\":3}'".to_string(),
+        ];
+        let output = exec
+            .execute("/bin/sh", &args, &test_env(), None, Duration::from_secs(5))
+            .await
+            .expect("normal command should succeed");
+        assert_eq!(output.exit_code, Some(0));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&output.stdout).expect("stdout must be valid json");
+        assert_eq!(parsed["verdict"], "ok");
+        assert_eq!(parsed["count"], 3);
+        assert!(output.stderr.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tokio_command_executor_rejects_oversized_stdout_and_stderr() {
+        let exec = TokioCommandExecutor;
+        let env = test_env();
+
+        let stdout_args = vec![
+            "-c".to_string(),
+            "dd if=/dev/zero bs=65536 count=144 2>/dev/null".to_string(),
+        ];
+        let stdout_err = exec
+            .execute("/bin/sh", &stdout_args, &env, None, Duration::from_secs(10))
+            .await
+            .expect_err("oversized stdout must be rejected");
+        assert!(matches!(
+            stdout_err,
+            AcpError::Transport(ref msg) if msg.contains("stdout")
+        ));
+
+        let stderr_args = vec![
+            "-c".to_string(),
+            "dd if=/dev/zero bs=65536 count=144 1>&2 2>/dev/null".to_string(),
+        ];
+        let stderr_err = exec
+            .execute("/bin/sh", &stderr_args, &env, None, Duration::from_secs(10))
+            .await
+            .expect_err("oversized stderr must be rejected");
+        assert!(matches!(
+            stderr_err,
+            AcpError::Transport(ref msg) if msg.contains("stderr")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tokio_command_executor_kills_child_on_timeout() {
+        let exec = TokioCommandExecutor;
+        let args = vec!["-c".to_string(), "sleep 5".to_string()];
+        let err = exec
+            .execute(
+                "/bin/sh",
+                &args,
+                &test_env(),
+                None,
+                Duration::from_millis(50),
+            )
+            .await
+            .expect_err("sleeping command must time out");
+        assert!(matches!(err, AcpError::Timeout { .. }));
     }
 }

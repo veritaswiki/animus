@@ -41,7 +41,6 @@ mod tests {
         assert!(ok_launch.args.contains(&"--gemini-dir".to_string()));
         assert!(ok_launch.args.contains(&"--app-data-dir".to_string()));
 
-        // Every `--agent` form MUST be rejected for Antigravity!
         for bad in [
             vec!["--agent".to_string(), "custom".to_string()],
             vec!["--agent=custom".to_string()],
@@ -58,7 +57,6 @@ mod tests {
             assert!(matches!(build_err, AcpError::ForbiddenAgentFlag(_)));
         }
 
-        // Non-Antigravity provider validates clean args cleanly.
         assert!(
             validate_provider_args(AcpProviderKind::ClaudeCode, &["--verbose".to_string()]).is_ok()
         );
@@ -77,24 +75,20 @@ mod tests {
 
         let registry = AcpProviderRegistry::from_config(&cfg).unwrap();
 
-        // 1. Explicit agentId selects custom provider.
         let r1 = registry
             .resolve_route(None, Some("host-01:lab-acp"))
             .unwrap();
         assert_eq!(r1.spec.kind, AcpProviderKind::Custom);
         assert_eq!(r1.spec.id, "lab-acp");
 
-        // 2. Explicit provider takes precedence over default_provider.
         let r2 = registry
             .resolve_route(Some(AcpProviderKind::Pi), None)
             .unwrap();
         assert_eq!(r2.spec.kind, AcpProviderKind::Pi);
 
-        // 3. Unspecified falls back to AcpConfig.default_provider.
         let r3 = registry.resolve_route(None, None).unwrap();
         assert_eq!(r3.spec.kind, AcpProviderKind::Codex);
 
-        // 4. Default AcpConfig falls back to Antigravity.
         let default_reg = AcpProviderRegistry::from_config(&AcpConfig::default()).unwrap();
         let r4 = default_reg.resolve_route(None, None).unwrap();
         assert_eq!(r4.spec.kind, AcpProviderKind::Antigravity);
@@ -123,7 +117,6 @@ mod tests {
         let search_path = OsString::from(bin_dir.as_os_str());
         let agents = discover_local_agents_with_path("host-01", &cfg, Some(&search_path), true);
 
-        // 6 built-in + 1 custom = 7 descriptors
         assert_eq!(agents.len(), 7);
 
         let agy = agents
@@ -157,7 +150,6 @@ mod tests {
         assert_eq!(custom.version, "0.4.2-beta");
         assert_eq!(custom.display_name, "Custom ACP (my-custom)");
 
-        // Hard privacy invariant: NO absolute host path may leak into any descriptor field.
         let tmp_str = tmp.path().display().to_string();
         for agent in &agents {
             let encoded = serde_json::to_string(agent).unwrap();
@@ -178,9 +170,38 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn probe_binary_version_drains_large_stdout_and_stderr_without_deadlock() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+
+        let noisy_agy = bin_dir.join("agy");
+        let script = "#!/bin/sh\necho \"antigravity-cli v3.4.5\"\ndd if=/dev/zero bs=4096 count=40 2>/dev/null\ndd if=/dev/zero bs=4096 count=40 1>&2 2>/dev/null\n";
+        std::fs::write(&noisy_agy, script).unwrap();
+        std::fs::set_permissions(&noisy_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let search_path = OsString::from(bin_dir.as_os_str());
+        let agents = discover_local_agents_with_path(
+            "host-01",
+            &AcpConfig::default(),
+            Some(&search_path),
+            true,
+        );
+
+        let agy = agents
+            .iter()
+            .find(|a| a.provider == AcpProviderKind::Antigravity)
+            .unwrap();
+        assert!(agy.available);
+        assert_eq!(agy.version, "3.4.5");
+    }
+
     #[test]
     fn validate_provider_args_rejects_nul_bytes_and_antigravity_agent_flag_variants() {
-        // NUL byte injection must be rejected across all provider kinds.
         let nul_args = vec!["--model".to_string(), "ok\0injected".to_string()];
         assert!(matches!(
             validate_provider_args(AcpProviderKind::Codex, &nul_args),
@@ -191,11 +212,9 @@ mod tests {
             Err(AcpError::InvalidConfig(_))
         ));
 
-        // Antigravity unconditionally rejects custom agent CLI flags.
         let agent_flag = vec!["--agent=custom".to_string()];
         assert!(validate_provider_args(AcpProviderKind::Antigravity, &agent_flag).is_err());
 
-        // Clean arguments pass validation.
         let clean = vec!["acp".to_string(), "--stdio".to_string()];
         assert!(validate_provider_args(AcpProviderKind::Antigravity, &clean).is_ok());
     }
@@ -206,18 +225,15 @@ mod tests {
         assert_eq!(sanitize_version_output("   \n\t\n"), None);
         assert_eq!(sanitize_version_output("no-version-token-here"), None);
 
-        // Path-like tokens must be skipped; valid semver token extracted cleanly.
         assert_eq!(
             sanitize_version_output("/usr/local/bin/agy (v1.5.22-rc.1)\nextra line"),
             Some("1.5.22-rc.1".to_string())
         );
 
-        // Oversized version tokens are capped at <= 32 chars.
         let long_ver = format!("cli v1.2.3-{}", "a".repeat(60));
         let sanitized = sanitize_version_output(&long_ver).expect("version parsed");
         assert_eq!(sanitized.len(), 32);
 
-        // Multibyte prefix noise does not break parsing.
         assert_eq!(
             sanitize_version_output("版本信息🚀 v2.10.0+build.9"),
             Some("2.10.0+build.9".to_string())
