@@ -1,5 +1,6 @@
 mod approvals;
 mod artifacts;
+mod session_store;
 mod sessions;
 mod stream;
 
@@ -40,6 +41,7 @@ use crate::security_mw::is_local_auth_required_env;
 
 pub use approvals::{ApprovalDecisionInput, ApprovalRecord, ApprovalStatus, BoundedNonceSet};
 pub use artifacts::{ArtifactStore, StoredArtifactMeta};
+pub use session_store::{SessionStore, MAX_PERSISTED_SESSIONS, MAX_SESSION_FILE_BYTES};
 pub use sessions::{DaemonRolloverOutcome, SessionMessage, SessionState};
 pub use stream::{
     build_tool_group_label, classify_tool_category, normalize_tool_status, summarize_thinking_text,
@@ -213,6 +215,7 @@ pub struct DaemonState {
     pub local_auth_token: String,
     pub local_auth_token_path: PathBuf,
     pub local_auth_required: AtomicBool,
+    pub session_store: SessionStore,
     pub sessions: RwLock<HashMap<String, SessionState>>,
     pub approvals: RwLock<HashMap<String, ApprovalRecord>>,
     pub approval_waiters: RwLock<HashMap<String, Vec<oneshot::Sender<ApprovalStatus>>>>,
@@ -258,6 +261,8 @@ impl DaemonState {
 
         let identity = DeviceIdentity::load_or_generate(&core.spec.profile_dir, core.spec.channel)?;
         let artifacts = ArtifactStore::new(&core.spec.profile_dir)?;
+        let session_store = SessionStore::new(&core.spec.profile_dir)?;
+        let restored_sessions = session_store.load_all_sync();
         let trace_store = core.open_trace_store(None)?;
         let evolution = core.open_evolution_engine()?;
         let gene_store = core.open_gene_store()?;
@@ -327,7 +332,8 @@ impl DaemonState {
             local_auth_token,
             local_auth_token_path,
             local_auth_required: AtomicBool::new(local_auth_required),
-            sessions: RwLock::new(HashMap::new()),
+            session_store,
+            sessions: RwLock::new(restored_sessions),
             approvals: RwLock::new(HashMap::new()),
             approval_waiters: RwLock::new(HashMap::new()),
             consumed_nonces: RwLock::new(BoundedNonceSet::new(MAX_CONSUMED_NONCES)),
