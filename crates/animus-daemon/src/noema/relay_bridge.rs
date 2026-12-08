@@ -1,18 +1,5 @@
-//! Cloudflare Durable Objects (`HarnessSessionDO`) NOEMA Relay WebSocket & A2A bridge.
-//!
-//! Supports both:
-//! 1. **Direct Relay WebSocket frames**:
-//!    - Outbound `noema.update` publishing live [`animus_protocol::NoemaTopologyResponse`]
-//!    - Inbound `noema.envelope` (blind E2EE delivery), `noema.spawn`, `noema.promote`,
-//!      `noema.retire`, `noema.mitosis`, and `noema.topology` remote host sync.
-//! 2. **A2A v1.0.1 `SendMessage` tunnel** (`web/app/src/worker/do/session/noema-relay.ts`):
-//!    - Intercepts `metadata.op` / data-part `op` in
-//!      `noema.envelope | noema.spawn | noema.promote | noema.retire | noema.mitosis`
-//!      and returns `SendMessageResponse::Message` carrying the structured JSON DTO so
-//!      Cloudflare DO unwraps it without ever possessing decryption keys.
-
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use animus_core::noema::merge_checkpoint_into_runtime;
 use animus_protocol::a2a::{
@@ -23,7 +10,7 @@ use animus_protocol::{
     LocusPromoteRequest, LocusRetireRequest, LocusSpawnRequest, MitosisUpgradeRequest,
     NoemaSealedEnvelope,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use uuid::Uuid;
 
@@ -34,7 +21,18 @@ use crate::noema::{NOEMA_CIPHER_EXTENSION_URI, NOEMA_FIELD_EXTENSION_URI};
 use crate::relay::MAX_RELAY_FRAME_BYTES;
 use crate::state::DaemonState;
 
-/// Builds a `noema.update` Relay WS frame carrying this daemon's full NOEMA topology snapshot.
+pub const MAX_CONCURRENT_NOEMA_RELAY_OPS: usize = 32;
+pub const MAX_NOEMA_TOPOLOGY_LOCI_PER_FRAME: usize = 256;
+
+static NOEMA_RELAY_OP_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+fn noema_relay_op_semaphore() -> Arc<Semaphore> {
+    Arc::clone(
+        NOEMA_RELAY_OP_SEMAPHORE
+            .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_NOEMA_RELAY_OPS))),
+    )
+}
+
 pub async fn build_noema_update_frame(state: &DaemonState) -> serde_json::Value {
     let topology = state.noema.topology_snapshot().await;
     serde_json::json!({
@@ -45,7 +43,6 @@ pub async fn build_noema_update_frame(state: &DaemonState) -> serde_json::Value 
     })
 }
 
-/// Pushes a fresh `noema.update` topology frame over the active outbound Relay WS if connected.
 pub async fn publish_noema_topology_over_relay(state: &DaemonState) {
     let Some(tx) = state.noema.relay_sender().await else {
         return;
@@ -54,9 +51,6 @@ pub async fn publish_noema_topology_over_relay(state: &DaemonState) {
     send_json_frame(&tx, &frame);
 }
 
-/// Handles inbound direct Relay WS `noema.*` frames (`noema.envelope`, `noema.spawn`,
-/// `noema.promote`, `noema.retire`, `noema.mitosis`, `noema.topology`).
-/// Returns `true` when the frame was consumed.
 pub async fn try_handle_relay_noema_frame(
     state: &Arc<DaemonState>,
     val: &serde_json::Value,
@@ -69,10 +63,24 @@ pub async fn try_handle_relay_noema_frame(
     match frame_type {
         "noema.envelope" => {
             let request_id = extract_request_id(val);
+            let Ok(permit) = noema_relay_op_semaphore().try_acquire_owned() else {
+                let reply = serde_json::json!({
+                    "v": 1,
+                    "type": "noema.envelope.ack",
+                    "requestId": request_id,
+                    "ack": null,
+                    "error": format!(
+                        "noema relay overloaded: max {MAX_CONCURRENT_NOEMA_RELAY_OPS} concurrent operations reached"
+                    ),
+                });
+                send_json_frame(outbound_tx, &reply);
+                return true;
+            };
             let env_val = val.get("envelope").cloned().unwrap_or_else(|| val.clone());
             let state_cloned = Arc::clone(state);
             let tx = outbound_tx.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 let reply = match serde_json::from_value::<NoemaSealedEnvelope>(env_val) {
                     Ok(env) => match state_cloned.noema.handle_envelope(env).await {
                         Ok((ack, maybe_ckpt)) => {
@@ -113,6 +121,20 @@ pub async fn try_handle_relay_noema_frame(
         "noema.spawn" | "noema.promote" | "noema.retire" | "noema.mitosis" => {
             let op = frame_type.to_string();
             let request_id = extract_request_id(val);
+            let Ok(permit) = noema_relay_op_semaphore().try_acquire_owned() else {
+                let reply = serde_json::json!({
+                    "v": 1,
+                    "type": "noema.control.result",
+                    "op": op,
+                    "requestId": request_id,
+                    "result": null,
+                    "error": format!(
+                        "noema relay overloaded: max {MAX_CONCURRENT_NOEMA_RELAY_OPS} concurrent operations reached"
+                    ),
+                });
+                send_json_frame(outbound_tx, &reply);
+                return true;
+            };
             let locus_id = extract_locus_id(val);
             let payload_val = val
                 .get("request")
@@ -123,6 +145,7 @@ pub async fn try_handle_relay_noema_frame(
             let tx = outbound_tx.clone();
 
             tokio::spawn(async move {
+                let _permit = permit;
                 let outcome =
                     execute_noema_control_op(&state_cloned, &op, locus_id.as_deref(), payload_val)
                         .await;
@@ -159,9 +182,6 @@ pub async fn try_handle_relay_noema_frame(
     }
 }
 
-/// Intercepts A2A v1.0.1 `SendMessage` frames carrying Project NOEMA relay ops
-/// (`noema.envelope`, `noema.spawn`, `noema.promote`, `noema.retire`, `noema.mitosis`),
-/// matching `web/app/src/worker/do/session/noema-relay.ts`.
 pub async fn try_handle_a2a_noema_send_message(
     state: &Arc<DaemonState>,
     req: &SendMessageRequest,
@@ -352,7 +372,7 @@ async fn ingest_remote_topology(state: &DaemonState, val: &serde_json::Value) {
     let Some(loci) = loci_arr else {
         return;
     };
-    for item in loci {
+    for item in loci.iter().take(MAX_NOEMA_TOPOLOGY_LOCI_PER_FRAME) {
         let Some(locus_id) = item.get("locusId").and_then(serde_json::Value::as_str) else {
             continue;
         };
@@ -443,4 +463,206 @@ fn daemon_err_to_a2a(err: DaemonError) -> A2aStructuredError {
         reason,
         "animus.wiki",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
+
+    use animus_core::profile::init_profile;
+    use animus_protocol::{Channel, ProfileConfig};
+    use tempfile::TempDir;
+    use tokio::sync::mpsc::error::TryRecvError;
+    use tokio::sync::{mpsc, Mutex as AsyncMutex};
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    use super::{
+        noema_relay_op_semaphore, try_handle_relay_noema_frame, MAX_CONCURRENT_NOEMA_RELAY_OPS,
+        MAX_NOEMA_TOPOLOGY_LOCI_PER_FRAME, MAX_RELAY_FRAME_BYTES,
+    };
+    use crate::state::DaemonState;
+
+    static TEST_SEMAPHORE_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+
+    fn build_test_state() -> (TempDir, Arc<DaemonState>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = Channel::Dev.spec(dir.path());
+        init_profile(&spec, true).expect("init_profile");
+        let state = DaemonState::new(spec, ProfileConfig::default(), None).expect("state");
+        (dir, state)
+    }
+
+    fn parse_text_frame(msg: WsMessage) -> (usize, serde_json::Value) {
+        match msg {
+            WsMessage::Text(text) => {
+                let len = text.len();
+                let parsed = serde_json::from_str(&text).expect("valid json frame");
+                (len, parsed)
+            }
+            other => panic!("expected text ws frame, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_noema_semaphore_overload_oversized_and_recovery() {
+        let _guard = TEST_SEMAPHORE_LOCK
+            .get_or_init(|| AsyncMutex::new(()))
+            .lock()
+            .await;
+        let (_dir, state) = build_test_state();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        let sem = noema_relay_op_semaphore();
+        let mut permits = Vec::with_capacity(MAX_CONCURRENT_NOEMA_RELAY_OPS);
+        for _ in 0..MAX_CONCURRENT_NOEMA_RELAY_OPS {
+            let permit = sem
+                .clone()
+                .try_acquire_owned()
+                .expect("acquire permit to saturate semaphore");
+            permits.push(permit);
+        }
+        assert_eq!(sem.available_permits(), 0);
+
+        let envelope_frame = serde_json::json!({
+            "type": "noema.envelope",
+            "requestId": "req-env-overload",
+            "envelope": {},
+        });
+        assert!(try_handle_relay_noema_frame(&state, &envelope_frame, &tx).await);
+        let (env_len, env_reply) =
+            parse_text_frame(rx.try_recv().expect("sync envelope overload reply"));
+        assert!(env_len <= MAX_RELAY_FRAME_BYTES);
+        assert_eq!(env_reply["type"], "noema.envelope.ack");
+        assert_eq!(env_reply["requestId"], "req-env-overload");
+        assert!(env_reply["ack"].is_null());
+        let env_err = env_reply["error"]
+            .as_str()
+            .expect("envelope overload error string");
+        assert!(env_err.contains("overloaded"));
+
+        let spawn_frame = serde_json::json!({
+            "type": "noema.spawn",
+            "requestId": "req-spawn-overload",
+            "request": {},
+        });
+        assert!(try_handle_relay_noema_frame(&state, &spawn_frame, &tx).await);
+        let (spawn_len, spawn_reply) =
+            parse_text_frame(rx.try_recv().expect("sync spawn overload reply"));
+        assert!(spawn_len <= MAX_RELAY_FRAME_BYTES);
+        assert_eq!(spawn_reply["type"], "noema.control.result");
+        assert_eq!(spawn_reply["op"], "noema.spawn");
+        assert_eq!(spawn_reply["requestId"], "req-spawn-overload");
+        assert!(spawn_reply["result"].is_null());
+        let spawn_err = spawn_reply["error"]
+            .as_str()
+            .expect("spawn overload error string");
+        assert!(spawn_err.contains("overloaded"));
+
+        let oversized_request_id = "r".repeat(MAX_RELAY_FRAME_BYTES + 1024);
+        let oversized_envelope = serde_json::json!({
+            "type": "noema.envelope",
+            "requestId": oversized_request_id,
+            "envelope": {},
+        });
+        assert!(try_handle_relay_noema_frame(&state, &oversized_envelope, &tx).await);
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+
+        let oversized_spawn = serde_json::json!({
+            "type": "noema.spawn",
+            "requestId": "s".repeat(MAX_RELAY_FRAME_BYTES + 1024),
+            "request": {},
+        });
+        assert!(try_handle_relay_noema_frame(&state, &oversized_spawn, &tx).await);
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+
+        drop(permits);
+        assert_eq!(sem.available_permits(), MAX_CONCURRENT_NOEMA_RELAY_OPS);
+
+        let recovered_envelope = serde_json::json!({
+            "type": "noema.envelope",
+            "requestId": "req-env-recovered",
+            "envelope": {},
+        });
+        assert!(try_handle_relay_noema_frame(&state, &recovered_envelope, &tx).await);
+        let (_, rec_env_reply) = parse_text_frame(
+            tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("recovered envelope reply within timeout")
+                .expect("channel open"),
+        );
+        assert_eq!(rec_env_reply["type"], "noema.envelope.ack");
+        assert_eq!(rec_env_reply["requestId"], "req-env-recovered");
+        let rec_env_err = rec_env_reply["error"]
+            .as_str()
+            .expect("invalid payload error after recovery");
+        assert!(rec_env_err.contains("invalid noema.envelope payload"));
+
+        let recovered_spawn = serde_json::json!({
+            "type": "noema.spawn",
+            "requestId": "req-spawn-recovered",
+            "request": {},
+        });
+        assert!(try_handle_relay_noema_frame(&state, &recovered_spawn, &tx).await);
+        let (_, rec_spawn_reply) = parse_text_frame(
+            tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("recovered spawn reply within timeout")
+                .expect("channel open"),
+        );
+        assert_eq!(rec_spawn_reply["type"], "noema.control.result");
+        assert_eq!(rec_spawn_reply["op"], "noema.spawn");
+        assert_eq!(rec_spawn_reply["requestId"], "req-spawn-recovered");
+        assert!(rec_spawn_reply["error"]
+            .as_str()
+            .is_none_or(|err| !err.contains("overloaded")));
+    }
+
+    #[tokio::test]
+    async fn ingest_remote_topology_truncates_loci_at_per_frame_limit() {
+        let (_dir, state) = build_test_state();
+        let (tx, _rx) = mpsc::unbounded_channel();
+
+        let total = MAX_NOEMA_TOPOLOGY_LOCI_PER_FRAME + 40;
+        let loci: Vec<serde_json::Value> = (0..total)
+            .map(|idx| {
+                serde_json::json!({
+                    "locusId": format!("remote-locus-{idx}"),
+                    "hostId": "remote-host-alpha",
+                })
+            })
+            .collect();
+        let topology_frame = serde_json::json!({
+            "type": "noema.topology",
+            "harnessId": "remote-host-alpha",
+            "noema": {
+                "loci": loci,
+            },
+        });
+
+        assert!(try_handle_relay_noema_frame(&state, &topology_frame, &tx).await);
+
+        let control = state.noema.control.read().await;
+        assert_eq!(
+            control.remote_locus_hosts.len(),
+            MAX_NOEMA_TOPOLOGY_LOCI_PER_FRAME
+        );
+        assert_eq!(
+            control
+                .remote_locus_hosts
+                .get("remote-locus-0")
+                .map(String::as_str),
+            Some("remote-host-alpha")
+        );
+        let last_included = format!("remote-locus-{}", MAX_NOEMA_TOPOLOGY_LOCI_PER_FRAME - 1);
+        assert_eq!(
+            control
+                .remote_locus_hosts
+                .get(&last_included)
+                .map(String::as_str),
+            Some("remote-host-alpha")
+        );
+        let first_truncated = format!("remote-locus-{MAX_NOEMA_TOPOLOGY_LOCI_PER_FRAME}");
+        assert!(!control.remote_locus_hosts.contains_key(&first_truncated));
+    }
 }
