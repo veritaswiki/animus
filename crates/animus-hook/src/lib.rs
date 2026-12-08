@@ -1,15 +1,7 @@
-//! Low-latency (<2ms cold-start) synchronous Antigravity ACP lifecycle hook thin client.
 #![forbid(unsafe_code)]
-//!
-//! Connects directly to `animus-daemon` over the active channel's `0600` Unix Domain Socket
-//! using zero-runtime blocking `UnixStream` I/O with a tight timeout so ACP turns are never
-//! stalled even if the daemon is restarting or offline.
-//!
-//! All hook wire DTOs and stateless security evaluators (`PreToolUse`, `PostToolUse`, `Stop`)
-//! live canonically in [`animus_protocol::hook`].
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -17,28 +9,22 @@ use std::time::Duration;
 use animus_protocol::hook::{fail_safe_local_response, HookEvent, HookInput};
 use animus_protocol::{ensure_path_outside_repo, AcpProviderKind, ChannelSpec, ProfileConfig};
 
-/// Default short UDS IPC timeout so a dead/stalled daemon never hangs ACP.
 pub const DEFAULT_UDS_TIMEOUT_MS: u64 = 250;
 
-/// Maximum hook stdin payload accepted by `animus-hook` (256 KiB) to prevent unbounded allocation.
 pub const MAX_HOOK_STDIN_BYTES: usize = 256 * 1024;
 
-/// Maximum UDS HTTP response size accepted from `animus-daemon` (256 KiB) to prevent OOM DoS.
 pub const MAX_UDS_RESPONSE_BYTES: usize = 256 * 1024;
 
-/// Environment variable identifying the calling ACP engine provider (e.g. `antigravity`, `claude-code`).
+pub const MAX_HOOK_CONFIG_BYTES: usize = 1024 * 1024;
+
 pub const ENV_ANIMUS_ACP_PROVIDER: &str = "ANIMUS_ACP_PROVIDER";
 
-/// HTTP header forwarded over `0600` UDS to inform `animus-daemon` of the calling ACP provider.
 pub const HEADER_ANIMUS_ACP_PROVIDER: &str = "X-Animus-Acp-Provider";
 
-/// Environment variable identifying the active Project NOEMA locus (e.g. `locus-prime-01`).
 pub const ENV_ANIMUS_NOEMA_LOCUS_ID: &str = "ANIMUS_NOEMA_LOCUS_ID";
 
-/// HTTP header forwarded over `0600` UDS to bind hook telemetry to a specific NOEMA locus.
 pub const HEADER_ANIMUS_NOEMA_LOCUS: &str = "X-Animus-Noema-Locus";
 
-/// Parses an optional `ANIMUS_ACP_PROVIDER` context string fail-safely (returns `None` on empty/unknown).
 pub fn parse_acp_provider_hint(raw: Option<&str>) -> Option<AcpProviderKind> {
     let trimmed = raw?.trim();
     if trimmed.is_empty() {
@@ -47,14 +33,11 @@ pub fn parse_acp_provider_hint(raw: Option<&str>) -> Option<AcpProviderKind> {
     AcpProviderKind::parse(trimmed).ok()
 }
 
-/// Reads the optional `ANIMUS_ACP_PROVIDER` context variable from the current process environment.
 pub fn resolve_acp_provider_from_env() -> Option<AcpProviderKind> {
     let raw = std::env::var(ENV_ANIMUS_ACP_PROVIDER).ok();
     parse_acp_provider_hint(raw.as_deref())
 }
 
-/// Sanitizes an optional `ANIMUS_NOEMA_LOCUS_ID` value for safe HTTP/1.1 header forwarding
-/// (rejecting empty values, whitespace, control characters, or oversized IDs).
 pub fn parse_noema_locus_hint(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
@@ -69,42 +52,93 @@ pub fn parse_noema_locus_hint(raw: Option<&str>) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-/// Reads the optional `ANIMUS_NOEMA_LOCUS_ID` context variable from the current process environment.
 pub fn resolve_noema_locus_from_env() -> Option<String> {
     let raw = std::env::var(ENV_ANIMUS_NOEMA_LOCUS_ID).ok();
     parse_noema_locus_hint(raw.as_deref())
 }
 
-/// Validates that a resolved [`ChannelSpec`] obeys out-of-repo isolation (including symlink
-/// escape protection) and, if `config.toml` exists on disk, enforces strict
-/// `config.channel.mode == spec.channel` matching.
+fn read_regular_config_bounded(path: &Path) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("failed to inspect '{}': {e}", path.display()))?;
+    let file_type = meta.file_type();
+    if file_type.is_symlink() {
+        return Err(format!(
+            "refusing to read symlink config '{}'",
+            path.display()
+        ));
+    }
+    if !file_type.is_file() {
+        return Err(format!(
+            "refusing to read non-regular config '{}'",
+            path.display()
+        ));
+    }
+    let file =
+        fs::File::open(path).map_err(|e| format!("failed to open '{}': {e}", path.display()))?;
+    let mut raw = Vec::new();
+    let max_bytes = (MAX_HOOK_CONFIG_BYTES as u64)
+        .checked_add(1)
+        .ok_or_else(|| "config size limit overflow".to_string())?;
+    file.take(max_bytes)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+    if raw.len() > MAX_HOOK_CONFIG_BYTES {
+        return Err(format!(
+            "config '{}' exceeded maximum allowed size of {MAX_HOOK_CONFIG_BYTES} bytes",
+            path.display()
+        ));
+    }
+    String::from_utf8(raw)
+        .map_err(|e| format!("config '{}' is not valid UTF-8: {e}", path.display()))
+}
+
 pub fn validate_hook_channel_spec(spec: &ChannelSpec) -> Result<(), String> {
     ensure_path_outside_repo(&spec.profile_dir, None).map_err(|e| e.to_string())?;
-    if spec.config_file.exists() {
-        let raw = fs::read_to_string(&spec.config_file)
-            .map_err(|e| format!("failed to read '{}': {e}", spec.config_file.display()))?;
-        let cfg = ProfileConfig::parse_toml(&raw).map_err(|e| {
-            format!(
-                "invalid profile config '{}': {e}",
-                spec.config_file.display()
-            )
-        })?;
-        if cfg.channel.mode != spec.channel {
+    match fs::symlink_metadata(&spec.profile_dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
             return Err(format!(
-                "cross-channel config violation: resolved channel '{}' but '{}' declares channel.mode = '{}'",
-                spec.channel,
-                spec.config_file.display(),
-                cfg.channel.mode
+                "refusing to use symlink profile directory '{}'",
+                spec.profile_dir.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "failed to inspect profile directory '{}': {e}",
+                spec.profile_dir.display()
+            ));
+        }
+    }
+    match fs::symlink_metadata(&spec.config_file) {
+        Ok(_) => {
+            let raw = read_regular_config_bounded(&spec.config_file)?;
+            let cfg = ProfileConfig::parse_toml(&raw).map_err(|e| {
+                format!(
+                    "invalid profile config '{}': {e}",
+                    spec.config_file.display()
+                )
+            })?;
+            if cfg.channel.mode != spec.channel {
+                return Err(format!(
+                    "cross-channel config violation: resolved channel '{}' but '{}' declares channel.mode = '{}'",
+                    spec.channel,
+                    spec.config_file.display(),
+                    cfg.channel.mode
+                ));
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "failed to inspect '{}': {e}",
+                spec.config_file.display()
             ));
         }
     }
     Ok(())
 }
 
-/// Resolves and validates the active hook [`ChannelSpec`] strictly via
-/// [`ChannelSpec::resolve_isolated`], out-of-repo checks, and `config.toml` channel matching.
-///
-/// Never silently falls back to `Channel::Stable` on invalid channel input.
 pub fn resolve_hook_channel_spec(
     home_dir: &Path,
     channel_override: Option<&str>,
@@ -116,9 +150,6 @@ pub fn resolve_hook_channel_spec(
     Ok(spec)
 }
 
-/// Executes a hook event by calling `animus-daemon` over UDS with a short timeout,
-/// gracefully falling back to canonical fail-safe local handling in [`animus_protocol::hook`]
-/// if the daemon cannot be reached.
 pub fn dispatch_hook(
     event: HookEvent,
     socket_path: &Path,
@@ -132,19 +163,14 @@ pub fn dispatch_hook(
             .unwrap_or_else(|_| serde_json::json!({}))
     };
 
-    // Fast path: forward to running animus-daemon over 0600 UDS.
     if let Ok(daemon_reply) = post_hook_over_uds(socket_path, event, &payload_value, timeout) {
         return daemon_reply;
     }
 
-    // Fail-safe path: never hang or crash ACP if daemon is down/restarting,
-    // while keeping deterministic static security gates active locally!
     let input: HookInput = serde_json::from_value(payload_value).unwrap_or_default();
     fail_safe_local_response(event, &input).to_json_value()
 }
 
-/// Sends a lightweight HTTP/1.1 `POST /api/v1/hooks/{event}` request directly over a Unix Domain Socket,
-/// forwarding `X-Animus-Acp-Provider` and `X-Animus-Noema-Locus` whenever set in the environment.
 pub fn post_hook_over_uds(
     socket_path: &Path,
     event: HookEvent,
@@ -163,7 +189,6 @@ pub fn post_hook_over_uds(
     )
 }
 
-/// Deterministic variant of [`post_hook_over_uds`] accepting an explicit optional [`AcpProviderKind`].
 pub fn post_hook_over_uds_with_provider(
     socket_path: &Path,
     event: HookEvent,
@@ -174,7 +199,6 @@ pub fn post_hook_over_uds_with_provider(
     post_hook_over_uds_with_context(socket_path, event, body, timeout, provider, None)
 }
 
-/// Deterministic variant of [`post_hook_over_uds`] accepting explicit ACP provider and NOEMA locus headers.
 pub fn post_hook_over_uds_with_context(
     socket_path: &Path,
     event: HookEvent,
@@ -183,6 +207,21 @@ pub fn post_hook_over_uds_with_context(
     provider: Option<AcpProviderKind>,
     noema_locus_id: Option<&str>,
 ) -> Result<serde_json::Value, String> {
+    let body_bytes = serde_json::to_vec(body).map_err(|e| format!("encode body: {e}"))?;
+    if body_bytes.len() > MAX_HOOK_STDIN_BYTES {
+        return Err(format!(
+            "uds request body exceeded maximum allowed size of {MAX_HOOK_STDIN_BYTES} bytes"
+        ));
+    }
+
+    let socket_meta = fs::symlink_metadata(socket_path).map_err(|e| format!("uds inspect: {e}"))?;
+    if socket_meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing to connect to symlink UDS socket '{}'",
+            socket_path.display()
+        ));
+    }
+
     let mut stream = UnixStream::connect(socket_path).map_err(|e| format!("uds connect: {e}"))?;
     stream
         .set_read_timeout(Some(timeout))
@@ -191,7 +230,6 @@ pub fn post_hook_over_uds_with_context(
         .set_write_timeout(Some(timeout))
         .map_err(|e| format!("set write timeout: {e}"))?;
 
-    let body_bytes = serde_json::to_vec(body).map_err(|e| format!("encode body: {e}"))?;
     let path = format!("/api/v1/hooks/{}", event.as_kebab());
     let provider_header = provider
         .map(|p| format!("{HEADER_ANIMUS_ACP_PROVIDER}: {}\r\n", p.as_str()))
