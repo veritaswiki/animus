@@ -1356,3 +1356,223 @@ async fn real_interrupt_sends_session_cancel_uninstalled_provider_returns_503_an
     assert!(locus_goal.session_id.contains(fork_locus_id));
     srv2.shutdown().await;
 }
+
+#[tokio::test]
+async fn ephemeral_session_reaps_on_ttl_and_terminal_while_resident_persists() {
+    use std::time::Instant;
+
+    use animus_daemon::acp_session::{
+        get_or_create_session_binding_with_lifecycle, mark_session_binding_terminal,
+        sweep_acp_session_bindings_at, AgentLifecycle, SessionLifecyclePolicy, SessionReapReason,
+    };
+
+    let dir = tempfile::Builder::new()
+        .prefix("v4-life-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let spec = ChannelSpec::from_profile_dir(Channel::Dev, dir.path().join(".animus-dev"));
+    init_profile(&spec, false).unwrap();
+    let cfg = ProfileConfig::default();
+    let acp_cfg = AcpProcessConfig::from_channel_spec(&spec, &cfg.acp).unwrap();
+    let pool = Arc::new(
+        AcpWarmPool::with_factory(acp_cfg, Arc::new(MockTransportFactory::new())).unwrap(),
+    );
+    let state = DaemonState::new(spec, cfg, Some(pool)).unwrap();
+
+    let _ = state.ensure_session("resident-main").await;
+    let _ = state.ensure_session("ephemeral-ttl").await;
+    let _ = state.ensure_session("ephemeral-terminal").await;
+
+    let resident = get_or_create_session_binding_with_lifecycle(
+        &state,
+        "resident-main",
+        "/tmp",
+        SessionLifecyclePolicy::resident(),
+    )
+    .await
+    .unwrap();
+    let eph_ttl = get_or_create_session_binding_with_lifecycle(
+        &state,
+        "ephemeral-ttl",
+        "/tmp",
+        SessionLifecyclePolicy::ephemeral(30, Some(4)),
+    )
+    .await
+    .unwrap();
+    let eph_term = get_or_create_session_binding_with_lifecycle(
+        &state,
+        "ephemeral-terminal",
+        "/tmp",
+        SessionLifecyclePolicy::ephemeral(300, Some(4)),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(resident.lifecycle, AgentLifecycle::Resident);
+    assert_eq!(eph_ttl.lifecycle, AgentLifecycle::Ephemeral);
+    assert_eq!(eph_term.lifecycle, AgentLifecycle::Ephemeral);
+
+    let now = Instant::now();
+    assert!(
+        sweep_acp_session_bindings_at(&state, now + Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+
+    assert!(mark_session_binding_terminal(&state, "ephemeral-terminal").await);
+    let reaped_term = sweep_acp_session_bindings_at(&state, now + Duration::from_secs(5)).await;
+    assert_eq!(reaped_term.len(), 1);
+    assert_eq!(reaped_term[0].session_id, "ephemeral-terminal");
+    assert_eq!(reaped_term[0].reason, SessionReapReason::TerminalState);
+    assert!(!eph_term.client.is_alive());
+    assert!(!state
+        .acp_bindings
+        .read()
+        .await
+        .contains_key("ephemeral-terminal"));
+
+    let reaped_ttl = sweep_acp_session_bindings_at(&state, now + Duration::from_secs(35)).await;
+    assert_eq!(reaped_ttl.len(), 1);
+    assert_eq!(reaped_ttl[0].session_id, "ephemeral-ttl");
+    assert_eq!(reaped_ttl[0].reason, SessionReapReason::ExpiredTtl);
+    assert!(!eph_ttl.client.is_alive());
+    assert!(!state
+        .acp_bindings
+        .read()
+        .await
+        .contains_key("ephemeral-ttl"));
+
+    let after_day = sweep_acp_session_bindings_at(&state, now + Duration::from_secs(86_400)).await;
+    assert!(after_day.is_empty());
+    assert!(resident.client.is_alive());
+    assert!(state
+        .acp_bindings
+        .read()
+        .await
+        .contains_key("resident-main"));
+}
+
+#[tokio::test]
+async fn ephemeral_goal_reaps_on_completion_and_enforces_concurrency_guardrail() {
+    use animus_daemon::acp_session::SessionLifecyclePolicy;
+    use animus_daemon::goal_loop::{
+        execute_autonomous_goal, execute_autonomous_goal_with_lifecycle,
+    };
+    use animus_daemon::DaemonError;
+    use tokio::sync::watch;
+
+    let dir = tempfile::Builder::new()
+        .prefix("v4-ephg-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let spec = ChannelSpec::from_profile_dir(Channel::Dev, dir.path().join(".animus-dev"));
+    init_profile(&spec, false).unwrap();
+    let cfg = ProfileConfig::default();
+    let acp_cfg = AcpProcessConfig::from_channel_spec(&spec, &cfg.acp).unwrap();
+    let pool = Arc::new(
+        AcpWarmPool::with_factory(acp_cfg, Arc::new(MockTransportFactory::new())).unwrap(),
+    );
+    let state = DaemonState::new(spec, cfg, Some(pool)).unwrap();
+
+    let resident_sess = state
+        .create_session_with_provider(
+            Some("goal-resident-keep".to_string()),
+            None,
+            Some("/tmp".to_string()),
+            None,
+            None,
+            Some(AcpProviderKind::Antigravity),
+        )
+        .await;
+    let eph_sess = state
+        .create_session_with_provider(
+            Some("goal-ephemeral-reap".to_string()),
+            None,
+            Some("/tmp".to_string()),
+            None,
+            None,
+            Some(AcpProviderKind::Antigravity),
+        )
+        .await;
+
+    let req = GoalRunRequest {
+        goal: "Execute bounded subtask".to_string(),
+        cwd: Some("/tmp".to_string()),
+        verify_command: None,
+        max_turns: 2,
+        permission_policy: Some(AcpPermissionPolicy::AutoAcceptEdits),
+        provider: Some(AcpProviderKind::Antigravity),
+        model_tier: None,
+        model: None,
+        reasoning_effort: None,
+    };
+
+    let resident_res = execute_autonomous_goal(&state, &resident_sess.session_id, req.clone())
+        .await
+        .unwrap();
+    assert_eq!(resident_res.status, "completed");
+    assert!(state
+        .sessions
+        .read()
+        .await
+        .contains_key(&resident_sess.session_id));
+    assert!(state
+        .acp_bindings
+        .read()
+        .await
+        .contains_key(&resident_sess.session_id));
+
+    let eph_res = execute_autonomous_goal_with_lifecycle(
+        &state,
+        &eph_sess.session_id,
+        req.clone(),
+        SessionLifecyclePolicy::ephemeral(120, Some(2)),
+        4,
+    )
+    .await
+    .unwrap();
+    assert_eq!(eph_res.status, "completed");
+    assert!(!state
+        .sessions
+        .read()
+        .await
+        .contains_key(&eph_sess.session_id));
+    assert!(!state
+        .acp_bindings
+        .read()
+        .await
+        .contains_key(&eph_sess.session_id));
+
+    let guard_sess = state
+        .create_session_with_provider(
+            Some("goal-cap-guard".to_string()),
+            None,
+            Some("/tmp".to_string()),
+            None,
+            None,
+            Some(AcpProviderKind::Antigravity),
+        )
+        .await;
+    let (tx, _rx) = watch::channel(false);
+    state
+        .active_goal_cancels
+        .write()
+        .await
+        .insert("busy-slot-1".to_string(), tx);
+
+    let err = execute_autonomous_goal_with_lifecycle(
+        &state,
+        &guard_sess.session_id,
+        req,
+        SessionLifecyclePolicy::ephemeral(60, Some(1)),
+        1,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, DaemonError::ServiceUnavailable(_)));
+    assert!(!state
+        .active_goal_cancels
+        .read()
+        .await
+        .contains_key(&guard_sess.session_id));
+}
