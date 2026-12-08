@@ -206,6 +206,7 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${APP_DIR}/Contents/Info.plist" | grep -qx "wiki.veritas.animus"
           /usr/libexec/PlistBuddy -c "Print :AnimusChannel" "${APP_DIR}/Contents/Info.plist" | grep -qx "stable"
           /usr/libexec/PlistBuddy -c "Print :AnimusUiEngine" "${APP_DIR}/Contents/Info.plist" | grep -qx "gpui"
+          otool -L "${APP_DIR}/Contents/MacOS/animus-desktop" | grep -q 'CoreText\.framework'
           codesign --verify --deep --strict "${APP_DIR}"
           COPYFILE_DISABLE=1 tar -C dist/gpui/darwin-arm64 -czf "dist/Animus-${TAG}-darwin-arm64.tar.gz" Animus.app
           COPYFILE_DISABLE=1 tar -C dist/gpui/darwin-arm64 -cf - Animus.app | zstd -19 -T0 -o "dist/Animus-${TAG}-darwin-arm64.tar.zst"

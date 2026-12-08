@@ -13,8 +13,8 @@ android {
         applicationId = "wiki.veritas.animus"
         minSdk = 26
         targetSdk = 35
-        versionCode = 600
-        versionName = "0.7.0"
+        versionCode = 701
+        versionName = "0.7.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
