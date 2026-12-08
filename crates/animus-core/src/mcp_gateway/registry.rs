@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
 use tokio::sync::RwLock;
 
 use crate::error::CoreError;
@@ -17,7 +17,9 @@ use super::trifecta::{
     clear_or_bound_tool_result, evaluate_egress_guard, ActionableMcpError, TrifectaEgressPolicy,
 };
 
-/// Wire request sent over the `0600` Data-Plane UDS (`animus-mcp.sock`).
+const MAX_MCP_SERVERS_TOML_BYTES: usize = 512 * 1024;
+const MAX_MCP_SERVERS_COUNT: usize = 128;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum McpGatewayRequest {
@@ -42,7 +44,6 @@ pub enum McpGatewayRequest {
     },
 }
 
-/// Wire response returned over the `0600` Data-Plane UDS (`animus-mcp.sock`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum McpGatewayResponse {
@@ -74,8 +75,6 @@ pub enum McpGatewayResponse {
     },
 }
 
-/// Central Data-Plane MCP registry routing on-demand tool discovery and execution with automatic
-/// spill-to-disk + `truncate_middle` protection.
 pub struct McpGatewayRegistry {
     backends: RwLock<BTreeMap<String, Arc<dyn McpToolBackend>>>,
     truncate_chars: usize,
@@ -85,7 +84,6 @@ pub struct McpGatewayRegistry {
 }
 
 impl McpGatewayRegistry {
-    /// Creates an empty Data-Plane registry with truncation threshold and fallback spill directory.
     pub fn new(
         truncate_chars: usize,
         idle_ttl_secs: u64,
@@ -100,26 +98,80 @@ impl McpGatewayRegistry {
         }
     }
 
-    /// Configures the Lethal Trifecta & SSRF egress guard policy for this registry.
     pub fn with_egress_policy(mut self, policy: TrifectaEgressPolicy) -> Self {
         self.egress_policy = policy;
         self
     }
 
-    /// Registers a server backend under its summary name.
     pub async fn register(&self, backend: Arc<dyn McpToolBackend>) {
         let name = backend.summary().name;
         self.backends.write().await.insert(name, backend);
     }
 
-    /// Loads declarative/self-evolved script servers from `<profile_dir>/mcp_servers.toml` if present.
     pub async fn load_servers_toml(&self, path: impl AsRef<Path>) -> Result<usize, CoreError> {
         let path = path.as_ref();
-        if !path.exists() {
-            return Ok(0);
+        let link_meta = match tokio::fs::symlink_metadata(path).await {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(CoreError::Io(e)),
+        };
+        if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "mcp_servers.toml must be a regular file and not a symlink",
+            )));
         }
-        let raw = fs::read_to_string(path)?;
+
+        let file = tokio::fs::File::open(path).await?;
+        let handle_meta = file.metadata().await?;
+        if !handle_meta.file_type().is_file() {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "mcp_servers.toml handle is not a regular file",
+            )));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (handle_meta.dev(), handle_meta.ino()) != (link_meta.dev(), link_meta.ino()) {
+                return Err(CoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "mcp_servers.toml changed between metadata check and open",
+                )));
+            }
+        }
+
+        let mut buf = Vec::new();
+        tokio::io::AsyncReadExt::take(file, (MAX_MCP_SERVERS_TOML_BYTES as u64) + 1)
+            .read_to_end(&mut buf)
+            .await?;
+        if buf.len() > MAX_MCP_SERVERS_TOML_BYTES {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "mcp_servers.toml exceeds maximum size of {} bytes",
+                    MAX_MCP_SERVERS_TOML_BYTES
+                ),
+            )));
+        }
+        let raw = String::from_utf8(buf).map_err(|e| {
+            CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("mcp_servers.toml is not valid UTF-8: {e}"),
+            ))
+        })?;
+
         let parsed: McpServersFile = toml::from_str(&raw)?;
+        if parsed.servers.len() > MAX_MCP_SERVERS_COUNT {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "mcp_servers.toml declares {} servers, exceeding maximum of {}",
+                    parsed.servers.len(),
+                    MAX_MCP_SERVERS_COUNT
+                ),
+            )));
+        }
         let count = parsed.servers.len();
         for srv in parsed.servers {
             self.register(Arc::new(ScriptMcpBackend::new(srv))).await;
@@ -127,7 +179,6 @@ impl McpGatewayRegistry {
         Ok(count)
     }
 
-    /// Generates the zero-schema-tax one-line `<context>` hint listing server names and the 3 CLI commands.
     pub async fn format_context_hint(&self) -> String {
         let names: Vec<String> = self.backends.read().await.keys().cloned().collect();
         let list = if names.is_empty() {
@@ -140,7 +191,6 @@ impl McpGatewayRegistry {
         )
     }
 
-    /// Dispatches a single [`McpGatewayRequest`] and returns its [`McpGatewayResponse`].
     pub async fn handle_request(&self, req: McpGatewayRequest) -> McpGatewayResponse {
         match req {
             McpGatewayRequest::Health => McpGatewayResponse::Health {
@@ -302,5 +352,74 @@ impl McpGatewayRegistry {
             artifact_path: bounded.artifact_path,
             total_chars: bounded.total_chars,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn load_servers_toml_missing_file_returns_zero() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let registry = McpGatewayRegistry::new(4096, 60, dir.path());
+        let missing = dir.path().join("mcp_servers.toml");
+        let loaded = registry.load_servers_toml(&missing).await?;
+        assert_eq!(loaded, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn load_servers_toml_rejects_oversized_file() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let registry = McpGatewayRegistry::new(4096, 60, dir.path());
+        let path = dir.path().join("mcp_servers.toml");
+        let oversized = vec![b' '; MAX_MCP_SERVERS_TOML_BYTES + 1];
+        tokio::fs::write(&path, oversized).await?;
+        let err = registry.load_servers_toml(&path).await;
+        assert!(matches!(
+            err,
+            Err(CoreError::Io(io_err)) if io_err.kind() == std::io::ErrorKind::InvalidData
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn load_servers_toml_rejects_symlink() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let registry = McpGatewayRegistry::new(4096, 60, dir.path());
+        let target = dir.path().join("real_servers.toml");
+        let link = dir.path().join("mcp_servers.toml");
+        tokio::fs::write(&target, "").await?;
+        tokio::fs::symlink(&target, &link).await?;
+        let err = registry.load_servers_toml(&link).await;
+        assert!(matches!(
+            err,
+            Err(CoreError::Io(io_err)) if io_err.kind() == std::io::ErrorKind::InvalidData
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn load_servers_toml_rejects_excessive_server_count(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let registry = McpGatewayRegistry::new(4096, 60, dir.path());
+        let path = dir.path().join("mcp_servers.toml");
+        let mut toml_body = String::new();
+        for idx in 0..=MAX_MCP_SERVERS_COUNT {
+            toml_body.push_str(&format!(
+                "[[servers]]\nname = \"srv-{idx}\"\ndescription = \"d\"\n\n"
+            ));
+        }
+        tokio::fs::write(&path, toml_body).await?;
+        let err = registry.load_servers_toml(&path).await;
+        assert!(matches!(
+            err,
+            Err(CoreError::Io(io_err)) if io_err.kind() == std::io::ErrorKind::InvalidData
+        ));
+        Ok(())
     }
 }
