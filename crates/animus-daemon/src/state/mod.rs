@@ -3,7 +3,7 @@ mod artifacts;
 mod sessions;
 mod stream;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,11 +18,15 @@ use animus_core::profile::list_config_backups;
 use animus_core::resilience::{AdaptiveLimiter, AuditHashChain, LatencyHistogram};
 use animus_core::self_improve::SelfImproveOrchestrator;
 use animus_core::CoreRuntime;
+use animus_protocol::config::StaticPeerConfig;
+use animus_protocol::security::sha256_hex;
 use animus_protocol::{
-    AcpPermissionPolicy, Channel, ChannelSpec, DaemonStreamEvent, ProfileConfig, RedactionPipeline,
-    StreamResponse, Task, TaskPushNotificationConfig, TaskState,
+    AcpPermissionPolicy, Channel, ChannelSpec, DaemonStreamEvent, MeshHostSummary,
+    MeshTransportKind, ProfileConfig, RedactionPipeline, StreamResponse, Task,
+    TaskPushNotificationConfig, TaskState, ANIMUS_VERSION,
 };
 use chrono::{DateTime, Duration, Utc};
+use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot, watch, Mutex as AsyncMutex, RwLock};
 
@@ -57,6 +61,86 @@ pub fn resolve_effective_bind_addr(spec: &ChannelSpec, config: &ProfileConfig) -
         configured.to_string()
     } else {
         spec.http_bind_addr.clone()
+    }
+}
+
+fn sanitize_harness_label(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in raw.trim().chars() {
+        if out.len() >= 48 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if matches!(ch, '-' | '_' | '.') {
+            if !out.is_empty() && !prev_sep {
+                out.push('-');
+                prev_sep = true;
+            }
+        } else if !out.is_empty() && !prev_sep {
+            out.push('-');
+            prev_sep = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+pub fn build_collision_resistant_harness_id(
+    agent_name: &str,
+    channel: Channel,
+    identity: &DeviceIdentity,
+) -> String {
+    let label = [
+        agent_name.to_string(),
+        std::env::var("HOSTNAME").unwrap_or_default(),
+        std::env::var("COMPUTERNAME").unwrap_or_default(),
+    ]
+    .into_iter()
+    .map(|candidate| sanitize_harness_label(&candidate))
+    .find(|cleaned| !cleaned.is_empty())
+    .unwrap_or_else(|| "animus-harness".to_string());
+    let fp = sha256_hex(&identity.verifying_key().to_bytes());
+    let short_fp = fp.get(..8).unwrap_or(fp.as_str());
+    format!("{label}-{}-{short_fp}", channel.as_str())
+}
+
+fn static_peer_to_host_summary(peer: &StaticPeerConfig, channel: Channel) -> MeshHostSummary {
+    let peer_id = peer.id.trim().to_string();
+    let endpoint = peer.endpoint.trim().trim_end_matches('/').to_string();
+    MeshHostSummary {
+        host_id: peer_id.clone(),
+        hostname: peer_id,
+        os: "unknown".to_string(),
+        arch: "unknown".to_string(),
+        channel,
+        version: ANIMUS_VERSION.to_string(),
+        online: true,
+        transport: MeshTransportKind::DirectA2a,
+        endpoint_url: Some(endpoint),
+        last_seen_at: Utc::now().to_rfc3339(),
+        agents: Vec::new(),
+        active_session_count: 0,
+    }
+}
+
+fn sync_static_peers_now(
+    mesh: &MeshRegistry,
+    channel: Channel,
+    previous: &[StaticPeerConfig],
+    next: &[StaticPeerConfig],
+) {
+    let next_ids: HashSet<&str> = next.iter().map(|p| p.id.trim()).collect();
+    for old_peer in previous {
+        let old_id = old_peer.id.trim();
+        if !old_id.is_empty() && !next_ids.contains(old_id) {
+            let _ = mesh.remove_remote_host(old_id).now_or_never();
+        }
+    }
+    for peer in next {
+        let summary = static_peer_to_host_summary(peer, channel);
+        let _ = mesh.upsert_remote_host(summary).now_or_never();
     }
 }
 
@@ -186,7 +270,8 @@ impl DaemonState {
 
         let spec = core.spec.clone();
         let config = core.config.clone();
-        let harness_id = format!("{}-{}", config.a2a.agent_name, spec.channel.as_str());
+        let harness_id =
+            build_collision_resistant_harness_id(&config.a2a.agent_name, spec.channel, &identity);
         let has_mock_pool = acp_pool.as_ref().is_some_and(|p| !p.uses_real_stdio());
         let mesh = MeshRegistry::new(
             harness_id.clone(),
@@ -194,6 +279,7 @@ impl DaemonState {
             &spec.gemini_dir,
             has_mock_pool,
         );
+        sync_static_peers_now(&mesh, spec.channel, &[], &config.peers);
         let noema = NoemaFieldSupervisor::new(&core, harness_id.clone(), bind_addr.clone())?;
         let local_auth_token = generate_per_boot_bearer_token()?;
         let local_auth_token_path = spec.run_dir.join("daemon.token");
@@ -310,7 +396,14 @@ impl DaemonState {
     }
 
     pub fn replace_live_config(&self, next: ProfileConfig) {
-        *self.live_config.write().unwrap_or_else(|e| e.into_inner()) = next;
+        let next_peers = next.peers.clone();
+        let prev_peers = {
+            let mut guard = self.live_config.write().unwrap_or_else(|e| e.into_inner());
+            let prev = guard.peers.clone();
+            *guard = next;
+            prev
+        };
+        sync_static_peers_now(&self.mesh, self.spec.channel, &prev_peers, &next_peers);
     }
 
     pub fn hot_reload_generation(&self) -> u64 {
@@ -565,4 +658,111 @@ pub fn generate_per_boot_bearer_token() -> Result<String, DaemonError> {
         let _ = write!(&mut hex, "{byte:02x}");
     }
     Ok(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use animus_core::profile::init_profile;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn sample_peer(id: &str, endpoint: &str, key_byte: u8) -> StaticPeerConfig {
+        StaticPeerConfig {
+            id: id.to_string(),
+            endpoint: endpoint.to_string(),
+            pubkey_b64: URL_SAFE_NO_PAD.encode([key_byte; 32]),
+            capabilities: vec!["mesh".to_string(), "noema".to_string()],
+        }
+    }
+
+    #[test]
+    fn different_ed25519_identities_produce_distinct_harness_ids_with_default_config() {
+        let dir_a = tempdir().unwrap();
+        let spec_a = Channel::Stable.spec(dir_a.path());
+        init_profile(&spec_a, true).unwrap();
+        let state_a = DaemonState::new(spec_a.clone(), ProfileConfig::default(), None).unwrap();
+
+        let dir_b = tempdir().unwrap();
+        let spec_b = Channel::Stable.spec(dir_b.path());
+        init_profile(&spec_b, true).unwrap();
+        let state_b = DaemonState::new(spec_b, ProfileConfig::default(), None).unwrap();
+
+        assert_ne!(state_a.harness_id, "animus-harness-stable");
+        assert_ne!(state_b.harness_id, "animus-harness-stable");
+        assert_ne!(state_a.harness_id, state_b.harness_id);
+        assert!(state_a.harness_id.starts_with("animus-harness-stable-"));
+        assert!(state_b.harness_id.starts_with("animus-harness-stable-"));
+
+        let state_a_reloaded = DaemonState::new(spec_a, ProfileConfig::default(), None).unwrap();
+        assert_eq!(state_a.harness_id, state_a_reloaded.harness_id);
+    }
+
+    #[tokio::test]
+    async fn static_peers_auto_register_and_sync_on_hot_reload() {
+        let dir = tempdir().unwrap();
+        let spec = Channel::Dev.spec(dir.path());
+        init_profile(&spec, true).unwrap();
+
+        let cfg = ProfileConfig {
+            peers: vec![
+                sample_peer("peer-alpha", "http://192.168.1.10:17421/", 11),
+                sample_peer("peer-beta", "http://192.168.1.11:17421", 22),
+            ],
+            ..Default::default()
+        };
+
+        let state = DaemonState::new(spec, cfg.clone(), None).unwrap();
+
+        let alpha = state.mesh.get_remote_host("peer-alpha").await.unwrap();
+        assert_eq!(alpha.transport, MeshTransportKind::DirectA2a);
+        assert_eq!(
+            alpha.endpoint_url.as_deref(),
+            Some("http://192.168.1.10:17421")
+        );
+        assert!(alpha.online);
+        assert!(state.mesh.get_remote_host("peer-beta").await.is_some());
+
+        state
+            .mesh
+            .upsert_remote_host(MeshHostSummary {
+                host_id: "relay-ephemeral".to_string(),
+                hostname: "relay-ephemeral".to_string(),
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                channel: Channel::Dev,
+                version: ANIMUS_VERSION.to_string(),
+                online: true,
+                transport: MeshTransportKind::RelayWs,
+                endpoint_url: None,
+                last_seen_at: Utc::now().to_rfc3339(),
+                agents: Vec::new(),
+                active_session_count: 0,
+            })
+            .await;
+
+        let mut updated = cfg;
+        updated.peers = vec![
+            sample_peer("peer-alpha", "http://192.168.1.99:17421", 11),
+            sample_peer("peer-gamma", "http://10.0.0.8:17421", 33),
+        ];
+        state.replace_live_config(updated);
+
+        assert!(state.mesh.get_remote_host("peer-beta").await.is_none());
+        let alpha_updated = state.mesh.get_remote_host("peer-alpha").await.unwrap();
+        assert_eq!(
+            alpha_updated.endpoint_url.as_deref(),
+            Some("http://192.168.1.99:17421")
+        );
+        let gamma = state.mesh.get_remote_host("peer-gamma").await.unwrap();
+        assert_eq!(gamma.transport, MeshTransportKind::DirectA2a);
+        assert_eq!(gamma.endpoint_url.as_deref(), Some("http://10.0.0.8:17421"));
+        assert!(state
+            .mesh
+            .get_remote_host("relay-ephemeral")
+            .await
+            .is_some());
+    }
 }
