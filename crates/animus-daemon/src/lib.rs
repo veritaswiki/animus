@@ -23,6 +23,7 @@ pub mod mesh;
 mod mesh_dispatch;
 mod mesh_transport;
 pub mod noema;
+pub mod openai_compat;
 pub mod ops;
 pub mod preferences;
 pub mod relay;
@@ -66,6 +67,7 @@ pub use mcp::{
 };
 pub use mesh::{dispatch_local_mesh, dispatch_mesh_request, MeshRegistry, MAX_MESH_REMOTE_HOSTS};
 pub use noema::{MitosisHotUpgradeOrchestrator, NoemaFieldSupervisor};
+pub use openai_compat::{execute_openai_compat_turn, OpenAiCompatTurnOptions};
 pub use ops::{
     build_ops_status, execute_ops_action, is_strict_semver_release_tag,
     validate_stable_signed_release, OpsActionRequest, OpsActionResponse, OpsStatusResponse,

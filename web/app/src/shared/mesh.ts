@@ -23,6 +23,7 @@ export const ACP_PROVIDER_KINDS = [
   "codex",
   "pi",
   "opencode",
+  "openai-compat",
   "custom",
 ] as const;
 
@@ -364,6 +365,14 @@ export const DEFAULT_ACP_CAPABILITIES: Record<AcpProviderKind, AcpProviderCapabi
     forkSession: true,
     forbidCustomAgentFlag: false,
   },
+  "openai-compat": {
+    streaming: true,
+    mcpHttp: false,
+    jsonSchemaOutput: true,
+    interactiveSteer: false,
+    forkSession: false,
+    forbidCustomAgentFlag: false,
+  },
   custom: {
     streaming: true,
     mcpHttp: false,
@@ -380,6 +389,7 @@ export const ACP_PROVIDER_LABELS: Record<AcpProviderKind, string> = {
   codex: "Codex",
   pi: "Pi",
   opencode: "OpenCode",
+  "openai-compat": "OpenAI Compat",
   custom: "Custom ACP",
 };
 

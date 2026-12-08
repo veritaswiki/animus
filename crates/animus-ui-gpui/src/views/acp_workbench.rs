@@ -26,6 +26,7 @@ pub fn provider_short_label(provider: AcpProviderKind) -> &'static str {
         AcpProviderKind::Codex => "Codex",
         AcpProviderKind::Pi => "Pi",
         AcpProviderKind::OpenCode => "OpenCode",
+        AcpProviderKind::OpenAiCompat => "OpenAI",
         AcpProviderKind::Custom => "Custom",
     }
 }

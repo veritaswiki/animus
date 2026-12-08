@@ -33,6 +33,8 @@ pub enum AcpProviderKind {
     /// OpenCode ACP adapter.
     #[serde(rename = "opencode", alias = "open-code", alias = "open_code")]
     OpenCode,
+    #[serde(rename = "openai-compat", alias = "openai_compat")]
+    OpenAiCompat,
     /// Operator-configured custom ACP adapter registered via `acp.custom_providers`.
     #[serde(rename = "custom")]
     Custom,
@@ -40,12 +42,13 @@ pub enum AcpProviderKind {
 
 impl AcpProviderKind {
     /// All canonical ACP provider variants in deterministic display order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Antigravity,
         Self::ClaudeCode,
         Self::Codex,
         Self::Pi,
         Self::OpenCode,
+        Self::OpenAiCompat,
         Self::Custom,
     ];
 
@@ -57,6 +60,7 @@ impl AcpProviderKind {
             Self::Codex => "codex",
             Self::Pi => "pi",
             Self::OpenCode => "opencode",
+            Self::OpenAiCompat => "openai-compat",
             Self::Custom => "custom",
         }
     }
@@ -77,6 +81,7 @@ impl AcpProviderKind {
             Self::Codex => "codex",
             Self::Pi => "pi",
             Self::OpenCode => "opencode",
+            Self::OpenAiCompat => "",
             Self::Custom => "",
         }
     }
@@ -124,6 +129,14 @@ impl AcpProviderKind {
                 fork_session: true,
                 forbid_custom_agent_flag: false,
             },
+            Self::OpenAiCompat => AcpProviderCapabilities {
+                streaming: true,
+                mcp_http: false,
+                json_schema_output: true,
+                interactive_steer: false,
+                fork_session: false,
+                forbid_custom_agent_flag: false,
+            },
             Self::Custom => AcpProviderCapabilities {
                 streaming: true,
                 mcp_http: false,
@@ -143,9 +156,10 @@ impl AcpProviderKind {
             "codex" => Ok(Self::Codex),
             "pi" => Ok(Self::Pi),
             "opencode" | "open-code" | "open_code" => Ok(Self::OpenCode),
+            "openai-compat" | "openai_compat" | "openai" => Ok(Self::OpenAiCompat),
             "custom" => Ok(Self::Custom),
             other => Err(ProtocolError::ConfigValidation(format!(
-                "invalid ACP provider '{other}': expected one of antigravity, claude-code, codex, pi, opencode, custom"
+                "invalid ACP provider '{other}': expected one of antigravity, claude-code, codex, pi, opencode, openai-compat, custom"
             ))),
         }
     }
@@ -412,6 +426,7 @@ mod tests {
             (AcpProviderKind::Codex, "codex", false),
             (AcpProviderKind::Pi, "pi", false),
             (AcpProviderKind::OpenCode, "opencode", false),
+            (AcpProviderKind::OpenAiCompat, "openai-compat", false),
             (AcpProviderKind::Custom, "custom", false),
         ];
 
@@ -424,6 +439,15 @@ mod tests {
             assert_eq!(decoded, kind);
             assert_eq!(AcpProviderKind::parse(wire).unwrap(), kind);
         }
+
+        assert_eq!(
+            serde_json::from_str::<AcpProviderKind>("\"openai_compat\"").unwrap(),
+            AcpProviderKind::OpenAiCompat
+        );
+        assert_eq!(
+            AcpProviderKind::parse("openai_compat").unwrap(),
+            AcpProviderKind::OpenAiCompat
+        );
 
         assert_eq!(
             serde_json::from_str::<AcpProviderKind>("\"open-code\"").unwrap(),

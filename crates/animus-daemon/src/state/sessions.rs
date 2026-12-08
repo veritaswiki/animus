@@ -50,6 +50,10 @@ pub struct SessionState {
     pub title: Option<String>,
     #[serde(default)]
     pub provider: AcpProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub channel: Channel,
     pub cwd: String,
     #[serde(skip)]
@@ -190,6 +194,8 @@ impl DaemonState {
             acp_session_id: None,
             title: clean_title,
             provider: active_provider,
+            model_tier: None,
+            model: None,
             channel: self.spec.channel,
             cwd: resolved_cwd,
             cwd_explicit,

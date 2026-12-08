@@ -26,8 +26,9 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::acp_session::{execute_external_provider_prompt, execute_live_acp_turn};
+use crate::acp_session::{execute_external_provider_turn_with_options, execute_live_acp_turn};
 use crate::error::DaemonError;
+use crate::openai_compat::OpenAiCompatTurnOptions;
 use crate::state::{DaemonState, SessionMessage};
 
 /// Maximum allowed autonomous turns per goal request (hard safety breaker).
@@ -108,6 +109,13 @@ pub async fn execute_autonomous_goal(
         cancels.insert(session_id.to_string(), cancel_tx);
     }
 
+    let openai_options = OpenAiCompatTurnOptions {
+        model_tier: req.model_tier.clone(),
+        model: req.model.clone(),
+        reasoning_effort: req.reasoning_effort.clone(),
+        permission_policy: req.permission_policy,
+    };
+
     let loop_outcome = run_goal_turns(
         state,
         session_id,
@@ -117,6 +125,7 @@ pub async fn execute_autonomous_goal(
         provider,
         verify_cmd.as_deref(),
         req.max_turns,
+        &openai_options,
         &mut cancel_rx,
     )
     .await;
@@ -152,6 +161,7 @@ async fn run_goal_turns(
     provider: AcpProviderKind,
     verify_cmd: Option<&str>,
     max_turns: u32,
+    openai_options: &OpenAiCompatTurnOptions,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<GoalRunResult, DaemonError> {
     let mut turn_logs = Vec::new();
@@ -209,9 +219,8 @@ async fn run_goal_turns(
             Vec::new(),
         );
 
-        // Execute turn while watching for external Interrupt/Cancel signals.
         let exec_res = tokio::select! {
-            res = execute_goal_provider_turn(state, session_id, session_turn, cwd, provider, &prompt) => Some(res),
+            res = execute_goal_provider_turn(state, session_id, session_turn, cwd, provider, &prompt, openai_options) => Some(res),
             _ = cancel_rx.changed() => None,
         };
 
@@ -348,15 +357,23 @@ async fn execute_goal_provider_turn(
     cwd: &str,
     provider: AcpProviderKind,
     prompt: &str,
+    openai_options: &OpenAiCompatTurnOptions,
 ) -> Result<(String, String), DaemonError> {
     if provider == AcpProviderKind::Antigravity {
         let outcome = execute_live_acp_turn(state, session_id, turn, cwd, prompt).await?;
         Ok((outcome.stop_reason, outcome.response_text))
     } else {
-        let reply =
-            execute_external_provider_prompt(state, session_id, turn, cwd, provider, prompt)
-                .await?;
-        Ok(("end_turn".to_string(), reply))
+        let outcome = execute_external_provider_turn_with_options(
+            state,
+            session_id,
+            turn,
+            cwd,
+            provider,
+            prompt,
+            openai_options,
+        )
+        .await?;
+        Ok((outcome.stop_reason, outcome.response_text))
     }
 }
 
