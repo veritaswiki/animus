@@ -1,7 +1,5 @@
-//! Session lifecycle, bounded per-session history, append-only `journal.jsonl`, and persistent
-//! FreeHand `context_rollover` handoff bridging via [`animus_core::CoreRuntime`].
-
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use animus_core::context::{
     perform_context_rollover, JournalAuthor, JournalEntry, JournalEntryKind, RolloverHandoff,
@@ -20,7 +18,9 @@ use crate::error::DaemonError;
 
 use super::{DaemonState, MAX_IN_MEMORY_SESSIONS, MAX_MESSAGES_PER_SESSION};
 
-/// Outcome of a persistent context rollover backed by [`animus_core::CoreRuntime`].
+pub const MAX_ROLLOVER_SUMMARY_BYTES: usize = 1024;
+pub const MAX_ROLLOVER_ACTIVE_ARTIFACTS: usize = 32;
+
 #[derive(Debug, Clone)]
 pub struct DaemonRolloverOutcome {
     pub old_session_id: String,
@@ -29,7 +29,6 @@ pub struct DaemonRolloverOutcome {
     pub handoff: RolloverHandoff,
 }
 
-/// Message record kept in daemon session history (NEVER contains raw Tier 2 HTML).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionMessage {
     pub turn: u32,
@@ -40,7 +39,6 @@ pub struct SessionMessage {
     pub timestamp: DateTime<Utc>,
 }
 
-/// Live per-session state tracked by `animus-daemon`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionState {
     pub session_id: String,
@@ -69,8 +67,60 @@ pub struct SessionState {
     pub updated_at: DateTime<Utc>,
 }
 
+fn bound_rollover_summary(handoff_summary: Option<String>, session_id: &str, turn: u32) -> String {
+    let raw = handoff_summary
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("Rolled over from {session_id} at turn {turn}"));
+    truncate_utf8_bytes(&raw, MAX_ROLLOVER_SUMMARY_BYTES).to_string()
+}
+
+fn collect_bounded_active_artifacts(messages: &[SessionMessage]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut active_artifacts = Vec::new();
+    for msg in messages {
+        if let Some(artifact) = msg.artifact_ref.as_ref() {
+            if seen.insert(artifact.ui_artifact_id.as_str()) {
+                active_artifacts.push(artifact.ui_artifact_id.clone());
+                if active_artifacts.len() >= MAX_ROLLOVER_ACTIVE_ARTIFACTS {
+                    break;
+                }
+            }
+        }
+    }
+    active_artifacts
+}
+
+fn resolve_rollover_workspace_paths(
+    profile_dir: &Path,
+    traces_dir: &Path,
+    session_id: &str,
+    cwd: &str,
+    cwd_explicit: bool,
+) -> PathBuf {
+    if cwd_explicit {
+        let candidate = PathBuf::from(cwd.trim());
+        if candidate.is_absolute() {
+            let is_symlink = std::fs::symlink_metadata(&candidate) // ASYNC-SYNC-OK: spawn_blocking
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false);
+            if !is_symlink {
+                let norm_traces = canonical_or_lexical(traces_dir);
+                let norm_cand = canonical_or_lexical(&candidate);
+                if norm_traces != norm_cand
+                    && !norm_traces.starts_with(&norm_cand)
+                    && !norm_cand.starts_with(&norm_traces)
+                {
+                    return candidate;
+                }
+            }
+        }
+    }
+    profile_dir
+        .join("workspaces")
+        .join(sanitize_identifier(session_id, "default"))
+}
+
 impl DaemonState {
-    /// Appends a message to `sess.messages`, evicting oldest entries beyond [`MAX_MESSAGES_PER_SESSION`].
     pub fn push_session_message(sess: &mut SessionState, msg: SessionMessage) {
         sess.messages.push(msg);
         if sess.messages.len() > MAX_MESSAGES_PER_SESSION {
@@ -79,7 +129,6 @@ impl DaemonState {
         }
     }
 
-    /// Best-effort append to the channel-isolated append-only `journal.jsonl` for `session_id`.
     pub fn append_journal_entry(
         &self,
         session_id: &str,
@@ -113,7 +162,6 @@ impl DaemonState {
         }
     }
 
-    /// Creates and registers a new session, emitting [`DaemonStreamEvent::SessionStarted`].
     pub async fn create_session(
         &self,
         session_id: Option<String>,
@@ -133,7 +181,6 @@ impl DaemonState {
         .await
     }
 
-    /// Creates and registers a new session bound to an explicit or default [`AcpProviderKind`].
     pub async fn create_session_with_provider(
         &self,
         session_id: Option<String>,
@@ -155,7 +202,6 @@ impl DaemonState {
         .await
     }
 
-    /// Creates and registers a new session with optional explicit provider and title.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_session_full(
         &self,
@@ -230,10 +276,6 @@ impl DaemonState {
         state
     }
 
-    /// Executes a persistent `context_rollover` via [`animus_core::CoreRuntime`]:
-    /// writes `<workspace>/.animus/working_context.md`, appends a rollover record to the
-    /// channel-isolated append-only `journal.jsonl`, registers a fresh session, and broadcasts
-    /// [`DaemonStreamEvent::SessionRollover`].
     pub async fn rollover_session(
         &self,
         session_id: &str,
@@ -251,15 +293,8 @@ impl DaemonState {
             }
         };
 
-        let summary = handoff_summary
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("Rolled over from {} at turn {}", old.session_id, old.turn));
-
+        let summary = bound_rollover_summary(handoff_summary, &old.session_id, old.turn);
         let new_session_id = format!("sess-{}", uuid::Uuid::new_v4().simple());
-        let workspace_dir = self.resolve_rollover_workspace(&old);
-
-        let isolated_traces = self.core.open_trace_store(Some(&workspace_dir))?;
-        let journal = isolated_traces.journal_for(&old.session_id)?;
         let verified_facts: Vec<String> = old
             .messages
             .iter()
@@ -275,11 +310,7 @@ impl DaemonState {
                 )
             })
             .collect();
-        let active_artifacts: Vec<String> = old
-            .messages
-            .iter()
-            .filter_map(|m| m.artifact_ref.as_ref().map(|a| a.ui_artifact_id.clone()))
-            .collect();
+        let active_artifacts = collect_bounded_active_artifacts(&old.messages);
         let working_ctx = WorkingContext {
             session_id: old.session_id.clone(),
             goal: summary.clone(),
@@ -294,14 +325,40 @@ impl DaemonState {
             updated_at: Utc::now(),
         };
 
-        let handoff = perform_context_rollover(
-            &workspace_dir,
-            &journal,
-            working_ctx,
-            new_session_id.clone(),
-            reason,
-            old.meter.clone(),
-        )?;
+        let core = self.core.clone();
+        let profile_dir = self.spec.profile_dir.clone();
+        let traces_dir = self.spec.traces_dir.clone();
+        let old_session_id = old.session_id.clone();
+        let old_cwd = old.cwd.clone();
+        let old_cwd_explicit = old.cwd_explicit;
+        let old_meter = old.meter.clone();
+        let blocking_new_session_id = new_session_id.clone();
+
+        let handoff =
+            tokio::task::spawn_blocking(move || -> Result<RolloverHandoff, DaemonError> {
+                let workspace_dir = resolve_rollover_workspace_paths(
+                    &profile_dir,
+                    &traces_dir,
+                    &old_session_id,
+                    &old_cwd,
+                    old_cwd_explicit,
+                );
+                let isolated_traces = core.open_trace_store(Some(&workspace_dir))?;
+                let journal = isolated_traces.journal_for(&old_session_id)?;
+                let handoff = perform_context_rollover(
+                    &workspace_dir,
+                    &journal,
+                    working_ctx,
+                    blocking_new_session_id,
+                    reason,
+                    old_meter,
+                )?;
+                Ok(handoff)
+            })
+            .await
+            .map_err(|err| {
+                DaemonError::Internal(format!("rollover blocking task failed: {err}"))
+            })??;
 
         self.close_session_acp_binding(&old.session_id).await;
         let _ = self.cancel_active_goal(&old.session_id).await;
@@ -347,24 +404,17 @@ impl DaemonState {
         (fallback.display().to_string(), false)
     }
 
+    #[cfg(test)]
     fn resolve_rollover_workspace(&self, sess: &SessionState) -> PathBuf {
-        if sess.cwd_explicit {
-            let candidate = PathBuf::from(sess.cwd.trim());
-            if candidate.is_absolute() {
-                let norm_traces = canonical_or_lexical(&self.spec.traces_dir);
-                let norm_cand = canonical_or_lexical(&candidate);
-                if norm_traces != norm_cand && !norm_traces.starts_with(&norm_cand) {
-                    return candidate;
-                }
-            }
-        }
-        self.spec
-            .profile_dir
-            .join("workspaces")
-            .join(sanitize_identifier(&sess.session_id, "default"))
+        resolve_rollover_workspace_paths(
+            &self.spec.profile_dir,
+            &self.spec.traces_dir,
+            &sess.session_id,
+            &sess.cwd,
+            sess.cwd_explicit,
+        )
     }
 
-    /// Ensures a session exists for `session_id`, creating one lazily if absent.
     pub async fn ensure_session(&self, session_id: &str) -> SessionState {
         if let Some(existing) = self.sessions.read().await.get(session_id).cloned() {
             return existing;
@@ -373,8 +423,6 @@ impl DaemonState {
             .await
     }
 
-    /// Deletes a session, cancelling any active goal or external subprocess and closing its
-    /// persistent ACP subprocess binding.
     pub async fn delete_session(&self, session_id: &str) -> Result<(), DaemonError> {
         let existed = self.sessions.write().await.remove(session_id).is_some();
         let _ = self.cancel_active_goal(session_id).await;
@@ -392,7 +440,6 @@ impl DaemonState {
         Ok(())
     }
 
-    /// Marks `ui_emitted = true` on the targeted session (or the most recently updated session if None).
     pub async fn mark_ui_emitted(&self, session_id: Option<&str>) -> Option<(String, u32)> {
         let mut sessions = self.sessions.write().await;
         let target_key = if let Some(id) = session_id {
@@ -416,5 +463,214 @@ impl DaemonState {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use animus_protocol::ProfileConfig;
+    use std::sync::Arc;
+    use tempfile::tempdir;
+
+    fn test_daemon_state(home: &Path) -> Arc<DaemonState> {
+        let spec = Channel::Stable.spec(home);
+        let config = ProfileConfig::default();
+        DaemonState::new(spec, config, None).expect("daemon state")
+    }
+
+    fn make_session(session_id: &str, cwd: &Path, cwd_explicit: bool) -> SessionState {
+        let now = Utc::now();
+        SessionState {
+            session_id: session_id.to_string(),
+            acp_session_id: None,
+            title: None,
+            provider: AcpProviderKind::default(),
+            channel: Channel::Stable,
+            cwd: cwd.display().to_string(),
+            cwd_explicit,
+            genui_mode: GenUiMode::StrictGenUi,
+            turn: 3,
+            ui_emitted: false,
+            meter: ContextMeter {
+                session_id: session_id.to_string(),
+                turn: 3,
+                input_tokens: 100,
+                output_tokens: 50,
+                cache_read_tokens: 20,
+                context_window_tokens: 1_000_000,
+                rollover_recommended: false,
+            },
+            consecutive_low_cache_turns: 0,
+            rolled_over_from: None,
+            handoff_summary: None,
+            messages: Vec::new(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rollover_workspace_rejects_symlink() {
+        let home = tempdir().expect("tempdir");
+        let state = test_daemon_state(home.path());
+        let target_dir = home.path().join("real-workspace");
+        std::fs::create_dir_all(&target_dir).expect("create target dir");
+        let link_dir = home.path().join("link-workspace");
+        std::os::unix::fs::symlink(&target_dir, &link_dir).expect("create symlink");
+
+        let sess = make_session("sess-symlink", &link_dir, true);
+        let resolved = state.resolve_rollover_workspace(&sess);
+        let expected_fallback = state
+            .spec
+            .profile_dir
+            .join("workspaces")
+            .join("sess-symlink");
+        assert_eq!(resolved, expected_fallback);
+    }
+
+    #[test]
+    fn resolve_rollover_workspace_rejects_traces_dir_bidirectional_overlap() {
+        let home = tempdir().expect("tempdir");
+        let state = test_daemon_state(home.path());
+        let nested_in_traces = state.spec.traces_dir.join("nested").join("workspace");
+        std::fs::create_dir_all(&nested_in_traces).expect("create nested traces dir");
+        let unrelated = home.path().join("unrelated-workspace");
+        std::fs::create_dir_all(&unrelated).expect("create unrelated dir");
+
+        let expected_fallback = state
+            .spec
+            .profile_dir
+            .join("workspaces")
+            .join("sess-overlap");
+
+        let sess_nested = make_session("sess-overlap", &nested_in_traces, true);
+        assert_eq!(
+            state.resolve_rollover_workspace(&sess_nested),
+            expected_fallback
+        );
+
+        let sess_same = make_session("sess-overlap", &state.spec.traces_dir, true);
+        assert_eq!(
+            state.resolve_rollover_workspace(&sess_same),
+            expected_fallback
+        );
+
+        let sess_parent = make_session("sess-overlap", &state.spec.profile_dir, true);
+        assert_eq!(
+            state.resolve_rollover_workspace(&sess_parent),
+            expected_fallback
+        );
+
+        let sess_valid = make_session("sess-overlap", &unrelated, true);
+        assert_eq!(state.resolve_rollover_workspace(&sess_valid), unrelated);
+    }
+
+    #[test]
+    fn bound_rollover_summary_truncates_utf8_safely() {
+        let straddling = format!("{}中end", "a".repeat(MAX_ROLLOVER_SUMMARY_BYTES - 1));
+        let bounded = bound_rollover_summary(Some(straddling), "sess-1", 2);
+        assert_eq!(bounded.len(), MAX_ROLLOVER_SUMMARY_BYTES - 1);
+        assert!(bounded.is_char_boundary(bounded.len()));
+        assert!(bounded.chars().all(|c| c == 'a'));
+
+        let cjk = "界".repeat(MAX_ROLLOVER_SUMMARY_BYTES);
+        let bounded_cjk = bound_rollover_summary(Some(cjk), "sess-1", 2);
+        assert!(bounded_cjk.len() <= MAX_ROLLOVER_SUMMARY_BYTES);
+        assert_eq!(bounded_cjk.len() % 3, 0);
+    }
+
+    #[test]
+    fn collect_bounded_active_artifacts_deduplicates_and_caps() {
+        let now = Utc::now();
+        let mut messages = Vec::new();
+        for idx in 0..45 {
+            let id = format!("art-{idx:02}");
+            for _ in 0..2 {
+                messages.push(SessionMessage {
+                    turn: idx,
+                    role: "assistant".to_string(),
+                    text: "ok".to_string(),
+                    artifact_ref: Some(UiArtifactRef {
+                        ui_artifact_id: id.clone(),
+                        summary: "s".to_string(),
+                        kind: None,
+                        content_sha256: None,
+                    }),
+                    timestamp: now,
+                });
+            }
+        }
+
+        let artifacts = collect_bounded_active_artifacts(&messages);
+        assert_eq!(artifacts.len(), MAX_ROLLOVER_ACTIVE_ARTIFACTS);
+        assert_eq!(artifacts.first().map(String::as_str), Some("art-00"));
+        assert_eq!(artifacts.last().map(String::as_str), Some("art-31"));
+        let unique: HashSet<&str> = artifacts.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), MAX_ROLLOVER_ACTIVE_ARTIFACTS);
+    }
+
+    #[tokio::test]
+    async fn rollover_session_bounds_summary_and_artifacts_via_spawn_blocking() {
+        let home = tempdir().expect("tempdir");
+        let state = test_daemon_state(home.path());
+        let workspace = home.path().join("project-ws");
+        std::fs::create_dir_all(&workspace).expect("create workspace");
+
+        let created = state
+            .create_session(
+                Some("sess-rollover".to_string()),
+                None,
+                Some(workspace.display().to_string()),
+                None,
+                None,
+            )
+            .await;
+
+        {
+            let mut sessions = state.sessions.write().await;
+            if let Some(sess) = sessions.get_mut(&created.session_id) {
+                for idx in 0..40u32 {
+                    DaemonState::push_session_message(
+                        sess,
+                        SessionMessage {
+                            turn: idx,
+                            role: "assistant".to_string(),
+                            text: "msg".to_string(),
+                            artifact_ref: Some(UiArtifactRef {
+                                ui_artifact_id: format!("ui-art-{idx:02}"),
+                                summary: "summary".to_string(),
+                                kind: None,
+                                content_sha256: None,
+                            }),
+                            timestamp: Utc::now(),
+                        },
+                    );
+                }
+            }
+        }
+
+        let long_summary = format!("{}🚀tail", "x".repeat(MAX_ROLLOVER_SUMMARY_BYTES - 1));
+        let outcome = state
+            .rollover_session(
+                &created.session_id,
+                Some(long_summary),
+                RolloverReason::KvCacheCollapse,
+                false,
+            )
+            .await
+            .expect("rollover succeeds");
+
+        assert_eq!(
+            outcome.handoff_summary.len(),
+            MAX_ROLLOVER_SUMMARY_BYTES - 1
+        );
+        let working_ctx_md =
+            std::fs::read_to_string(workspace.join(".animus").join("working_context.md"))
+                .expect("read working_context.md");
+        assert!(working_ctx_md.contains("ui-art-00"));
+        assert!(working_ctx_md.contains("ui-art-31"));
+        assert!(!working_ctx_md.contains("ui-art-32"));
     }
 }
