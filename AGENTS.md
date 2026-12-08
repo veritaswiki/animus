@@ -7,7 +7,7 @@ High-signal invariants for every coding agent working in this repository.
 Run before committing any change (all must pass with zero violations):
 
 ```bash
-bash scripts/arch-check.sh            # 12/12 enforceable architecture gates
+bash scripts/arch-check.sh            # 11/11 enforceable architecture gates
 bash scripts/check-rust-l1.sh crates  # Rust L1 security ratchet: 0 error(s)
 bash scripts/privacy-scan.sh --all    # 0 secret / PII / local-path leaks
 cargo test --workspace                # when touching crates/
@@ -15,7 +15,7 @@ cargo test --workspace                # when touching crates/
 
 ## Rust L1 & Microkernel Invariants (0-Error Ratchet)
 
-- **Memory safety**: `#![forbid(unsafe_code)]` on all crates/bins; never introduce `unsafe` without preceding `// SAFETY:` (Gate 9 & 12).
+- **Memory safety**: `#![forbid(unsafe_code)]` on all crates/bins; never introduce `unsafe` without preceding `// SAFETY:` (Gate 8 & 11).
 - **No production panics**: zero `.unwrap()` / `.expect()` in production code — return `Result` and propagate with `?` (escape hatch `// INVARIANT:` only for provable invariants).
 - **UTF-8 & slice safety**: avoid direct range slicing (`&s[..n]`, `buf[a..b]`) on untrusted/UTF-8 data; use `.get(..)` or char-boundary helpers (`// SLICE-SAFE:` only when proven).
 - **Async executor hygiene**: never call `std::sync::{Mutex,RwLock}`, `std::thread::sleep`, or `std::fs::*` in async files; use `tokio::sync`, `tokio::fs`, or `tokio::task::spawn_blocking` (or annotate `// ASYNC-SYNC-OK:`).
@@ -27,8 +27,8 @@ cargo test --workspace                # when touching crates/
 
 - **`animus-hook` `<2ms` budget**: keep `crates/animus-hook` strictly synchronous and dependency-minimal (zero async runtime; enforced by Gate 1).
 - **No production `demo_snapshot` fallback**: `crates/animus-ui-gpui/src/demo_snapshot.rs` is for tests/fixtures only; production UI must never fall back to mock/demo snapshots.
-- **Cross-language SSOT**: keep `Cargo.toml` version, `contracts/` schemas/golden fixtures, `desktop/` (Go), and `web/` (TS) synchronized (Gates 6, 7, 10).
-- **Supply-chain pinning**: external GitHub Actions in `.github/workflows/*.yml` must pin 40-hex commit SHAs (Gate 11).
+- **Cross-language SSOT**: keep `Cargo.toml` version, `contracts/` schemas/golden fixtures, `web/` (TS), and `android/` (Kotlin) synchronized (Gates 5, 6, 9).
+- **Supply-chain pinning**: external GitHub Actions in `.github/workflows/*.yml` must pin 40-hex commit SHAs (Gate 10).
 
 ## Delivery & Three-Lane SSOT
 
