@@ -1,13 +1,3 @@
-/**
- * HarnessSessionDO (Sharded 1:1 per `harnessId`: `env.HARNESS_SESSION.idFromName(harnessId)`).
- *
- * Thin Durable Object lifecycle orchestrator:
- * - WebSocket Hibernation (`acceptWebSocket`, edge `"ping" -> "pong"`, `<1 KB` attachments)
- * - Periodic `alarm()` GC sweeping expired `stream_buffer`, `inflight_calls`, and `pending_approvals`
- * - Delegates persistence to `SessionStore`, daemon handshake/Epoch Fencing to `session/handshake.ts`,
- *   approvals to `session/approval.ts`, and A2A/Console traffic to `RelayBridge`.
- */
-
 import type { RelayCaller, RelayEnvelope } from "../../shared/a2a.ts";
 import { getRegistry, jsonResponse, safeJsonParse } from "../lib/http.ts";
 import { randomBase64Url } from "../security/crypto.ts";
@@ -60,6 +50,14 @@ function getWsAttachment(ws: WebSocket): SessionWsAttachment | null {
   }
 }
 
+function safeDecodeUriComponent(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 export class HarnessSessionDO {
   private readonly ctx: DurableObjectState;
   private readonly env: Env;
@@ -96,11 +94,19 @@ export class HarnessSessionDO {
 
   private broadcastToConsoles(event: Record<string, unknown>): void {
     const payload = JSON.stringify(event);
+    const now = Date.now();
     for (const ws of this.ctx.getWebSockets("role:console")) {
+      const att = getWsAttachment(ws);
+      if (att && att.role === "console" && (!Number.isFinite(att.exp) || now >= att.exp)) {
+        try {
+          ws.close(4401, "session_expired");
+        } catch {
+        }
+        continue;
+      }
       try {
         ws.send(payload);
       } catch {
-        // Ignore broken console sockets
       }
     }
   }
@@ -136,6 +142,7 @@ export class HarnessSessionDO {
     this.scheduledAlarmAt = null;
     const now = Date.now();
     let earliestPendingDeadline: number | null = null;
+    let earliestConsoleExpiry: number | null = null;
     let hasActiveHarness = false;
 
     for (const ws of this.ctx.getWebSockets("role:harness")) {
@@ -146,7 +153,6 @@ export class HarnessSessionDO {
           try {
             ws.close(4401, "auth_timeout");
           } catch {
-            // Already closed
           }
         } else if (earliestPendingDeadline === null || deadline < earliestPendingDeadline) {
           earliestPendingDeadline = deadline;
@@ -156,12 +162,35 @@ export class HarnessSessionDO {
       }
     }
 
+    for (const ws of this.ctx.getWebSockets("role:console")) {
+      const att = getWsAttachment(ws);
+      if (att && att.role === "console") {
+        if (!Number.isFinite(att.exp) || now >= att.exp) {
+          try {
+            ws.close(4401, "session_expired");
+          } catch {
+          }
+        } else if (earliestConsoleExpiry === null || att.exp < earliestConsoleExpiry) {
+          earliestConsoleExpiry = att.exp;
+        }
+      }
+    }
+
     this.store.sweepExpired(now);
 
-    if (earliestPendingDeadline !== null) {
-      await this.scheduleAlarm(earliestPendingDeadline);
-    } else if (hasActiveHarness || this.store.hasPendingGcRows()) {
-      await this.scheduleAlarm(now + GC_ALARM_INTERVAL_MS);
+    let nextAlarmAt: number | null = null;
+    const consider = (ts: number | null): void => {
+      if (ts !== null && (nextAlarmAt === null || ts < nextAlarmAt)) {
+        nextAlarmAt = ts;
+      }
+    };
+    consider(earliestPendingDeadline);
+    consider(earliestConsoleExpiry);
+    if (hasActiveHarness || this.store.hasPendingGcRows()) {
+      consider(now + GC_ALARM_INTERVAL_MS);
+    }
+    if (nextAlarmAt !== null) {
+      await this.scheduleAlarm(nextAlarmAt);
     }
   }
 
@@ -232,6 +261,9 @@ export class HarnessSessionDO {
         exp,
       };
       serializeSmallAttachment(server, attachment);
+      if (Number.isFinite(exp)) {
+        await this.scheduleAlarm(exp);
+      }
 
       const active = this.getActiveHarnessSocket();
       const discoveredAgents = safeJsonParse<unknown[]>(
@@ -263,7 +295,10 @@ export class HarnessSessionDO {
 
     const decideMatch = path.match(/^\/internal\/approvals\/([^/]+)\/decide$/);
     if (method === "POST" && decideMatch) {
-      const approvalId = decodeURIComponent(decideMatch[1]!);
+      const approvalId = safeDecodeUriComponent(decideMatch[1]!);
+      if (approvalId === null) {
+        return jsonResponse({ error: "Malformed approvalId encoding" }, 400);
+      }
       const body = (await request.json()) as {
         decision?: "approve" | "reject";
         reason?: string;
@@ -285,7 +320,6 @@ export class HarnessSessionDO {
         try {
           ws.close(4403, "harness_revoked");
         } catch {
-          // Ignore
         }
       }
       return jsonResponse({ ok: true });
@@ -418,6 +452,10 @@ export class HarnessSessionDO {
     }
 
     if (attachment.role === "console") {
+      if (!Number.isFinite(attachment.exp) || Date.now() >= attachment.exp) {
+        ws.close(4401, "session_expired");
+        return;
+      }
       await this.bridge.handleConsoleMessage(ws, attachment, parsed, this.getActiveHarnessSocket());
     }
   }
