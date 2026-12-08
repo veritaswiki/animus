@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 
 use animus_core::noema::{
     delegate_child_locus, sign_sovereignty_lease, verify_lineage_chain, ChildDelegationRequest,
@@ -15,10 +16,16 @@ use animus_protocol::{
     ANIMUS_ENTITY_SPECIES, ANIMUS_VERSION,
 };
 use chrono::{Duration, Utc};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use tokio::sync::{mpsc, Mutex as AsyncMutex, RwLock};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use uuid::Uuid;
 
+use crate::a2a_client::{
+    read_bounded_body, validate_outbound_http_url, MAX_A2A_JSON_RESPONSE_BYTES,
+};
+use crate::crypto::DeviceIdentity;
 use crate::error::DaemonError;
 use crate::noema::locus_node::{map_noema_auth_error, LocusNodeRuntime, LocusRuntimeInit};
 use crate::noema::sovereignty::{
@@ -31,6 +38,9 @@ use crate::noema::{
 use crate::relay::MAX_RELAY_FRAME_BYTES;
 
 pub const MAX_REMOTE_LOCUS_HOSTS: usize = 1024;
+const DIRECT_NOEMA_CONNECT_TIMEOUT_SECS: u64 = 5;
+const DIRECT_NOEMA_REQUEST_TIMEOUT_SECS: u64 = 30;
+const DIRECT_NOEMA_JWT_TTL_SECS: i64 = 60;
 
 #[derive(Debug, Clone, Default)]
 pub struct SpawnLocusOptions {
@@ -170,6 +180,15 @@ impl NoemaFieldSupervisor {
 
     pub async fn get_locus(&self, locus_id: &str) -> Option<Arc<LocusNodeRuntime>> {
         self.control.read().await.loci.get(locus_id).cloned()
+    }
+
+    pub async fn remote_host_for_locus(&self, locus_id: &str) -> Option<String> {
+        self.control
+            .read()
+            .await
+            .remote_locus_hosts
+            .get(locus_id)
+            .cloned()
     }
 
     pub async fn lineage_chain_for(&self, locus_id: &str) -> Option<Vec<LocusLineageCert>> {
@@ -472,6 +491,44 @@ impl NoemaFieldSupervisor {
             .await
     }
 
+    pub async fn forward_handshake_direct(
+        &self,
+        endpoint: &str,
+        caller_harness_id: &str,
+        identity: Option<&DeviceIdentity>,
+        init: &NoemaHandshakeInit,
+    ) -> Result<NoemaHandshakeAck, DaemonError> {
+        init.validate_header().map_err(DaemonError::BadRequest)?;
+        post_direct_noema_json(
+            endpoint,
+            "/api/v1/noema/handshake",
+            caller_harness_id,
+            identity,
+            init,
+        )
+        .await
+    }
+
+    pub async fn forward_envelope_direct(
+        &self,
+        endpoint: &str,
+        caller_harness_id: &str,
+        identity: Option<&DeviceIdentity>,
+        envelope: &NoemaSealedEnvelope,
+    ) -> Result<NoemaEnvelopeAck, DaemonError> {
+        envelope
+            .validate_envelope_header()
+            .map_err(DaemonError::BadRequest)?;
+        post_direct_noema_json(
+            endpoint,
+            "/api/v1/noema/envelopes",
+            caller_harness_id,
+            identity,
+            envelope,
+        )
+        .await
+    }
+
     pub async fn handle_envelope(
         &self,
         envelope: NoemaSealedEnvelope,
@@ -593,6 +650,70 @@ impl NoemaFieldSupervisor {
         for node in nodes {
             node.shutdown().await;
         }
+    }
+}
+
+async fn post_direct_noema_json<Req: Serialize, Resp: DeserializeOwned>(
+    endpoint: &str,
+    path: &str,
+    caller_harness_id: &str,
+    identity: Option<&DeviceIdentity>,
+    payload: &Req,
+) -> Result<Resp, DaemonError> {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(DaemonError::ServiceUnavailable(
+            "direct NOEMA peer endpoint is empty".to_string(),
+        ));
+    }
+    let target_url = format!("{trimmed}{path}");
+    let validated_url = validate_outbound_http_url(&target_url)?;
+    let raw_body = serde_json::to_vec(payload)?;
+
+    let http = reqwest::Client::builder()
+        .connect_timeout(StdDuration::from_secs(DIRECT_NOEMA_CONNECT_TIMEOUT_SECS))
+        .timeout(StdDuration::from_secs(DIRECT_NOEMA_REQUEST_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .map_err(|e| DaemonError::Internal(format!("NOEMA direct HTTP client error: {e}")))?;
+
+    let mut req = http
+        .post(validated_url.clone())
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(reqwest::header::ACCEPT, "application/json")
+        .body(raw_body.clone());
+
+    if let Some(id) = identity {
+        let jwt = id.sign_a2a_bearer_jwt(
+            caller_harness_id,
+            validated_url.as_str(),
+            &raw_body,
+            DIRECT_NOEMA_JWT_TTL_SECS,
+        )?;
+        req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {jwt}"));
+    }
+
+    let resp = req.send().await.map_err(|e| {
+        DaemonError::ServiceUnavailable(format!("direct NOEMA peer '{trimmed}' unreachable: {e}"))
+    })?;
+    let status = resp.status();
+    let bytes = read_bounded_body(resp, MAX_A2A_JSON_RESPONSE_BYTES).await?;
+    if status.is_success() {
+        return serde_json::from_slice::<Resp>(&bytes).map_err(|e| {
+            DaemonError::Internal(format!("invalid direct NOEMA peer response: {e}"))
+        });
+    }
+
+    let err_text = String::from_utf8_lossy(&bytes).trim().to_string();
+    match status.as_u16() {
+        400 => Err(DaemonError::BadRequest(err_text)),
+        401 | 403 => Err(DaemonError::Forbidden(err_text)),
+        404 => Err(DaemonError::NotFound(err_text)),
+        409 => Err(DaemonError::Conflict(err_text)),
+        code => Err(DaemonError::ServiceUnavailable(format!(
+            "direct NOEMA peer '{trimmed}' returned HTTP {code}: {err_text}"
+        ))),
     }
 }
 
