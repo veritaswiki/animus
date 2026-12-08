@@ -64,13 +64,13 @@ jobs:
       - name: Check web/docs (animus.wiki)
         working-directory: web/docs
         run: npm run check
-      - name: Typecheck, build & test web/app (app.animus.wiki)
+      - name: Typecheck, build & test web/app (local Web Console & shared contracts)
         working-directory: web/app
         env:
           CI: "true"
         run: npm run check
-      - name: Wrangler offline dry-run (docs & app)
-        run: node scripts/deploy-cf.mjs --target all --dry-run
+      - name: Wrangler offline dry-run (docs)
+        run: node scripts/deploy-cf.mjs --target docs --dry-run
 
   android:
     name: Android Kotlin (test, lint, debug APK)

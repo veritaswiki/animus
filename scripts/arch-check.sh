@@ -619,27 +619,31 @@ def gate_5_web_security() -> list[str]:
                     f"{target}:{ln}: forbidden inline 'style=' attribute (violates strict CSP): {code.strip()}"
                 )
 
-    # 5c. Fail-closed crypto.ts (and Worker) environment detection
-    crypto_path = REPO_ROOT / "web/app/src/worker/security/crypto.ts"
-    if not crypto_path.is_file():
-        violations.append("web/app/src/worker/security/crypto.ts:1: required file missing")
-    else:
-        crypto_text = crypto_path.read_text(encoding="utf-8")
-        if "isUnsafeDevNoAuthEnabled" not in crypto_text and "isProductionEnv" not in crypto_text:
-            violations.append(
-                "web/app/src/worker/security/crypto.ts:1: must delegate environment detection to security/env.ts"
-            )
-
-    bare_env_prod_re = re.compile(r"""ENVIRONMENT\s*[!=]==?\s*["']production["']""", re.IGNORECASE)
-    for ts_file in sorted((REPO_ROOT / "web/app/src/worker").rglob("*.ts")):
-        f_rel = rel(ts_file)
-        if f_rel == "web/app/src/worker/security/env.ts":
-            continue
-        for ln, code in strip_c_like_comments_line_preserving(ts_file.read_text(encoding="utf-8")):
-            if bare_env_prod_re.search(code):
+    # 5c. Fail-closed crypto.ts (and archived Worker) environment detection
+    worker_root = REPO_ROOT / "archive/cf-relay-worker/src/worker"
+    if not worker_root.is_dir():
+        worker_root = REPO_ROOT / "web/app/src/worker"
+    if worker_root.is_dir():
+        crypto_path = worker_root / "security/crypto.ts"
+        if not crypto_path.is_file():
+            violations.append(f"{rel(crypto_path)}:1: required file missing")
+        else:
+            crypto_text = crypto_path.read_text(encoding="utf-8")
+            if "isUnsafeDevNoAuthEnabled" not in crypto_text and "isProductionEnv" not in crypto_text:
                 violations.append(
-                    f"{f_rel}:{ln}: forbidden fail-open/bare ENVIRONMENT production check; use security/env.ts: {code.strip()}"
+                    f"{rel(crypto_path)}:1: must delegate environment detection to security/env.ts"
                 )
+
+        bare_env_prod_re = re.compile(r"""ENVIRONMENT\s*[!=]==?\s*["']production["']""", re.IGNORECASE)
+        for ts_file in sorted(worker_root.rglob("*.ts")):
+            f_rel = rel(ts_file)
+            if f_rel.endswith("security/env.ts"):
+                continue
+            for ln, code in strip_c_like_comments_line_preserving(ts_file.read_text(encoding="utf-8")):
+                if bare_env_prod_re.search(code):
+                    violations.append(
+                        f"{f_rel}:{ln}: forbidden fail-open/bare ENVIRONMENT production check; use security/env.ts: {code.strip()}"
+                    )
 
     # 5d. Zero account_id / zone_id / routes / cloudflareaccess in tracked wrangler.jsonc
     tracked_out = run_cmd(["git", "ls-files", "*wrangler.jsonc"])
