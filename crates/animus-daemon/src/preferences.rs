@@ -1,11 +1,5 @@
-//! Channel-isolated UI preferences persistence (`<profile>/preferences.json`, atomic `0600`)
-//! and HTTP Control API handlers (`GET /api/v1/preferences`, `PATCH /api/v1/preferences`).
-//!
-//! Strictly obeys Animus dual-channel physical isolation:
-//! - `dev` channel persists at `~/.animus-dev/preferences.json`
-//! - `stable` channel persists at `~/.animus/preferences.json`
-
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,22 +13,37 @@ use chrono::{SecondsFormat, Utc};
 use crate::error::DaemonError;
 use crate::state::DaemonState;
 
-/// Canonical filename for channel-isolated UI preferences inside `<profile_dir>`.
 pub const PREFERENCES_FILENAME: &str = "preferences.json";
+const MAX_PREFERENCES_BYTES: usize = 256 * 1024;
 
-/// Resolves `<profile_dir>/preferences.json` for the active isolated channel profile.
 pub fn preferences_path(profile_dir: &Path) -> PathBuf {
     profile_dir.join(PREFERENCES_FILENAME)
 }
 
-/// Loads [`UiPreferences`] from `<profile_dir>/preferences.json`, returning [`UiPreferences::default`]
-/// when the file does not yet exist or is empty.
 pub fn load_preferences(profile_dir: &Path) -> Result<UiPreferences, DaemonError> {
     let path = preferences_path(profile_dir);
-    if !path.exists() {
-        return Ok(UiPreferences::default());
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(UiPreferences::default());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if !meta.file_type().is_file() {
+        return Err(DaemonError::SecurityViolation(format!(
+            "refusing to load non-regular preferences file: {}",
+            path.display()
+        )));
     }
-    let raw = fs::read_to_string(&path)?;
+    let file = fs::File::open(&path)?;
+    let mut raw = String::new();
+    file.take((MAX_PREFERENCES_BYTES as u64) + 1)
+        .read_to_string(&mut raw)?;
+    if raw.len() > MAX_PREFERENCES_BYTES {
+        return Err(DaemonError::SecurityViolation(format!(
+            "preferences file exceeds maximum size of {MAX_PREFERENCES_BYTES} bytes"
+        )));
+    }
     if raw.trim().is_empty() {
         return Ok(UiPreferences::default());
     }
@@ -42,8 +51,6 @@ pub fn load_preferences(profile_dir: &Path) -> Result<UiPreferences, DaemonError
     Ok(prefs)
 }
 
-/// Atomically writes [`UiPreferences`] to `<profile_dir>/preferences.json` with strict `0600`
-/// POSIX permissions inside a `0700` profile directory.
 pub fn save_preferences(profile_dir: &Path, prefs: &UiPreferences) -> Result<(), DaemonError> {
     ensure_private_dir(profile_dir)?;
     let path = preferences_path(profile_dir);
@@ -52,8 +59,6 @@ pub fn save_preferences(profile_dir: &Path, prefs: &UiPreferences) -> Result<(),
     Ok(())
 }
 
-/// Atomically loads, merges a partial [`UiPreferencesPatch`], stamps `updatedAt`, and persists
-/// to `<profile_dir>/preferences.json` (`0600`).
 pub fn patch_preferences(
     profile_dir: &Path,
     patch: &UiPreferencesPatch,
@@ -65,16 +70,17 @@ pub fn patch_preferences(
     Ok(prefs)
 }
 
-/// `GET /api/v1/preferences` — returns channel-isolated [`UiPreferences`] (or defaults if absent).
 pub async fn get_preferences(
     State(state): State<Arc<DaemonState>>,
 ) -> Result<Json<UiPreferences>, DaemonError> {
     let _guard = state.preferences_store_lock.lock().await;
-    let prefs = load_preferences(&state.spec.profile_dir)?;
+    let profile_dir = state.spec.profile_dir.clone();
+    let prefs = tokio::task::spawn_blocking(move || load_preferences(&profile_dir))
+        .await
+        .map_err(|err| DaemonError::Internal(format!("preferences load task failed: {err}")))??;
     Ok(Json(prefs))
 }
 
-/// `PATCH /api/v1/preferences` — merges partial [`UiPreferencesPatch`] and atomically writes `0600`.
 pub async fn patch_preferences_handler(
     State(state): State<Arc<DaemonState>>,
     payload: Result<Json<UiPreferencesPatch>, JsonRejection>,
@@ -86,7 +92,10 @@ pub async fn patch_preferences_handler(
         ))
     })?;
     let _guard = state.preferences_store_lock.lock().await;
-    let updated = patch_preferences(&state.spec.profile_dir, &patch)?;
+    let profile_dir = state.spec.profile_dir.clone();
+    let updated = tokio::task::spawn_blocking(move || patch_preferences(&profile_dir, &patch))
+        .await
+        .map_err(|err| DaemonError::Internal(format!("preferences patch task failed: {err}")))??;
     Ok(Json(updated))
 }
 
@@ -104,6 +113,30 @@ mod tests {
         let prefs = load_preferences(tmp.path()).unwrap();
         assert_eq!(prefs, UiPreferences::default());
         assert!(!preferences_path(tmp.path()).exists());
+    }
+
+    #[test]
+    fn load_rejects_oversized_preferences_file() {
+        let tmp = tempdir().unwrap();
+        let path = preferences_path(tmp.path());
+        let oversized = " ".repeat(MAX_PREFERENCES_BYTES + 1);
+        write_private_file(&path, &oversized).unwrap();
+
+        let err = load_preferences(tmp.path()).unwrap_err();
+        assert!(err.to_string().contains("exceeds maximum size"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_rejects_symlink_preferences_file() {
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("target-preferences.json");
+        write_private_file(&target, "{}").unwrap();
+        let path = preferences_path(tmp.path());
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        let err = load_preferences(tmp.path()).unwrap_err();
+        assert!(err.to_string().contains("non-regular"));
     }
 
     #[test]
