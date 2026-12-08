@@ -1,9 +1,5 @@
-//! Persistent multi-turn ACP session binding and live millisecond SSE streaming.
-//!
-//! External non-Antigravity streaming CLI execution & multi-provider session routing live in
-//! [`crate::acp_external`] and are re-exported here for backwards compatibility.
-
 use std::sync::Arc;
+use std::time::Duration;
 
 use animus_acp::{AcpClient, AcpContentBlock, AcpError, AcpSessionUpdate, SessionNewRequest};
 use animus_protocol::{AcpProviderKind, DaemonStreamEvent, DEFAULT_LOW_CACHE_HIT_THRESHOLD};
@@ -16,20 +12,18 @@ pub use crate::acp_external::{
 use crate::error::DaemonError;
 use crate::state::{DaemonState, TurnStreamTracker};
 
-/// Persistent live binding between an Animus `session_id` and an active [`AcpClient`] + `acp_session_id`.
-///
-/// Reused across Turn 1, Turn 2, Turn 3... to preserve full multi-turn conversation memory,
-/// and closed cleanly on session rollover, deletion, cancel, or daemon shutdown.
+pub const MAX_ACP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_POST_STOP_DRAIN_UPDATES: usize = 1024;
+pub const FORWARD_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub struct SessionAcpBinding {
     pub client: Arc<AcpClient>,
     pub acp_session_id: String,
     pub cwd: String,
     pub provider: AcpProviderKind,
-    /// Serializes concurrent prompts on the same ACP session while allowing out-of-band `session/cancel`.
     pub turn_lock: Arc<AsyncMutex<()>>,
 }
 
-/// Completed live ACP turn summary returned by [`execute_live_acp_turn`].
 #[derive(Debug, Clone)]
 pub struct LiveAcpTurnOutcome {
     pub acp_session_id: String,
@@ -37,8 +31,28 @@ pub struct LiveAcpTurnOutcome {
     pub response_text: String,
 }
 
-/// Acquires an existing live [`SessionAcpBinding`] for `session_id`, or allocates a fresh
-/// [`AcpClient`] from `state.acp_pool`, initializes `session/new`, and caches the binding.
+fn append_bounded_utf8(dst: &mut String, chunk: &str, max_bytes: usize) {
+    let remaining = max_bytes.saturating_sub(dst.len());
+    if remaining == 0 || chunk.is_empty() {
+        return;
+    }
+    if chunk.len() <= remaining {
+        dst.push_str(chunk);
+        return;
+    }
+    let mut end = 0usize;
+    for (idx, ch) in chunk.char_indices() {
+        let next_end = idx + ch.len_utf8();
+        if next_end > remaining {
+            break;
+        }
+        end = next_end;
+    }
+    if let Some(prefix) = chunk.get(..end) {
+        dst.push_str(prefix);
+    }
+}
+
 pub async fn get_or_create_session_binding(
     state: &Arc<DaemonState>,
     session_id: &str,
@@ -48,7 +62,6 @@ pub async fn get_or_create_session_binding(
         if existing.client.is_alive() {
             return Ok(existing);
         }
-        // Underlying transport died; prune stale binding before rebuilding.
         state.close_session_acp_binding(session_id).await;
     }
 
@@ -72,20 +85,15 @@ pub async fn get_or_create_session_binding(
 
     let existing_winner = {
         let mut bindings = state.acp_bindings.write().await;
+        bindings.retain(|_, b| b.client.is_alive());
         if let Some(existing) = bindings.get(session_id) {
-            if existing.client.is_alive() {
-                Some(Arc::clone(existing))
-            } else {
-                bindings.insert(session_id.to_string(), Arc::clone(&binding));
-                None
-            }
+            Some(Arc::clone(existing))
         } else {
             bindings.insert(session_id.to_string(), Arc::clone(&binding));
             None
         }
     };
     if let Some(winner) = existing_winner {
-        // Another concurrent caller already established a live binding; close our duplicate cleanly.
         let _ = binding.client.close().await;
         return Ok(winner);
     }
@@ -103,10 +111,6 @@ pub async fn get_or_create_session_binding(
     Ok(binding)
 }
 
-/// Executes a single live ACP `session/prompt` turn on the persistent [`SessionAcpBinding`] for
-/// `session_id`, forwarding every `session/update` (`AgentThoughtChunk`, `ToolCall`,
-/// `ToolCallUpdate`, `AgentMessageChunk`, `UsageUpdate`) in real time to `/api/v1/events` SSE
-/// **while the turn is still running**.
 pub async fn execute_live_acp_turn(
     state: &Arc<DaemonState>,
     session_id: &str,
@@ -117,8 +121,6 @@ pub async fn execute_live_acp_turn(
     let binding = get_or_create_session_binding(state, session_id, cwd).await?;
     let _turn_guard = binding.turn_lock.lock().await;
 
-    // Subscribe to live updates BEFORE dispatching `session/prompt` so zero chunks are missed
-    // and every event hits SSE subscribers in milliseconds.
     let mut live_rx = binding.client.subscribe_updates();
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
 
@@ -157,7 +159,12 @@ pub async fn execute_live_acp_turn(
                     }
                 }
                 _ = &mut stop_rx => {
-                    while let Ok(ev) = live_rx.try_recv() {
+                    let mut drained = 0usize;
+                    while drained < MAX_POST_STOP_DRAIN_UPDATES {
+                        let Ok(ev) = live_rx.try_recv() else {
+                            break;
+                        };
+                        drained += 1;
                         if ev.session_id == acp_session_id_cl {
                             apply_acp_update(
                                 &state_cl,
@@ -204,11 +211,28 @@ pub async fn execute_live_acp_turn(
         .await;
 
     let _ = stop_tx.send(());
-    forward_guard.disarmed = true;
-    let response_text = match forward_handle.await {
-        Ok(text) => text,
-        Err(err) => {
-            tracing::warn!(session_id = %session_id, error = %err, "ACP live forwarder join failed");
+    let response_text = match tokio::time::timeout(FORWARD_JOIN_TIMEOUT, forward_handle).await {
+        Ok(Ok(text)) => {
+            forward_guard.disarmed = true;
+            text
+        }
+        Ok(Err(err)) => {
+            forward_guard.disarmed = true;
+            tracing::warn!(
+                session_id = %session_id,
+                error = %err,
+                "ACP live forwarder join failed"
+            );
+            String::new()
+        }
+        Err(_) => {
+            forward_guard.abort_handle.abort();
+            forward_guard.disarmed = true;
+            tracing::warn!(
+                session_id = %session_id,
+                timeout_secs = FORWARD_JOIN_TIMEOUT.as_secs(),
+                "ACP live forwarder join timed out; aborted"
+            );
             String::new()
         }
     };
@@ -231,8 +255,6 @@ pub async fn execute_live_acp_turn(
     }
 }
 
-/// Applies a single parsed [`AcpSessionUpdate`] immediately onto `TurnStreamTracker`,
-/// `DaemonState` context meter, and `/api/v1/events` SSE broadcast.
 async fn apply_acp_update(
     state: &Arc<DaemonState>,
     session_id: &str,
@@ -247,7 +269,7 @@ async fn apply_acp_update(
         }
         AcpSessionUpdate::AgentMessageChunk { text } => {
             stream_tracker.flush_thinking_summary(state);
-            response_text.push_str(&text);
+            append_bounded_utf8(response_text, &text, MAX_ACP_RESPONSE_BYTES);
             state.emit_event(DaemonStreamEvent::TextDelta {
                 session_id: session_id.to_string(),
                 turn,
@@ -322,5 +344,205 @@ async fn apply_acp_update(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use animus_protocol::{Channel, ChannelSpec, ProfileConfig};
+
+    use super::*;
+
+    #[test]
+    fn append_bounded_utf8_enforces_ascii_cap_and_idempotency() {
+        let mut buf = String::new();
+        append_bounded_utf8(&mut buf, "hello", 8);
+        assert_eq!(buf, "hello");
+
+        append_bounded_utf8(&mut buf, " world!", 8);
+        assert_eq!(buf, "hello wo");
+        assert_eq!(buf.len(), 8);
+
+        append_bounded_utf8(&mut buf, "extra", 8);
+        assert_eq!(buf, "hello wo");
+        assert_eq!(buf.len(), 8);
+
+        let mut already_over = String::from("0123456789");
+        append_bounded_utf8(&mut already_over, "abc", 4);
+        assert_eq!(already_over, "0123456789");
+    }
+
+    #[test]
+    fn append_bounded_utf8_truncates_on_multibyte_char_boundaries() {
+        let mut zh = String::new();
+        append_bounded_utf8(&mut zh, "你好世界", 5);
+        assert_eq!(zh, "你");
+        assert_eq!(zh.len(), 3);
+
+        append_bounded_utf8(&mut zh, "好", 5);
+        assert_eq!(zh, "你");
+        assert_eq!(zh.len(), 3);
+
+        append_bounded_utf8(&mut zh, "ab", 5);
+        assert_eq!(zh, "你ab");
+        assert_eq!(zh.len(), 5);
+
+        let mut emoji = String::new();
+        append_bounded_utf8(&mut emoji, "a🚀b", 4);
+        assert_eq!(emoji, "a");
+
+        let mut emoji_exact = String::new();
+        append_bounded_utf8(&mut emoji_exact, "a🚀b", 5);
+        assert_eq!(emoji_exact, "a🚀");
+        assert_eq!(emoji_exact.len(), 5);
+
+        append_bounded_utf8(&mut emoji_exact, "✨", 5);
+        assert_eq!(emoji_exact, "a🚀");
+    }
+
+    #[tokio::test]
+    async fn apply_acp_update_accumulates_bounded_text_and_meters_usage() {
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("failed to create tempdir");
+        };
+        let spec = ChannelSpec::from_profile_dir(Channel::Dev, dir.path().join(".animus-dev"));
+        let Ok(state) = DaemonState::new(spec, ProfileConfig::default(), None) else {
+            panic!("failed to initialize daemon state");
+        };
+        let session_id = "sess-acp-update-test";
+        let _ = state.ensure_session(session_id).await;
+        let mut event_rx = state.event_tx.subscribe();
+
+        let mut tracker = TurnStreamTracker::new(session_id, 1);
+        let mut response_text = String::new();
+
+        apply_acp_update(
+            &state,
+            session_id,
+            1,
+            &mut tracker,
+            &mut response_text,
+            AcpSessionUpdate::AgentMessageChunk {
+                text: "hello ".to_string(),
+            },
+        )
+        .await;
+        apply_acp_update(
+            &state,
+            session_id,
+            1,
+            &mut tracker,
+            &mut response_text,
+            AcpSessionUpdate::AgentMessageChunk {
+                text: "世界🚀".to_string(),
+            },
+        )
+        .await;
+        assert_eq!(response_text, "hello 世界🚀");
+
+        let mut text_deltas = Vec::new();
+        while let Ok(ev) = event_rx.try_recv() {
+            if let DaemonStreamEvent::TextDelta { delta, .. } = ev {
+                text_deltas.push(delta);
+            }
+        }
+        assert_eq!(
+            text_deltas,
+            vec!["hello ".to_string(), "世界🚀".to_string()]
+        );
+
+        response_text = "a".repeat(MAX_ACP_RESPONSE_BYTES - 2);
+        apply_acp_update(
+            &state,
+            session_id,
+            1,
+            &mut tracker,
+            &mut response_text,
+            AcpSessionUpdate::AgentMessageChunk {
+                text: "你好".to_string(),
+            },
+        )
+        .await;
+        assert_eq!(response_text.len(), MAX_ACP_RESPONSE_BYTES - 2);
+
+        apply_acp_update(
+            &state,
+            session_id,
+            1,
+            &mut tracker,
+            &mut response_text,
+            AcpSessionUpdate::AgentMessageChunk {
+                text: "xyz".to_string(),
+            },
+        )
+        .await;
+        assert_eq!(response_text.len(), MAX_ACP_RESPONSE_BYTES);
+        assert!(response_text.ends_with("xy"));
+
+        apply_acp_update(
+            &state,
+            session_id,
+            1,
+            &mut tracker,
+            &mut response_text,
+            AcpSessionUpdate::UsageUpdate {
+                used: 0,
+                size: 128_000,
+                input_tokens: 1_000,
+                output_tokens: 250,
+                cache_read_tokens: 100,
+                cost: None,
+            },
+        )
+        .await;
+
+        {
+            let sessions = state.sessions.read().await;
+            let Some(sess) = sessions.get(session_id) else {
+                panic!("session missing after usage update");
+            };
+            assert_eq!(sess.meter.turn, 1);
+            assert_eq!(sess.meter.input_tokens, 1_000);
+            assert_eq!(sess.meter.output_tokens, 250);
+            assert_eq!(sess.meter.cache_read_tokens, 100);
+            assert_eq!(sess.meter.context_window_tokens, 128_000);
+            assert_eq!(sess.consecutive_low_cache_turns, 1);
+        }
+
+        let mut saw_meter_event = false;
+        while let Ok(ev) = event_rx.try_recv() {
+            if let DaemonStreamEvent::ContextMeterUpdated { meter } = ev {
+                assert_eq!(meter.input_tokens, 1_000);
+                assert_eq!(meter.output_tokens, 250);
+                saw_meter_event = true;
+            }
+        }
+        assert!(saw_meter_event);
+
+        apply_acp_update(
+            &state,
+            session_id,
+            2,
+            &mut tracker,
+            &mut response_text,
+            AcpSessionUpdate::UsageUpdate {
+                used: 0,
+                size: 0,
+                input_tokens: 1_000,
+                output_tokens: 50,
+                cache_read_tokens: 900,
+                cost: None,
+            },
+        )
+        .await;
+
+        let sessions = state.sessions.read().await;
+        let Some(sess) = sessions.get(session_id) else {
+            panic!("session missing after second usage update");
+        };
+        assert_eq!(sess.meter.turn, 2);
+        assert_eq!(sess.meter.output_tokens, 300);
+        assert_eq!(sess.meter.context_window_tokens, 128_000);
+        assert_eq!(sess.consecutive_low_cache_turns, 0);
     }
 }
