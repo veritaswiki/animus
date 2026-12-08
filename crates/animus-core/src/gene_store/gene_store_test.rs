@@ -7,6 +7,7 @@ mod tests {
     use animus_protocol::config::DEFAULT_ALWAYS_ON_MAX_BYTES;
     use animus_protocol::GeneComponent;
     use std::fs;
+    use std::io::ErrorKind;
 
     fn seed_assets() -> Vec<GeneAsset> {
         vec![
@@ -215,5 +216,187 @@ mod tests {
 
         let head = store.head().unwrap().expect("head preserved");
         assert_eq!(head.tree_hash, m1.tree_hash);
+    }
+
+    #[test]
+    fn rejects_oversized_blob_head_and_manifest_files() {
+        let tmp = tempdir().unwrap();
+        let store = GeneStore::open(tmp.path().join("cas")).unwrap();
+
+        let oversized_blob = vec![b'x'; 16 * 1024 * 1024 + 1];
+        let put_err = store
+            .put_blob(&oversized_blob)
+            .expect_err("oversized put_blob must fail");
+        assert!(matches!(
+            put_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+
+        let payload = b"bounded cas payload";
+        let hash = store.put_blob(payload).unwrap();
+        let blob_path = store.root().join("objects").join(&hash[..2]).join(&hash);
+        fs::write(&blob_path, &oversized_blob).unwrap();
+
+        let get_err = store
+            .get_blob(&hash)
+            .expect_err("oversized blob on disk must be rejected");
+        assert!(matches!(
+            get_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+
+        let dedup_err = store
+            .put_blob(payload)
+            .expect_err("oversized existing blob on dedup path must be rejected");
+        assert!(matches!(
+            dedup_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+
+        let m1 = store
+            .commit_tree(seed_assets(), "seed", &GeneCommitPolicy::default())
+            .unwrap();
+
+        let head_path = store.root().join("refs").join("HEAD");
+        fs::write(&head_path, "a".repeat(257)).unwrap();
+        let head_err = store
+            .head()
+            .expect_err("oversized HEAD ref must be rejected");
+        assert!(matches!(
+            head_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+
+        let manifest_path = store
+            .root()
+            .join("manifests")
+            .join(format!("{}.json", m1.tree_hash));
+        fs::write(&manifest_path, vec![b' '; 4 * 1024 * 1024 + 1]).unwrap();
+        let manifest_err = store
+            .get_manifest(&m1.tree_hash)
+            .expect_err("oversized manifest must be rejected");
+        assert!(matches!(
+            manifest_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_head_manifest_and_blob_files() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempdir().unwrap();
+        let store = GeneStore::open(tmp.path().join("cas")).unwrap();
+        let m1 = store
+            .commit_tree(seed_assets(), "seed", &GeneCommitPolicy::default())
+            .unwrap();
+
+        let decoy_file = tmp.path().join("decoy.txt");
+        fs::write(&decoy_file, "decoy").unwrap();
+
+        let payload = b"symlink target blob";
+        let blob_hash = store.put_blob(payload).unwrap();
+        let blob_path = store
+            .root()
+            .join("objects")
+            .join(&blob_hash[..2])
+            .join(&blob_hash);
+        fs::remove_file(&blob_path).unwrap();
+        symlink(&decoy_file, &blob_path).unwrap();
+
+        let blob_get_err = store
+            .get_blob(&blob_hash)
+            .expect_err("symlinked blob read must fail");
+        assert!(matches!(
+            blob_get_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+
+        let blob_put_err = store
+            .put_blob(payload)
+            .expect_err("symlinked blob dedup must fail");
+        assert!(matches!(
+            blob_put_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+
+        let manifest_path = store
+            .root()
+            .join("manifests")
+            .join(format!("{}.json", m1.tree_hash));
+        fs::remove_file(&manifest_path).unwrap();
+        symlink(&decoy_file, &manifest_path).unwrap();
+
+        let manifest_err = store
+            .get_manifest(&m1.tree_hash)
+            .expect_err("symlinked manifest must fail");
+        assert!(matches!(
+            manifest_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+
+        let head_path = store.root().join("refs").join("HEAD");
+        fs::remove_file(&head_path).unwrap();
+        symlink(&decoy_file, &head_path).unwrap();
+
+        let head_err = store.head().expect_err("symlinked HEAD must fail");
+        assert!(matches!(
+            head_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn materialize_tree_rejects_symlink_root_intermediate_and_target() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempdir().unwrap();
+        let store = GeneStore::open(tmp.path().join("cas")).unwrap();
+        let m1 = store
+            .commit_tree(seed_assets(), "seed", &GeneCommitPolicy::default())
+            .unwrap();
+
+        let outside_dir = tmp.path().join("outside");
+        fs::create_dir_all(&outside_dir).unwrap();
+        let symlink_root = tmp.path().join("dest_symlink_root");
+        symlink(&outside_dir, &symlink_root).unwrap();
+
+        let root_err = store
+            .materialize_tree(&m1.tree_hash, &symlink_root)
+            .expect_err("symlinked dest_dir must be rejected");
+        assert!(matches!(
+            root_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+
+        let inter_root = tmp.path().join("dest_symlink_intermediate");
+        fs::create_dir_all(&inter_root).unwrap();
+        symlink(&outside_dir, inter_root.join("c1")).unwrap();
+
+        let inter_err = store
+            .materialize_tree(&m1.tree_hash, &inter_root)
+            .expect_err("symlinked intermediate directory must be rejected");
+        assert!(matches!(
+            inter_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+        assert!(!outside_dir.join("role.md").exists());
+
+        let target_root = tmp.path().join("dest_symlink_target");
+        fs::create_dir_all(target_root.join("c1")).unwrap();
+        let sentinel = outside_dir.join("sentinel.md");
+        fs::write(&sentinel, "do not overwrite").unwrap();
+        symlink(&sentinel, target_root.join("c1").join("role.md")).unwrap();
+
+        let target_err = store
+            .materialize_tree(&m1.tree_hash, &target_root)
+            .expect_err("symlinked target file must be rejected");
+        assert!(matches!(
+            target_err,
+            CoreError::Io(ref err) if err.kind() == ErrorKind::InvalidData
+        ));
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "do not overwrite");
     }
 }

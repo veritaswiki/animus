@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::{ErrorKind, Read};
+use std::path::{Component, Path, PathBuf};
 
 use animus_protocol::security::sha256_hex;
 use animus_protocol::GeneComponent;
@@ -21,14 +22,105 @@ use super::validation::{
     validate_gene_assets, validate_relative_gene_path, validate_sha256_hex,
 };
 
-/// SHA-256 Content-Addressable Store for Harness² `c1..c8` atomic gene trees.
+const MAX_GENE_BLOB_BYTES: usize = 16 * 1024 * 1024;
+const MAX_GENE_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_HEAD_REF_BYTES: usize = 256;
+
+fn invalid_data(message: String) -> CoreError {
+    CoreError::Io(std::io::Error::new(ErrorKind::InvalidData, message))
+}
+
+fn read_regular_file_bounded(
+    path: &Path,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, CoreError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(invalid_data(format!(
+            "{label} at '{}' must be a regular file",
+            path.display()
+        )));
+    }
+    let file = fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(invalid_data(format!(
+            "{label} at '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        )));
+    }
+    Ok(buf)
+}
+
+fn read_regular_string_bounded(
+    path: &Path,
+    max_bytes: usize,
+    label: &str,
+) -> Result<String, CoreError> {
+    let bytes = read_regular_file_bounded(path, max_bytes, label)?;
+    String::from_utf8(bytes).map_err(|err| {
+        invalid_data(format!(
+            "{label} at '{}' is not valid UTF-8: {err}",
+            path.display()
+        ))
+    })
+}
+
+fn ensure_safe_materialization_path(
+    dest_root: &Path,
+    rel_path: &Path,
+) -> Result<PathBuf, CoreError> {
+    let mut current = dest_root.to_path_buf();
+    let components: Vec<Component<'_>> = rel_path.components().collect();
+    let last_idx = components.len().saturating_sub(1);
+    for (idx, component) in components.into_iter().enumerate() {
+        let part = match component {
+            Component::Normal(part) => part,
+            _ => {
+                return Err(invalid_data(format!(
+                    "materialization path '{}' contains non-normal component",
+                    rel_path.display()
+                )));
+            }
+        };
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(invalid_data(format!(
+                        "refusing to traverse or overwrite symlink at '{}'",
+                        current.display()
+                    )));
+                }
+                if idx < last_idx && !meta.file_type().is_dir() {
+                    return Err(invalid_data(format!(
+                        "intermediate materialization path '{}' is not a directory",
+                        current.display()
+                    )));
+                }
+                if idx == last_idx && !meta.file_type().is_file() {
+                    return Err(invalid_data(format!(
+                        "target materialization path '{}' is not a regular file",
+                        current.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(CoreError::Io(err)),
+        }
+    }
+    Ok(current)
+}
+
 #[derive(Debug, Clone)]
 pub struct GeneStore {
     root: PathBuf,
 }
 
 impl GeneStore {
-    /// Opens or initializes a CAS gene store at `cas_dir` with `0700` private permissions.
     pub fn open(cas_dir: impl AsRef<Path>) -> Result<Self, CoreError> {
         let root = cas_dir.as_ref().to_path_buf();
         for sub in ["objects", "manifests", "refs"] {
@@ -40,26 +132,40 @@ impl GeneStore {
         Ok(Self { root })
     }
 
-    /// Root CAS directory path.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// Stores raw bytes under their SHA-256 address atomically and returns the hex digest.
     pub fn put_blob(&self, bytes: &[u8]) -> Result<String, CoreError> {
+        if bytes.len() > MAX_GENE_BLOB_BYTES {
+            return Err(invalid_data(format!(
+                "CAS blob exceeds {MAX_GENE_BLOB_BYTES} byte limit ({} bytes)",
+                bytes.len()
+            )));
+        }
         let hash = sha256_hex(bytes);
         let blob_path = self.blob_path(&hash);
-        if blob_path.exists() {
-            // Verify existing object integrity before trusting dedup hit.
-            let existing = fs::read(&blob_path)?;
-            let actual = sha256_hex(&existing);
-            if actual != hash {
-                return Err(CoreError::CasIntegrityMismatch {
-                    expected: hash,
-                    actual,
-                });
+        match fs::symlink_metadata(&blob_path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(invalid_data(format!(
+                        "CAS blob at '{}' must be a regular file",
+                        blob_path.display()
+                    )));
+                }
+                let existing =
+                    read_regular_file_bounded(&blob_path, MAX_GENE_BLOB_BYTES, "CAS blob")?;
+                let actual = sha256_hex(&existing);
+                if actual != hash {
+                    return Err(CoreError::CasIntegrityMismatch {
+                        expected: hash,
+                        actual,
+                    });
+                }
+                return Ok(hash);
             }
-            return Ok(hash);
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(CoreError::Io(err)),
         }
         if let Some(parent) = blob_path.parent() {
             fs::create_dir_all(parent)?;
@@ -69,14 +175,29 @@ impl GeneStore {
         Ok(hash)
     }
 
-    /// Reads a content-addressed blob and verifies its SHA-256 digest before returning bytes.
     pub fn get_blob(&self, sha256: &str) -> Result<Vec<u8>, CoreError> {
         validate_sha256_hex(sha256)?;
         let blob_path = self.blob_path(sha256);
-        if !blob_path.exists() {
-            return Err(CoreError::CasNotFound(sha256.to_string()));
+        let meta = match fs::symlink_metadata(&blob_path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Err(CoreError::CasNotFound(sha256.to_string()));
+            }
+            Err(err) => return Err(CoreError::Io(err)),
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(invalid_data(format!(
+                "CAS blob at '{}' must be a regular file",
+                blob_path.display()
+            )));
         }
-        let bytes = fs::read(&blob_path)?;
+        let bytes = match read_regular_file_bounded(&blob_path, MAX_GENE_BLOB_BYTES, "CAS blob") {
+            Ok(bytes) => bytes,
+            Err(CoreError::Io(err)) if err.kind() == ErrorKind::NotFound => {
+                return Err(CoreError::CasNotFound(sha256.to_string()));
+            }
+            Err(err) => return Err(err),
+        };
         let actual = sha256_hex(&bytes);
         if actual != sha256 {
             return Err(CoreError::CasIntegrityMismatch {
@@ -87,7 +208,6 @@ impl GeneStore {
         Ok(bytes)
     }
 
-    /// Validates, content-addresses, and atomically commits a complete `c1..c8` gene tree.
     pub fn commit_tree(
         &self,
         assets: Vec<GeneAsset>,
@@ -97,10 +217,8 @@ impl GeneStore {
         let message = message.into();
         let parent = self.head()?;
 
-        // 1. Static tree validation (hygiene, safety guardrails, C5 tool cap).
         validate_gene_assets(&assets, policy)?;
 
-        // 2. Enforce always-on <= 3 KB hard budget before committing.
         let compiled_preview = render_always_on_from_assets(&assets)?;
         if compiled_preview.len() > policy.always_on_max_bytes {
             return Err(CoreError::BudgetExceeded {
@@ -109,7 +227,6 @@ impl GeneStore {
             });
         }
 
-        // 3. Enforce "one-in-one-out" conservation guard on always-on (c1..c4) rules once seeded.
         if policy.enforce_one_in_one_out {
             if let Some(ref parent_manifest) = parent {
                 let baseline_entries = parent_manifest.always_on_entry_count();
@@ -124,7 +241,6 @@ impl GeneStore {
             }
         }
 
-        // 4. Write all blobs atomically and construct deterministic sorted manifest.
         let mut entries = BTreeMap::new();
         for asset in assets {
             let blob_sha256 = self.put_blob(&asset.content)?;
@@ -170,27 +286,55 @@ impl GeneStore {
         Ok(manifest)
     }
 
-    /// Returns the current `HEAD` tree manifest, or `None` if the gene store is uninitialized.
     pub fn head(&self) -> Result<Option<GeneTreeManifest>, CoreError> {
         let head_path = self.head_ref_path();
-        if !head_path.exists() {
-            return Ok(None);
+        let meta = match fs::symlink_metadata(&head_path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(CoreError::Io(err)),
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(invalid_data(format!(
+                "HEAD ref at '{}' must be a regular file",
+                head_path.display()
+            )));
         }
-        let hash = fs::read_to_string(head_path)?.trim().to_string();
+        let raw = match read_regular_string_bounded(&head_path, MAX_HEAD_REF_BYTES, "HEAD ref") {
+            Ok(raw) => raw,
+            Err(CoreError::Io(err)) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let hash = raw.trim().to_string();
         if hash.is_empty() {
             return Ok(None);
         }
         Ok(Some(self.get_manifest(&hash)?))
     }
 
-    /// Loads a tree manifest by its SHA-256 `tree_hash`.
     pub fn get_manifest(&self, tree_hash: &str) -> Result<GeneTreeManifest, CoreError> {
         validate_sha256_hex(tree_hash)?;
         let path = self.manifest_path(tree_hash);
-        if !path.exists() {
-            return Err(CoreError::CasNotFound(tree_hash.to_string()));
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Err(CoreError::CasNotFound(tree_hash.to_string()));
+            }
+            Err(err) => return Err(CoreError::Io(err)),
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(invalid_data(format!(
+                "gene manifest at '{}' must be a regular file",
+                path.display()
+            )));
         }
-        let raw = fs::read_to_string(path)?;
+        let raw = match read_regular_string_bounded(&path, MAX_GENE_MANIFEST_BYTES, "gene manifest")
+        {
+            Ok(raw) => raw,
+            Err(CoreError::Io(err)) if err.kind() == ErrorKind::NotFound => {
+                return Err(CoreError::CasNotFound(tree_hash.to_string()));
+            }
+            Err(err) => return Err(err),
+        };
         let manifest: GeneTreeManifest = serde_json::from_str(&raw)?;
         if manifest.tree_hash != tree_hash {
             return Err(CoreError::CasIntegrityMismatch {
@@ -201,13 +345,10 @@ impl GeneStore {
         Ok(manifest)
     }
 
-    /// Returns the ordered audit history of commits and rollbacks.
     pub fn history(&self) -> Result<Vec<GeneHistoryEntry>, CoreError> {
         read_jsonl_file(&self.history_path())
     }
 
-    /// Atomically rolls back `HEAD` to either an explicit `target_hash` or the current `HEAD`'s
-    /// parent commit. Verifies every blob in the target tree before switching `HEAD`.
     pub fn rollback(&self, target_hash: Option<&str>) -> Result<GeneRollbackResult, CoreError> {
         let current = self.head()?.ok_or_else(|| {
             CoreError::RollbackUnavailable("gene store has no committed HEAD".to_string())
@@ -251,7 +392,6 @@ impl GeneStore {
         })
     }
 
-    /// Materializes a complete verified gene tree into `dest_dir` ("whole tree carried").
     pub fn materialize_tree(
         &self,
         tree_hash: &str,
@@ -259,24 +399,35 @@ impl GeneStore {
     ) -> Result<Vec<PathBuf>, CoreError> {
         let manifest = self.get_manifest(tree_hash)?;
         let dest_root = dest_dir.as_ref();
-        fs::create_dir_all(dest_root)?;
+        match fs::symlink_metadata(dest_root) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(invalid_data(format!(
+                        "materialization root '{}' must be a directory",
+                        dest_root.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                fs::create_dir_all(dest_root)?;
+            }
+            Err(err) => return Err(CoreError::Io(err)),
+        }
 
         let mut written = Vec::with_capacity(manifest.entries.len());
         for entry in manifest.entries.values() {
             validate_relative_gene_path(&entry.path)?;
+            let out_path = ensure_safe_materialization_path(dest_root, Path::new(&entry.path))?;
             let bytes = self.get_blob(&entry.blob_sha256)?;
-            let out_path = dest_root.join(&entry.path);
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::write(&out_path, &bytes)?;
+            write_private_bytes(&out_path, &bytes)?;
             written.push(out_path);
         }
         Ok(written)
     }
 
-    /// Hot-compiles the always-on (`c1..c4`) prompt view under a strict byte budget (`<= 3 KB`
-    /// default) and evaluates `autotrigger` rules for on-demand `c6` skills and `c7`/`c8` assets.
     pub fn compile_always_on(
         &self,
         tree_hash: &str,
