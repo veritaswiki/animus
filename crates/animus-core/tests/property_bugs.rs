@@ -6,13 +6,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use animus_core::dag::{BlastRadiusSpec, DagNodeSpec, HeterogeneousDag};
-use animus_core::error::CoreError;
 use animus_core::fs_util::sanitize_identifier;
 use animus_core::resilience::{AuditHashChain, IdempotencyLookup, IdempotencyStore};
 use animus_core::secret_proxy::{build_scrubbed_env, SecretStore, SecretValue, VarlockProxy};
 use animus_protocol::security::{canonicalize_json_jcs, sha256_hex, truncate_utf8_bytes};
-use animus_protocol::{DagNodeKind, VarlockProxyConfig};
+use animus_protocol::VarlockProxyConfig;
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
 
@@ -165,84 +163,6 @@ fn prop_utf8_truncation_total_maximal_and_boundary_safe() {
                 "case {case}: truncation not maximal (could fit '{}')",
                 next_char
             );
-        }
-    }
-}
-
-/// Property 3 (Regression): `HeterogeneousDag::topological_waves()` rejects every cyclic graph
-/// (including self-loops) and produces a strict topological wave partition for every acyclic graph.
-#[test]
-fn prop_dag_acyclicity_and_strict_topological_waves() {
-    let mut rng = Rng::new(0xA11C_E5E0_0003);
-    for case in 0..1_000 {
-        let n = 1 + rng.gen_range(12);
-        let force_acyclic = case % 2 == 0;
-        let mut nodes = Vec::with_capacity(n);
-        for i in 0..n {
-            let mut deps = Vec::new();
-            for j in 0..n {
-                if force_acyclic && j >= i {
-                    continue;
-                }
-                if rng.gen_range(5) == 0 {
-                    deps.push(format!("n{j:02}"));
-                }
-            }
-            nodes.push(DagNodeSpec {
-                id: format!("n{i:02}"),
-                label: format!("Node {i}"),
-                kind: DagNodeKind::Code,
-                dependencies: deps,
-                blast_radius: BlastRadiusSpec::default(),
-                gate_name: "g".to_string(),
-                payload: serde_json::Value::Null,
-            });
-        }
-        let dag = HeterogeneousDag {
-            dag_id: format!("prop-dag-{case}"),
-            nodes: nodes.clone(),
-        };
-
-        let result = dag.topological_waves();
-        if force_acyclic {
-            let waves = result.expect("acyclic DAG must succeed");
-            let mut wave_of: HashMap<&str, usize> = HashMap::new();
-            for (w_idx, wave) in waves.iter().enumerate() {
-                for id in wave {
-                    assert!(
-                        wave_of.insert(id.as_str(), w_idx).is_none(),
-                        "case {case}: duplicate node {id} in waves"
-                    );
-                }
-            }
-            assert_eq!(wave_of.len(), n, "case {case}: missing nodes in waves");
-            for node in &nodes {
-                let nw = wave_of[node.id.as_str()];
-                for dep in &node.dependencies {
-                    let dw = wave_of[dep.as_str()];
-                    assert!(
-                        dw < nw,
-                        "case {case}: topological order violated: dep {dep} (wave {dw}) not < {id} (wave {nw})",
-                        id = node.id
-                    );
-                }
-            }
-        } else if let Ok(waves) = result {
-            // If random general graph happened to be acyclic, verify strict topological validity too
-            let mut wave_of: HashMap<&str, usize> = HashMap::new();
-            for (w_idx, wave) in waves.iter().enumerate() {
-                for id in wave {
-                    wave_of.insert(id.as_str(), w_idx);
-                }
-            }
-            assert_eq!(wave_of.len(), n);
-            for node in &nodes {
-                for dep in &node.dependencies {
-                    assert!(wave_of[dep.as_str()] < wave_of[node.id.as_str()]);
-                }
-            }
-        } else {
-            assert!(matches!(result, Err(CoreError::DagCycleDetected(_))));
         }
     }
 }

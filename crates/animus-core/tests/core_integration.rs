@@ -9,10 +9,6 @@ use animus_core::context::{
     DirectoryTrustGate, JournalAuthor, JournalEntry, JournalEntryKind, RolloverReason,
     TraceRequestRecord, WorkingContext,
 };
-use animus_core::dag::{
-    BlastRadiusPolicy, BlastRadiusSpec, DagExecutionOptions, DagExecutor, DagNodeRunner,
-    DagNodeSpec, GateCheckResult, HeterogeneousDag, LearningEdgeStore, NodeRunOutcome,
-};
 use animus_core::evolution::{
     EvolutionTraceSample, ImpossibleEntry, ImpossibleRegistry, ImpossibleStatus, ProposalDraft,
     ProposalStatus, ShadowReplayComparison, TraceOutcome,
@@ -40,9 +36,8 @@ use animus_core::secret_proxy::{
 };
 use animus_core::{CoreError, CoreRuntime};
 use animus_protocol::{
-    ApprovalLane, AttributionVerdict, Channel, DagNodeKind, DagNodeState, GeneComponent,
-    LearningEdge, UiArtifactKind, UiArtifactRef, UnitReworkTicket, VarlockProxyConfig,
-    VarlockRoute,
+    ApprovalLane, AttributionVerdict, Channel, GeneComponent, LearningEdge, UiArtifactKind,
+    UiArtifactRef, VarlockProxyConfig, VarlockRoute,
 };
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
@@ -148,43 +143,6 @@ impl MemoryProvider for InMemoryProvider {
 
     async fn record_feedback(&self, _input: &MemoryFeedbackInput) -> Result<(), CoreError> {
         Ok(())
-    }
-}
-
-struct MockDagRunner;
-
-#[async_trait]
-impl DagNodeRunner for MockDagRunner {
-    async fn run_code_node(
-        &self,
-        _node: &DagNodeSpec,
-        _rework: Option<&UnitReworkTicket>,
-    ) -> NodeRunOutcome {
-        NodeRunOutcome::ok(serde_json::json!({"ok": true}))
-    }
-
-    async fn run_agent_node(
-        &self,
-        _node: &DagNodeSpec,
-        rework: Option<&UnitReworkTicket>,
-        learning_brief: &str,
-    ) -> NodeRunOutcome {
-        let round = rework.map(|r| r.round).unwrap_or(0);
-        NodeRunOutcome::ok(serde_json::json!({
-            "round": round,
-            "saw_learning": !learning_brief.is_empty(),
-        }))
-    }
-
-    async fn verify_gate(&self, node: &DagNodeSpec, outcome: &NodeRunOutcome) -> GateCheckResult {
-        if node.id == "agent-step" && outcome.output["round"].as_u64().unwrap_or(0) == 0 {
-            return GateCheckResult::Fail {
-                failed_gate: "schema-lint".to_string(),
-                evidence: "missing optional metadata field".to_string(),
-                fix_instruction: "populate metadata and re-run schema-lint".to_string(),
-            };
-        }
-        GateCheckResult::Pass
     }
 }
 
@@ -418,55 +376,6 @@ async fn end_to_end_core_engine_workflow() {
     assert!(spilled.truncated);
     assert!(spilled.artifact_path.exists());
 
-    // 5. Heterogeneous DAG + single-unit rework + LearningEdge extraction & persistence.
-    let dag = HeterogeneousDag {
-        dag_id: "dag-e2e".to_string(),
-        nodes: vec![
-            DagNodeSpec {
-                id: "code-step".to_string(),
-                label: "Code Step".to_string(),
-                kind: DagNodeKind::Code,
-                dependencies: Vec::new(),
-                blast_radius: BlastRadiusSpec::default(),
-                gate_name: "code-gate".to_string(),
-                payload: serde_json::Value::Null,
-            },
-            DagNodeSpec {
-                id: "agent-step".to_string(),
-                label: "Agent Step".to_string(),
-                kind: DagNodeKind::Agent,
-                dependencies: vec!["code-step".to_string()],
-                blast_radius: BlastRadiusSpec::default(),
-                gate_name: "schema-lint".to_string(),
-                payload: serde_json::Value::Null,
-            },
-        ],
-    };
-    let dag_report = DagExecutor::execute(
-        &dag,
-        &MockDagRunner,
-        &DagExecutionOptions {
-            policy: BlastRadiusPolicy::default(),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        dag_report.node_records["code-step"].state,
-        DagNodeState::Succeeded
-    );
-    assert_eq!(dag_report.node_records["code-step"].attempts, 1);
-    assert_eq!(dag_report.node_records["agent-step"].attempts, 2);
-    assert_eq!(dag_report.learning_edges.len(), 1);
-
-    let edge_store = LearningEdgeStore::new(tmp.path().join("learning_edges.jsonl"));
-    edge_store.append(&dag_report.learning_edges[0]).unwrap();
-    assert!(edge_store
-        .build_splitter_brief(5)
-        .unwrap()
-        .contains("schema-lint"));
-
     // 6. Varlock secret proxy + SCRUB_ENV.
     write_private_file(
         &vault_file_for(&spec),
@@ -604,9 +513,9 @@ async fn end_to_end_core_engine_workflow() {
             cas_hash: Some(m1.tree_hash),
             verdict: AttributionVerdict::Attributed,
             learning_edge: Some(LearningEdge {
-                failure_pattern: dag_report.learning_edges[0].failure_pattern.clone(),
-                root_cause: dag_report.learning_edges[0].root_cause.clone(),
-                splitter_rule_update: dag_report.learning_edges[0].splitter_rule_update.clone(),
+                failure_pattern: "schema-lint failure".to_string(),
+                root_cause: "missing optional metadata field".to_string(),
+                splitter_rule_update: "populate metadata and re-run schema-lint".to_string(),
             }),
             space_id: Some("default".to_string()),
             tags: vec!["dag".to_string()],

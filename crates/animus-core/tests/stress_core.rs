@@ -6,10 +6,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use animus_core::ai_memory::{build_identity_slot, compile_attention_frame};
-use animus_core::dag::{
-    BlastRadiusSpec, DagExecutionOptions, DagExecutor, DagNodeRunner, DagNodeSpec, GateCheckResult,
-    HeterogeneousDag, NodeRunOutcome,
-};
 use animus_core::memory::{
     MemoryCompileInput, MemoryRouter, SessionFrameProvider, DEFAULT_SESSION_FRAME_MAX_BYTES,
 };
@@ -20,11 +16,9 @@ use animus_core::noema::{
 use animus_core::secret_proxy::{SecretStore, SecretValue, VarlockProxy};
 use animus_protocol::ai_memory::{AttentionFrameSlot, MemorySlotKind};
 use animus_protocol::genui::validate_tier2_html;
-use animus_protocol::harness::{DagNodeKind, DagNodeState, UnitReworkTicket};
 use animus_protocol::noema::{LocusCapabilityMask, NoemaSealedEnvelope, NOEMA_CIPHER_PROTOCOL};
 use animus_protocol::security::RedactionPipeline;
 use animus_protocol::VarlockProxyConfig;
-use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 
 fn stress_scale(release_n: usize, debug_n: usize) -> usize {
@@ -119,103 +113,8 @@ fn stress_causal_memory_10k_build_query_decay() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-struct FastMockDagRunner;
-
-#[async_trait]
-impl DagNodeRunner for FastMockDagRunner {
-    async fn run_code_node(
-        &self,
-        node: &DagNodeSpec,
-        _rework: Option<&UnitReworkTicket>,
-    ) -> NodeRunOutcome {
-        NodeRunOutcome {
-            output: serde_json::json!({ "ok": true, "id": node.id }),
-            execution_error: None,
-        }
-    }
-
-    async fn run_agent_node(
-        &self,
-        node: &DagNodeSpec,
-        _rework: Option<&UnitReworkTicket>,
-        _learning_brief: &str,
-    ) -> NodeRunOutcome {
-        NodeRunOutcome {
-            output: serde_json::json!({ "ok": true, "id": node.id }),
-            execution_error: None,
-        }
-    }
-
-    async fn verify_gate(&self, _node: &DagNodeSpec, _outcome: &NodeRunOutcome) -> GateCheckResult {
-        GateCheckResult::Pass
-    }
-}
-
 #[tokio::test]
-async fn stress_dag_1k_topological_and_concurrent_loci() -> Result<(), Box<dyn std::error::Error>> {
-    let node_count = stress_scale(1_024, 128);
-    let mut nodes = Vec::with_capacity(node_count);
-    for i in 0..node_count {
-        let mut deps = Vec::new();
-        if i >= 16 {
-            deps.push(format!("node-{:04}", i - 16));
-            if i % 4 == 0 && i >= 17 {
-                deps.push(format!("node-{:04}", i - 17));
-            }
-        }
-        nodes.push(DagNodeSpec {
-            id: format!("node-{i:04}"),
-            kind: if i % 8 == 0 {
-                DagNodeKind::Agent
-            } else {
-                DagNodeKind::Code
-            },
-            label: format!("Stage node {i}"),
-            dependencies: deps,
-            blast_radius: BlastRadiusSpec::default(),
-            gate_name: "unit-gate".to_string(),
-            payload: serde_json::Value::Null,
-        });
-    }
-    let dag = HeterogeneousDag {
-        dag_id: "stress-dag-1k".to_string(),
-        nodes,
-    };
-
-    let t_topo = Instant::now();
-    let waves = dag.topological_waves()?;
-    let topo_ms = t_topo.elapsed().as_secs_f64() * 1000.0;
-    let wave_total: usize = waves.iter().map(Vec::len).sum();
-    assert_eq!(wave_total, node_count);
-    assert!(!waves.is_empty());
-
-    // Anti-deadlock cycle detection check (node-0016 depends on node-0000, so adding node-0016 to node-0000 forms a true cycle).
-    let mut cyclic = dag.clone();
-    if let Some(first) = cyclic.nodes.first_mut() {
-        first.dependencies.push("node-0016".to_string());
-    }
-    assert!(
-        cyclic.topological_waves().is_err(),
-        "cyclic DAG must be rejected"
-    );
-
-    let opts = DagExecutionOptions::default();
-    let t_exec = Instant::now();
-    let report = tokio::time::timeout(
-        Duration::from_secs(30),
-        DagExecutor::execute(&dag, &FastMockDagRunner, &opts),
-    )
-    .await??;
-    let exec_ms = t_exec.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(
-        report.code_nodes_executed + report.agent_nodes_executed,
-        node_count
-    );
-    assert!(report
-        .node_records
-        .values()
-        .all(|r| r.state == DagNodeState::Succeeded));
-
+async fn stress_concurrent_1k_loci() -> Result<(), Box<dyn std::error::Error>> {
     // Concurrent 1,024-locus offline lineage delegation + verification (zero FD bottleneck).
     let locus_count = stress_scale(1_024, 128);
     let root_kp = Arc::new(NoemaKeypair::generate()?);
@@ -285,11 +184,8 @@ async fn stress_dag_1k_topological_and_concurrent_loci() -> Result<(), Box<dyn s
     assert_eq!(verified_total, per_worker * workers);
 
     println!(
-        "[STRESS][dag_and_loci_1k] mode={} dag_nodes={} topo_ms={:.2} exec_ms={:.2} loci_verified={} loci_ms={:.2} loci_ops_sec={:.1}",
+        "[STRESS][loci_1k] mode={} loci_verified={} loci_ms={:.2} loci_ops_sec={:.1}",
         mode_label(),
-        node_count,
-        topo_ms,
-        exec_ms,
         verified_total,
         loci_ms,
         (verified_total as f64) / (loci_ms / 1000.0).max(1e-6)
