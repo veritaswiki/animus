@@ -1,13 +1,9 @@
-//! Layer 1 zero-dependency fallback [`SessionFrameProvider`].
-//!
-//! Carries only `IdentityInvariant` + `ActiveGoal` + optional `.animus/working_context.md`
-//! under a strict `<= 3 KiB` byte ceiling with zero network or SQLite dependencies.
-
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use animus_protocol::security::{sha256_hex, truncate_utf8_bytes};
 use animus_protocol::{AttentionFrameSlot, MemorySlotKind};
 use async_trait::async_trait;
+use tokio::io::AsyncReadExt;
 
 use crate::ai_memory::{build_active_goal_slot, compile_attention_frame};
 use crate::error::CoreError;
@@ -18,10 +14,81 @@ use crate::memory::spi::{
     DEFAULT_SESSION_FRAME_MAX_BYTES,
 };
 
-/// Canonical URI for dereferencing `.animus/working_context.md` via [`SessionFrameProvider`].
 pub const WORKING_CONTEXT_REF_URI: &str = "session://working-context";
 
-/// Lightweight Layer 1 fallback [`MemoryProvider`] with zero network or SQLite dependencies.
+const MAX_WORKING_CONTEXT_READ_BYTES: usize = 64 * 1024;
+
+async fn read_working_context_bounded(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<(String, bool), CoreError> {
+    if let Some(parent) = path.parent() {
+        match tokio::fs::symlink_metadata(parent).await {
+            Ok(parent_meta) => {
+                if parent_meta.file_type().is_symlink() {
+                    return Err(CoreError::MemoryError(
+                        "refusing to read working context from symlinked .animus directory"
+                            .to_string(),
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(CoreError::MemoryError(format!(
+                    "failed to inspect working context directory: {err}"
+                )));
+            }
+        }
+    }
+
+    let file_meta = tokio::fs::symlink_metadata(path).await.map_err(|err| {
+        CoreError::MemoryError(format!("failed to inspect working context: {err}"))
+    })?;
+    if file_meta.file_type().is_symlink() || !file_meta.file_type().is_file() {
+        return Err(CoreError::MemoryError(
+            "refusing to read non-regular or symlinked working_context.md".to_string(),
+        ));
+    }
+
+    let cap = max_bytes.min(MAX_WORKING_CONTEXT_READ_BYTES);
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|err| CoreError::MemoryError(format!("failed to open working context: {err}")))?;
+    let mut buf = Vec::with_capacity(cap.min(4096));
+    file.take((cap as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|err| CoreError::MemoryError(format!("failed to read working context: {err}")))?;
+
+    let truncated = buf.len() > cap;
+    let raw_slice = if truncated {
+        buf.get(..cap).unwrap_or(buf.as_slice())
+    } else {
+        buf.as_slice()
+    };
+
+    let content = match std::str::from_utf8(raw_slice) {
+        Ok(valid) => valid.to_string(),
+        Err(err) if truncated && err.error_len().is_none() => {
+            let valid_prefix = raw_slice.get(..err.valid_up_to()).unwrap_or_default();
+            std::str::from_utf8(valid_prefix)
+                .map(str::to_string)
+                .map_err(|utf8_err| {
+                    CoreError::MemoryError(format!(
+                        "working context contains invalid UTF-8: {utf8_err}"
+                    ))
+                })?
+        }
+        Err(err) => {
+            return Err(CoreError::MemoryError(format!(
+                "working context contains invalid UTF-8: {err}"
+            )));
+        }
+    };
+
+    Ok((content, truncated))
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionFrameProvider {
     provider_id: String,
@@ -37,7 +104,6 @@ impl Default for SessionFrameProvider {
 }
 
 impl SessionFrameProvider {
-    /// Creates a zero-dependency [`SessionFrameProvider`] capped at `<= 3 KiB`.
     pub fn new(
         default_identity_slots: Vec<AttentionFrameSlot>,
         default_workspace_root: Option<PathBuf>,
@@ -50,13 +116,11 @@ impl SessionFrameProvider {
         }
     }
 
-    /// Overrides the frame byte cap (always clamped to `1..=DEFAULT_SESSION_FRAME_MAX_BYTES`).
     pub fn with_max_bytes(mut self, max_bytes: usize) -> Self {
         self.max_bytes = max_bytes.clamp(1, DEFAULT_SESSION_FRAME_MAX_BYTES);
         self
     }
 
-    /// Resolves `<workspace>/.animus/working_context.md` if a workspace root is configured.
     fn resolve_working_context_path(&self, override_root: Option<&PathBuf>) -> Option<PathBuf> {
         override_root
             .or(self.default_workspace_root.as_ref())
@@ -121,7 +185,9 @@ impl MemoryProvider for SessionFrameProvider {
         }
 
         if let Some(wc_path) = self.resolve_working_context_path(input.workspace_root.as_ref()) {
-            if let Ok(raw) = tokio::fs::read_to_string(&wc_path).await {
+            if let Ok((raw, _truncated)) =
+                read_working_context_bounded(&wc_path, MAX_WORKING_CONTEXT_READ_BYTES).await
+            {
                 let trimmed = raw.trim();
                 if !trimmed.is_empty() {
                     let bounded = truncate_utf8_bytes(trimmed, budget.min(1024)).to_string();
@@ -179,12 +245,8 @@ impl MemoryProvider for SessionFrameProvider {
             ));
         };
 
-        let raw = tokio::fs::read_to_string(&wc_path).await.map_err(|err| {
-            CoreError::MemoryError(format!("failed to read working context for deref: {err}"))
-        })?;
-        let limit = input.effective_byte_limit();
-        let truncated = raw.len() > limit;
-        let content = truncate_utf8_bytes(&raw, limit).to_string();
+        let (content, truncated) =
+            read_working_context_bounded(&wc_path, input.effective_byte_limit()).await?;
         let byte_len = content.len();
         let content_sha256 = sha256_hex(content.as_bytes());
 
@@ -214,5 +276,172 @@ impl MemoryProvider for SessionFrameProvider {
 
     async fn record_feedback(&self, _input: &MemoryFeedbackInput) -> Result<(), CoreError> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn oversized_working_context_is_bounded_in_compile_and_deref() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let animus_dir = dir.path().join(".animus");
+        tokio::fs::create_dir_all(&animus_dir)
+            .await
+            .expect("create .animus");
+        let wc_path = animus_dir.join("working_context.md");
+        let oversized = "x".repeat(MAX_WORKING_CONTEXT_READ_BYTES + 8192);
+        tokio::fs::write(&wc_path, &oversized)
+            .await
+            .expect("write oversized working_context.md");
+
+        let (bounded_raw, bounded_truncated) =
+            read_working_context_bounded(&wc_path, MAX_WORKING_CONTEXT_READ_BYTES * 2)
+                .await
+                .expect("bounded read");
+        assert!(bounded_truncated);
+        assert_eq!(bounded_raw.len(), MAX_WORKING_CONTEXT_READ_BYTES);
+
+        let provider = SessionFrameProvider::new(Vec::new(), Some(dir.path().to_path_buf()));
+        let compiled = provider
+            .compile_context(&MemoryCompileInput {
+                workspace_root: Some(dir.path().to_path_buf()),
+                ..MemoryCompileInput::default()
+            })
+            .await
+            .expect("compile_context");
+        assert!(compiled.frame.validate_budget());
+        let slot = compiled
+            .frame
+            .slots
+            .iter()
+            .find(|s| s.slot_id == "slot-working-context")
+            .expect("working context slot");
+        assert!(slot.byte_len <= 1024);
+        assert_eq!(slot.byte_len, slot.content.len());
+
+        let bundle = provider
+            .deref(&MemoryDerefInput {
+                ref_uri: WORKING_CONTEXT_REF_URI.to_string(),
+                byte_limit: 4096,
+            })
+            .await
+            .expect("deref");
+        assert!(bundle.truncated);
+        assert_eq!(bundle.byte_len, 4096);
+        assert_eq!(bundle.content.len(), 4096);
+        assert_eq!(bundle.content_sha256, sha256_hex(bundle.content.as_bytes()));
+    }
+
+    #[tokio::test]
+    async fn multibyte_utf8_truncation_preserves_char_boundaries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let animus_dir = dir.path().join(".animus");
+        tokio::fs::create_dir_all(&animus_dir)
+            .await
+            .expect("create .animus");
+        let wc_path = animus_dir.join("working_context.md");
+        let payload = "🦀".repeat(500);
+        tokio::fs::write(&wc_path, &payload)
+            .await
+            .expect("write utf8 working_context.md");
+
+        let provider = SessionFrameProvider::new(Vec::new(), Some(dir.path().to_path_buf()));
+        let bundle = provider
+            .deref(&MemoryDerefInput {
+                ref_uri: WORKING_CONTEXT_REF_URI.to_string(),
+                byte_limit: 101,
+            })
+            .await
+            .expect("deref");
+        assert!(bundle.truncated);
+        assert_eq!(bundle.byte_len, 100);
+        assert_eq!(bundle.content, "🦀".repeat(25));
+        assert_eq!(bundle.content_sha256, sha256_hex(bundle.content.as_bytes()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rejects_symlinked_working_context_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let animus_dir = dir.path().join(".animus");
+        tokio::fs::create_dir_all(&animus_dir)
+            .await
+            .expect("create .animus");
+        let outside_file = dir.path().join("outside.md");
+        tokio::fs::write(&outside_file, "sensitive-file-content")
+            .await
+            .expect("write outside file");
+        let symlink_path = animus_dir.join("working_context.md");
+        tokio::fs::symlink(&outside_file, &symlink_path)
+            .await
+            .expect("symlink working_context.md");
+
+        let provider = SessionFrameProvider::new(Vec::new(), Some(dir.path().to_path_buf()));
+        let compiled = provider
+            .compile_context(&MemoryCompileInput {
+                workspace_root: Some(dir.path().to_path_buf()),
+                ..MemoryCompileInput::default()
+            })
+            .await
+            .expect("compile_context ignores symlinked file");
+        assert!(compiled
+            .frame
+            .slots
+            .iter()
+            .all(|s| s.slot_id != "slot-working-context"));
+
+        let deref_err = provider
+            .deref(&MemoryDerefInput {
+                ref_uri: WORKING_CONTEXT_REF_URI.to_string(),
+                byte_limit: 1024,
+            })
+            .await
+            .expect_err("deref must reject symlinked working_context.md");
+        assert!(matches!(deref_err, CoreError::MemoryError(_)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rejects_symlinked_animus_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside_dir = dir.path().join("outside_animus");
+        tokio::fs::create_dir_all(&outside_dir)
+            .await
+            .expect("create outside_animus");
+        tokio::fs::write(
+            outside_dir.join("working_context.md"),
+            "sensitive-dir-content",
+        )
+        .await
+        .expect("write outside working_context.md");
+        let animus_symlink = dir.path().join(".animus");
+        tokio::fs::symlink(&outside_dir, &animus_symlink)
+            .await
+            .expect("symlink .animus");
+
+        let provider = SessionFrameProvider::new(Vec::new(), Some(dir.path().to_path_buf()));
+        let compiled = provider
+            .compile_context(&MemoryCompileInput {
+                workspace_root: Some(dir.path().to_path_buf()),
+                ..MemoryCompileInput::default()
+            })
+            .await
+            .expect("compile_context ignores symlinked .animus dir");
+        assert!(compiled
+            .frame
+            .slots
+            .iter()
+            .all(|s| s.slot_id != "slot-working-context"));
+
+        let deref_err = provider
+            .deref(&MemoryDerefInput {
+                ref_uri: WORKING_CONTEXT_REF_URI.to_string(),
+                byte_limit: 1024,
+            })
+            .await
+            .expect_err("deref must reject symlinked .animus directory");
+        assert!(matches!(deref_err, CoreError::MemoryError(_)));
     }
 }
