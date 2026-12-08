@@ -1,16 +1,7 @@
-//! Defense-in-depth localhost HTTP security & W3C Trace Context (`traceparent`) middleware.
-//!
-//! Protects `animus-daemon`'s loopback TCP interface against:
-//! 1. **DNS Rebinding** — strictly rejects non-loopback `Host` headers (`127.0.0.1`, `localhost`, `[::1]`).
-//! 2. **Cross-Site Request Forgery (CSRF)** — rejects non-loopback browser `Origin` headers and
-//!    `Sec-Fetch-Site: cross-site` browser requests.
-//! 3. **Missing Security Headers** — attaches `X-Content-Type-Options`, `Referrer-Policy`,
-//!    `Permissions-Policy`, and default `X-Frame-Options: DENY`.
-//! 4. **Distributed Observability** — propagates valid W3C `traceparent` (`00-<32hex>-<16hex>-<2hex>`)
-//!    or mints a fresh one on every request/response.
-
 use std::sync::Arc;
+use std::time::Instant;
 
+use animus_core::resilience::RequestPriority;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
@@ -23,47 +14,39 @@ pub const HEADER_TRACEPARENT: HeaderName = HeaderName::from_static("traceparent"
 const HEADER_SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 const HEADER_PERMISSIONS_POLICY: HeaderName = HeaderName::from_static("permissions-policy");
 
-/// Environment variable opting into mandatory per-boot Bearer token auth on TCP HTTP requests.
 pub const ENV_ANIMUS_LOCAL_AUTH_REQUIRED: &str = "ANIMUS_LOCAL_AUTH_REQUIRED";
 
-/// Maximum allowed HTTP request body size (2 MiB) to prevent memory-exhaustion DoS.
 pub const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-/// Request extension attached exclusively by the Unix Domain Socket listener after verifying
-/// OS kernel `peer_cred()` UID ownership.
 #[derive(Debug, Clone, Copy)]
 pub struct UdsTransportVerified;
 
-/// Parses an environment variable value for `ANIMUS_LOCAL_AUTH_REQUIRED` (`1`/`true`/`yes`).
 pub fn parse_local_auth_required_value(raw: Option<&str>) -> bool {
     raw.map(str::trim).is_some_and(|v| {
         v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
     })
 }
 
-/// Reads `ANIMUS_LOCAL_AUTH_REQUIRED` from the current process environment.
 pub fn is_local_auth_required_env() -> bool {
     let val = std::env::var(ENV_ANIMUS_LOCAL_AUTH_REQUIRED).ok();
     parse_local_auth_required_value(val.as_deref())
 }
 
-/// Returns `true` when `path` is exempt from local TCP Bearer token enforcement.
 pub fn is_local_auth_exempt_path(path: &str) -> bool {
     path == "/healthz" || path == "/.well-known/agent-card.json"
 }
 
-/// Constant-time equality comparison re-exported from `animus-protocol` SSOT.
 pub use animus_protocol::security::constant_time_eq;
 
-/// Verifies `Authorization: Bearer <token>` against `expected_token` in constant time.
 pub fn verify_bearer_token(headers: &HeaderMap, expected_token: &str) -> bool {
     if expected_token.is_empty() {
         return false;
     }
-    let Some(raw) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    else {
+    let mut auth_iter = headers.get_all(header::AUTHORIZATION).iter();
+    let (Some(auth_val), None) = (auth_iter.next(), auth_iter.next()) else {
+        return false;
+    };
+    let Ok(raw) = auth_val.to_str() else {
         return false;
     };
     let mut parts = raw.trim().splitn(2, char::is_whitespace);
@@ -77,14 +60,24 @@ pub fn verify_bearer_token(headers: &HeaderMap, expected_token: &str) -> bool {
         && constant_time_eq(token.as_bytes(), expected_token.as_bytes())
 }
 
-/// Returns `true` if `host` (optional `:port`) refers strictly to a loopback host or UDS pseudo-host.
+fn split_host_port_valid(trimmed: &str) -> Option<&str> {
+    let (hostname, port_valid) = match trimmed.rsplit_once(':') {
+        Some((h, p)) => (h, !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
+        None => (trimmed, true),
+    };
+    if port_valid {
+        Some(hostname)
+    } else {
+        None
+    }
+}
+
 pub fn is_loopback_host(host: &str) -> bool {
     let trimmed = host.trim();
     if trimmed.is_empty() {
         return false;
     }
     if let Some(rest) = trimmed.strip_prefix('[') {
-        // IPv6 literal, e.g. `[::1]` or `[::1]:17420`
         if let Some(end) = rest.find(']') {
             let Some(addr) = rest.get(..end) else {
                 return false;
@@ -100,26 +93,32 @@ pub fn is_loopback_host(host: &str) -> bool {
         }
         return false;
     }
-    let (hostname, port_valid) = match trimmed.rsplit_once(':') {
-        Some((h, p)) => (h, !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
-        None => (trimmed, true),
-    };
-    if !port_valid {
+    let Some(hostname) = split_host_port_valid(trimmed) else {
         return false;
-    }
-    hostname.eq_ignore_ascii_case("localhost")
-        || hostname == "127.0.0.1"
-        || hostname == "animus.local"
+    };
+    hostname.eq_ignore_ascii_case("localhost") || hostname == "127.0.0.1"
 }
 
-/// Returns `true` if an `Origin` header is safe for loopback daemon access.
+pub fn is_allowed_host(host: &str, is_uds: bool) -> bool {
+    if is_loopback_host(host) {
+        return true;
+    }
+    if !is_uds {
+        return false;
+    }
+    let trimmed = host.trim();
+    if trimmed.is_empty() || trimmed.starts_with('[') {
+        return false;
+    }
+    split_host_port_valid(trimmed)
+        .is_some_and(|hostname| hostname.eq_ignore_ascii_case("animus.local"))
+}
+
 pub fn is_allowed_origin(origin: &str) -> bool {
     let trimmed = origin.trim();
     if trimmed.is_empty() {
         return false;
     }
-    // Custom scheme pages from trusted MyGo native desktop widgets are explicitly isolated on `widget://`
-    // and never hold direct loopback fetch permissions anyway; allow only explicit loopback HTTP origins.
     let rest = match trimmed
         .strip_prefix("http://")
         .or_else(|| trimmed.strip_prefix("https://"))
@@ -133,7 +132,31 @@ pub fn is_allowed_origin(origin: &str) -> bool {
     is_loopback_host(rest)
 }
 
-/// Validates W3C Trace Context `traceparent` format: `00-<32 lower hex>-<16 lower hex>-<2 lower hex>`.
+pub fn classify_request_priority(path: &str) -> RequestPriority {
+    if matches!(
+        path,
+        "/healthz" | "/readyz" | "/api/v1/health" | "/api/v1/metrics" | "/api/v1/approvals"
+    ) || path.starts_with("/api/v1/approvals/")
+        || (path.starts_with("/api/v1/sessions/") && path.ends_with("/cancel"))
+    {
+        return RequestPriority::Critical;
+    }
+    if path.starts_with("/api/v1/evolve/")
+        || path == "/api/v1/noema/mitosis"
+        || path == "/api/v1/field/mitosis"
+    {
+        return RequestPriority::Bulk;
+    }
+    if path.starts_with("/api/v1/memory/") {
+        return RequestPriority::Background;
+    }
+    RequestPriority::Interactive
+}
+
+fn is_long_lived_sse_path(path: &str) -> bool {
+    path == "/api/v1/events" || path == "/message:stream"
+}
+
 pub fn is_valid_traceparent(value: &str) -> bool {
     let mut parts = value.trim().split('-');
     let (Some(ver), Some(trace_id), Some(parent_id), Some(flags), None) = (
@@ -162,7 +185,6 @@ pub fn is_valid_traceparent(value: &str) -> bool {
         && parent_id.bytes().any(|b| b != b'0')
 }
 
-/// Generates a fresh W3C `traceparent` header value (`00-<32hex>-<16hex>-01`).
 pub fn generate_traceparent() -> String {
     let trace_id = Uuid::new_v4().simple().to_string();
     let span_full = Uuid::new_v4().simple().to_string();
@@ -216,6 +238,29 @@ fn unauthorized_problem(detail: &str, traceparent: &str) -> Response {
     resp
 }
 
+fn service_unavailable_problem(detail: &str, traceparent: &str) -> Response {
+    let body = serde_json::json!({
+        "type": "https://animus.wiki/problems/service_overloaded",
+        "title": "Service Unavailable",
+        "status": 503,
+        "detail": detail,
+        "traceparent": traceparent,
+        "error": {
+            "code": "service_overloaded",
+            "message": detail,
+        }
+    });
+    let mut resp = (StatusCode::SERVICE_UNAVAILABLE, axum::Json(body)).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/problem+json"),
+    );
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    attach_standard_headers(resp.headers_mut(), traceparent);
+    resp
+}
+
 fn attach_standard_headers(headers: &mut axum::http::HeaderMap, traceparent: &str) {
     headers
         .entry(header::X_CONTENT_TYPE_OPTIONS)
@@ -234,8 +279,6 @@ fn attach_standard_headers(headers: &mut axum::http::HeaderMap, traceparent: &st
     }
 }
 
-/// Axum middleware enforcing DNS-rebinding, CSRF, optional per-boot TCP Bearer token auth,
-/// and W3C `traceparent` propagation.
 pub async fn security_and_trace_middleware(
     State(state): State<Arc<DaemonState>>,
     mut req: Request,
@@ -249,37 +292,45 @@ pub async fn security_and_trace_middleware(
         .map(|v| v.trim().to_string())
         .unwrap_or_else(generate_traceparent);
 
-    // 1. DNS Rebinding guard: if a Host header is present (TCP HTTP), it must be loopback.
-    if let Some(host_val) = req.headers().get(header::HOST) {
-        let ok = host_val.to_str().ok().is_some_and(is_loopback_host);
-        if !ok {
-            return forbidden_problem(
-                "dns_rebinding_blocked",
-                "rejected non-loopback Host header on local daemon interface",
-                &traceparent,
-            );
-        }
+    let is_uds = req.extensions().get::<UdsTransportVerified>().is_some();
+
+    let mut host_iter = req.headers().get_all(header::HOST).iter();
+    let host_ok = match (host_iter.next(), host_iter.next()) {
+        (Some(host_val), None) => host_val
+            .to_str()
+            .ok()
+            .is_some_and(|h| is_allowed_host(h, is_uds)),
+        (None, None) => is_uds,
+        _ => false,
+    };
+    if !host_ok {
+        return forbidden_problem(
+            "dns_rebinding_blocked",
+            "rejected missing, duplicate, or non-loopback Host header on local daemon interface",
+            &traceparent,
+        );
     }
 
-    // 2. Cross-site browser CSRF guard: reject non-loopback Origin headers.
-    if let Some(origin_val) = req.headers().get(header::ORIGIN) {
-        let ok = origin_val.to_str().ok().is_some_and(is_allowed_origin);
-        if !ok {
-            return forbidden_problem(
-                "cross_origin_blocked",
-                "rejected cross-origin browser request to local daemon interface",
-                &traceparent,
-            );
-        }
+    let mut origin_iter = req.headers().get_all(header::ORIGIN).iter();
+    let origin_ok = match (origin_iter.next(), origin_iter.next()) {
+        (None, None) => true,
+        (Some(origin_val), None) => origin_val.to_str().ok().is_some_and(is_allowed_origin),
+        _ => false,
+    };
+    if !origin_ok {
+        return forbidden_problem(
+            "cross_origin_blocked",
+            "rejected duplicate or cross-origin browser request to local daemon interface",
+            &traceparent,
+        );
     }
 
-    // 3. Reject explicit Fetch Metadata cross-site requests from browsers.
-    if let Some(sfs) = req
-        .headers()
-        .get(&HEADER_SEC_FETCH_SITE)
-        .and_then(|v| v.to_str().ok())
-    {
-        if sfs.eq_ignore_ascii_case("cross-site") {
+    for sfs_val in req.headers().get_all(&HEADER_SEC_FETCH_SITE) {
+        let blocked = match sfs_val.to_str() {
+            Ok(sfs) => sfs.trim().eq_ignore_ascii_case("cross-site"),
+            Err(_) => true,
+        };
+        if blocked {
             return forbidden_problem(
                 "cross_site_fetch_blocked",
                 "rejected Sec-Fetch-Site: cross-site request to local daemon interface",
@@ -288,9 +339,6 @@ pub async fn security_and_trace_middleware(
         }
     }
 
-    // 4. Optional per-boot 0600 local Bearer token enforcement for TCP HTTP requests
-    //    (UDS connections are already authenticated by OS kernel `peer_cred()`).
-    let is_uds = req.extensions().get::<UdsTransportVerified>().is_some();
     if !is_uds
         && state.is_local_auth_required()
         && !is_local_auth_exempt_path(req.uri().path())
@@ -308,6 +356,22 @@ pub async fn security_and_trace_middleware(
 
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    let mut permit = if is_long_lived_sse_path(&path) {
+        None
+    } else {
+        let priority = classify_request_priority(&path);
+        match state.adaptive_limiter.try_acquire(priority) {
+            Ok(p) => Some(p),
+            Err(_) => {
+                return service_unavailable_problem(
+                    "daemon adaptive concurrency limit reached; retry shortly",
+                    &traceparent,
+                );
+            }
+        }
+    };
+
+    let started = Instant::now();
     let span = tracing::info_span!(
         "http_req",
         traceparent = %traceparent,
@@ -315,6 +379,13 @@ pub async fn security_and_trace_middleware(
         path = %path,
     );
     let mut resp = tracing::Instrument::instrument(next.run(req), span).await;
+    if resp.status().is_server_error() {
+        if let Some(ref mut p) = permit {
+            p.mark_overload();
+        }
+    }
+    let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    state.latency_histogram.record_us(elapsed_us.max(1));
     attach_standard_headers(resp.headers_mut(), &traceparent);
     resp
 }
@@ -437,5 +508,70 @@ mod tests {
         assert!(!is_allowed_origin("https://localhost.evil.com"));
         assert!(!is_allowed_origin("null"));
         assert!(!is_allowed_origin("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn animus_local_is_uds_only_and_duplicate_auth_is_rejected() {
+        assert!(!is_loopback_host("animus.local"));
+        assert!(!is_allowed_host("animus.local", false));
+        assert!(is_allowed_host("animus.local", true));
+        assert!(is_allowed_host("animus.local:80", true));
+        assert!(!is_allowed_origin("http://animus.local"));
+        assert!(!is_allowed_origin("https://animus.local"));
+
+        let mut headers = HeaderMap::new();
+        headers.append(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer secret-token"),
+        );
+        headers.append(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer secret-token"),
+        );
+        assert!(!verify_bearer_token(&headers, "secret-token"));
+    }
+
+    #[test]
+    fn priority_classification_matches_route_tiers() {
+        assert_eq!(
+            classify_request_priority("/healthz"),
+            RequestPriority::Critical
+        );
+        assert_eq!(
+            classify_request_priority("/readyz"),
+            RequestPriority::Critical
+        );
+        assert_eq!(
+            classify_request_priority("/api/v1/health"),
+            RequestPriority::Critical
+        );
+        assert_eq!(
+            classify_request_priority("/api/v1/metrics"),
+            RequestPriority::Critical
+        );
+        assert_eq!(
+            classify_request_priority("/api/v1/approvals/apr-1/decide"),
+            RequestPriority::Critical
+        );
+        assert_eq!(
+            classify_request_priority("/api/v1/sessions/s-1/cancel"),
+            RequestPriority::Critical
+        );
+        assert_eq!(
+            classify_request_priority("/api/v1/evolve/self-improve"),
+            RequestPriority::Bulk
+        );
+        assert_eq!(
+            classify_request_priority("/api/v1/noema/mitosis"),
+            RequestPriority::Bulk
+        );
+        assert_eq!(
+            classify_request_priority("/api/v1/memory/graph"),
+            RequestPriority::Background
+        );
+        assert_eq!(
+            classify_request_priority("/api/v1/sessions/s-1/prompt"),
+            RequestPriority::Interactive
+        );
     }
 }

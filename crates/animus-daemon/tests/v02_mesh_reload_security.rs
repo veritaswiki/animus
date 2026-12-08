@@ -1173,3 +1173,296 @@ async fn multicall_library_entrypoint_supports_help_and_print_spec() {
     .await
     .expect("multicall --print-spec should succeed");
 }
+
+async fn raw_tcp_http(addr: std::net::SocketAddr, raw_req: &str) -> (u16, serde_json::Value) {
+    let mut stream = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect TCP");
+    stream.write_all(raw_req.as_bytes()).await.unwrap();
+    stream.flush().await.unwrap();
+
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut raw))
+        .await
+        .expect("TCP response timed out")
+        .unwrap();
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("HTTP response header boundary");
+    let headers = std::str::from_utf8(&raw[..sep]).unwrap();
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(500);
+    let json = serde_json::from_slice(&raw[sep + 4..]).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+#[tokio::test]
+async fn security_mw_fail_closed_headers_and_metrics_latency_samples() {
+    let (_dir, state, srv, base_url) = boot_v02_daemon(Channel::Dev, false).await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let (missing_host_status, missing_host_body) = raw_tcp_http(
+        srv.http_addr,
+        "GET /api/v1/health HTTP/1.0\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(missing_host_status, 403);
+    assert_eq!(missing_host_body["error"]["code"], "dns_rebinding_blocked");
+
+    let (tcp_animus_local_status, tcp_animus_local_body) = raw_tcp_http(
+        srv.http_addr,
+        "GET /api/v1/health HTTP/1.1\r\nHost: animus.local\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(tcp_animus_local_status, 403);
+    assert_eq!(
+        tcp_animus_local_body["error"]["code"],
+        "dns_rebinding_blocked"
+    );
+
+    let (origin_animus_local_status, origin_animus_local_body) = raw_tcp_http(
+        srv.http_addr,
+        "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://animus.local\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(origin_animus_local_status, 403);
+    assert_eq!(
+        origin_animus_local_body["error"]["code"],
+        "cross_origin_blocked"
+    );
+
+    let (dup_host_status, dup_host_body) = raw_tcp_http(
+        srv.http_addr,
+        "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(dup_host_status, 403);
+    assert_eq!(dup_host_body["error"]["code"], "dns_rebinding_blocked");
+
+    let (dup_origin_status, dup_origin_body) = raw_tcp_http(
+        srv.http_addr,
+        "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://127.0.0.1\r\nOrigin: http://localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(dup_origin_status, 403);
+    assert_eq!(dup_origin_body["error"]["code"], "cross_origin_blocked");
+
+    let (dup_sfs_status, dup_sfs_body) = raw_tcp_http(
+        srv.http_addr,
+        "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Site: cross-site\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(dup_sfs_status, 403);
+    assert_eq!(dup_sfs_body["error"]["code"], "cross_site_fetch_blocked");
+
+    state.set_local_auth_required(true);
+    let token = state.local_auth_token.clone();
+    let (dup_auth_status, dup_auth_body) = raw_tcp_http(
+        srv.http_addr,
+        &format!(
+            "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(dup_auth_status, 401);
+    assert_eq!(dup_auth_body["error"]["code"], "unauthorized");
+
+    let mut uds_stream = UnixStream::connect(&srv.uds_path).await.unwrap();
+    uds_stream
+        .write_all(
+            b"GET /api/v1/health HTTP/1.1\r\nHost: animus.local\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    uds_stream.flush().await.unwrap();
+    let mut uds_raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), uds_stream.read_to_end(&mut uds_raw))
+        .await
+        .unwrap()
+        .unwrap();
+    let uds_status_line = std::str::from_utf8(&uds_raw)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap();
+    assert!(uds_status_line.contains("200"));
+
+    state.set_local_auth_required(false);
+    let health = http
+        .get(format!("{base_url}/api/v1/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), 200);
+
+    let metrics: serde_json::Value = http
+        .get(format!("{base_url}/api/v1/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        metrics["latencySamples"].as_u64().unwrap_or(0) >= 1,
+        "expected non-zero latencySamples, got: {metrics}"
+    );
+
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn approval_waiters_wake_on_eviction_expiry_and_preserve_decide_race() {
+    let (_dir, state, srv, _base_url) = boot_v02_daemon(Channel::Dev, false).await;
+
+    let oldest = state
+        .create_approval(
+            "task-evict-0".to_string(),
+            animus_protocol::ApprovalLane::Guarded,
+            "file.write".to_string(),
+            "evict target".to_string(),
+            "diff-0",
+            30,
+        )
+        .await
+        .unwrap();
+    let oldest_id = oldest.challenge.approval_id.clone();
+
+    let state_evict = Arc::clone(&state);
+    let oldest_id_wait = oldest_id.clone();
+    let evict_waiter = tokio::spawn(async move {
+        state_evict
+            .wait_for_approval(&oldest_id_wait, Duration::from_secs(5))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    for i in 0..animus_daemon::state::MAX_IN_MEMORY_APPROVALS {
+        state
+            .create_approval(
+                format!("task-fill-{i}"),
+                animus_protocol::ApprovalLane::Guarded,
+                "file.write".to_string(),
+                "fill".to_string(),
+                "diff-fill",
+                600,
+            )
+            .await
+            .unwrap();
+    }
+
+    let evict_status = tokio::time::timeout(Duration::from_secs(2), evict_waiter)
+        .await
+        .expect("evicted waiter must wake immediately")
+        .unwrap();
+    assert_eq!(evict_status, animus_daemon::state::ApprovalStatus::Expired);
+    assert!(!state.approval_waiters.read().await.contains_key(&oldest_id));
+
+    let expiring = state
+        .create_approval(
+            "task-expire-1".to_string(),
+            animus_protocol::ApprovalLane::Guarded,
+            "file.write".to_string(),
+            "expire target".to_string(),
+            "diff-expire",
+            60,
+        )
+        .await
+        .unwrap();
+    let expiring_id = expiring.challenge.approval_id.clone();
+
+    let state_exp = Arc::clone(&state);
+    let expiring_id_wait = expiring_id.clone();
+    let exp_waiter = tokio::spawn(async move {
+        state_exp
+            .wait_for_approval(&expiring_id_wait, Duration::from_secs(5))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    {
+        let mut approvals = state.approvals.write().await;
+        if let Some(rec) = approvals.get_mut(&expiring_id) {
+            rec.challenge.expires_at = Utc::now() - chrono::Duration::seconds(5);
+        }
+    }
+    let decide_err = state
+        .decide_approval(
+            &expiring_id,
+            animus_daemon::state::ApprovalDecisionInput {
+                decision: "approve",
+                diff_sha256: &expiring.challenge.diff_sha256,
+                nonce: Some(&expiring.challenge.nonce),
+                approver: Some("tester".to_string()),
+                reason: None,
+                attestation: None,
+                require_attestation: false,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(decide_err, animus_daemon::DaemonError::Gone(_)));
+
+    let exp_status = tokio::time::timeout(Duration::from_secs(2), exp_waiter)
+        .await
+        .expect("expired decide waiter must wake immediately")
+        .unwrap();
+    assert_eq!(exp_status, animus_daemon::state::ApprovalStatus::Expired);
+    assert!(!state
+        .approval_waiters
+        .read()
+        .await
+        .contains_key(&expiring_id));
+
+    for (target_status, task_name) in [
+        (
+            animus_daemon::state::ApprovalStatus::Approved,
+            "task-race-approve",
+        ),
+        (
+            animus_daemon::state::ApprovalStatus::Rejected,
+            "task-race-reject",
+        ),
+    ] {
+        let racing = state
+            .create_approval(
+                task_name.to_string(),
+                animus_protocol::ApprovalLane::Guarded,
+                "file.write".to_string(),
+                "race target".to_string(),
+                "diff-race",
+                60,
+            )
+            .await
+            .unwrap();
+        let racing_id = racing.challenge.approval_id.clone();
+
+        let state_race = Arc::clone(&state);
+        let racing_id_wait = racing_id.clone();
+        let race_waiter = tokio::spawn(async move {
+            state_race
+                .wait_for_approval(&racing_id_wait, Duration::from_millis(30))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        {
+            let mut approvals = state.approvals.write().await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            if let Some(rec) = approvals.get_mut(&racing_id) {
+                rec.status = target_status;
+            }
+        }
+
+        let observed = race_waiter.await.unwrap();
+        assert_eq!(observed, target_status);
+        assert!(!state.approval_waiters.read().await.contains_key(&racing_id));
+    }
+
+    srv.shutdown().await;
+}

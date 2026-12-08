@@ -1,7 +1,3 @@
-//! Guarded / Closed approval challenge state machine, bounded FIFO anti-replay nonce set,
-//! fail-closed Hub Ed25519 attestation verification, and [`animus_core::evolution::EvolutionEngine`]
-//! proposal synchronization.
-
 use std::collections::{HashSet, VecDeque};
 
 use animus_core::evolution::{ProposalRecord, ProposalStatus};
@@ -15,7 +11,6 @@ use crate::error::DaemonError;
 
 use super::{DaemonState, MAX_IN_MEMORY_APPROVALS};
 
-/// Bounded FIFO anti-replay nonce store preventing unbounded memory growth in long-lived daemons.
 #[derive(Debug)]
 pub struct BoundedNonceSet {
     set: HashSet<String>,
@@ -58,7 +53,6 @@ impl BoundedNonceSet {
     }
 }
 
-/// Approval decision lifecycle state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalStatus {
@@ -68,7 +62,6 @@ pub enum ApprovalStatus {
     Expired,
 }
 
-/// Stored Guarded / Closed approval record with `diffSha256` & one-time `nonce`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalRecord {
     pub challenge: ApprovalChallenge,
@@ -81,7 +74,6 @@ pub struct ApprovalRecord {
     pub reason: Option<String>,
 }
 
-/// Structured decision input for [`DaemonState::decide_approval`].
 pub struct ApprovalDecisionInput<'a> {
     pub decision: &'a str,
     pub diff_sha256: &'a str,
@@ -89,12 +81,10 @@ pub struct ApprovalDecisionInput<'a> {
     pub approver: Option<String>,
     pub reason: Option<String>,
     pub attestation: Option<&'a HubApprovalAttestation>,
-    /// When `true` (remote relay/A2A mode), an Ed25519-verified [`HubApprovalAttestation`] is mandatory.
     pub require_attestation: bool,
 }
 
 impl DaemonState {
-    /// Registers a new Guarded / Closed approval challenge bound to `diff_sha256` & random `nonce`.
     pub async fn create_approval(
         &self,
         task_id: String,
@@ -131,6 +121,7 @@ impl DaemonState {
             decided_at: None,
             reason: None,
         };
+        let mut evicted_keys = Vec::new();
         {
             let mut approvals = self.approvals.write().await;
             approvals.insert(approval_id.clone(), record.clone());
@@ -147,16 +138,29 @@ impl DaemonState {
                 match evict_key {
                     Some(key) => {
                         approvals.remove(&key);
+                        evicted_keys.push(key);
                     }
                     None => break,
                 }
             }
         }
+        if !evicted_keys.is_empty() {
+            let mut waiters_to_wake = Vec::new();
+            {
+                let mut waiters = self.approval_waiters.write().await;
+                for key in evicted_keys {
+                    if let Some(txs) = waiters.remove(&key) {
+                        waiters_to_wake.extend(txs);
+                    }
+                }
+            }
+            for tx in waiters_to_wake {
+                let _ = tx.send(ApprovalStatus::Expired);
+            }
+        }
         Ok(record)
     }
 
-    /// Validates and records an approval decision, enforcing `diffSha256`, expiry, fail-closed
-    /// Hub Ed25519 attestation verification, and verify-before-consume nonce anti-replay.
     pub async fn decide_approval(
         &self,
         approval_id: &str,
@@ -195,9 +199,16 @@ impl DaemonState {
 
         if Utc::now() > record.challenge.expires_at {
             record.status = ApprovalStatus::Expired;
+            let expired_at = record.challenge.expires_at;
+            drop(approvals);
+            let waiters = self.approval_waiters.write().await.remove(approval_id);
+            if let Some(txs) = waiters {
+                for tx in txs {
+                    let _ = tx.send(ApprovalStatus::Expired);
+                }
+            }
             return Err(DaemonError::Gone(format!(
-                "approval '{approval_id}' expired at {}",
-                record.challenge.expires_at
+                "approval '{approval_id}' expired at {expired_at}"
             )));
         }
 
@@ -220,8 +231,6 @@ impl DaemonState {
             }
         }
 
-        // Read-only anti-replay check BEFORE cryptographic verification so a forged request
-        // can NEVER burn a valid one-time nonce.
         if self
             .consumed_nonces
             .read()
@@ -239,8 +248,6 @@ impl DaemonState {
             ));
         }
 
-        // If a Hub cryptographic attestation is attached, verify fields, alg, expiry, and Ed25519
-        // signature fail-closed BEFORE mutating consumed_nonces or approval status.
         if let Some(att) = attestation {
             let att_decision_norm = match att.payload.decision.trim().to_ascii_lowercase().as_str()
             {
@@ -283,8 +290,6 @@ impl DaemonState {
             }
         }
 
-        // Synchronize with any matching pending proposal persisted in CoreRuntime's EvolutionEngine
-        // BEFORE consuming the nonce so causal attribution / Closed-lane rejections fail cleanly.
         let resolved_approver = approver.unwrap_or_else(|| "local-operator".to_string());
         if let Some(matched_proposal) = self.find_matching_pending_proposal(&record.challenge) {
             let prop_id = matched_proposal.proposal.proposal_id;
@@ -312,8 +317,6 @@ impl DaemonState {
             );
         }
 
-        // All integrity, cryptographic, and evolution governance checks passed — consume the
-        // one-time nonce atomically.
         {
             let mut nonces = self.consumed_nonces.write().await;
             if !nonces.insert(record.challenge.nonce.clone()) {
@@ -335,7 +338,6 @@ impl DaemonState {
         let final_status = final_record.status;
         drop(approvals);
 
-        // Wake any async HITL callers (e.g. `session/request_permission` handlers) awaiting this approval.
         let waiters = self.approval_waiters.write().await.remove(approval_id);
         if let Some(txs) = waiters {
             for tx in txs {
@@ -345,15 +347,12 @@ impl DaemonState {
         Ok(final_record)
     }
 
-    /// Suspends asynchronously until `approval_id` reaches a terminal [`ApprovalStatus`] via
-    /// `/api/v1/approvals/{id}/decide`, or returns [`ApprovalStatus::Expired`] on timeout.
     pub async fn wait_for_approval(
         &self,
         approval_id: &str,
         timeout: std::time::Duration,
     ) -> ApprovalStatus {
         let rx = {
-            // Lock approvals read + waiters write in consistent order to prevent missed wakeups.
             let approvals = self.approvals.read().await;
             match approvals.get(approval_id) {
                 Some(rec) if rec.status != ApprovalStatus::Pending => return rec.status,
@@ -374,16 +373,24 @@ impl DaemonState {
             Ok(Ok(status)) => status,
             Ok(Err(_)) => ApprovalStatus::Rejected,
             Err(_) => {
-                // Fail-closed expiration on timeout.
-                let mut approvals = self.approvals.write().await;
-                if let Some(rec) = approvals.get_mut(approval_id) {
-                    if rec.status == ApprovalStatus::Pending {
-                        rec.status = ApprovalStatus::Expired;
+                let authoritative_status = {
+                    let mut approvals = self.approvals.write().await;
+                    if let Some(rec) = approvals.get_mut(approval_id) {
+                        if rec.status == ApprovalStatus::Pending {
+                            rec.status = ApprovalStatus::Expired;
+                        }
+                        rec.status
+                    } else {
+                        ApprovalStatus::Expired
+                    }
+                };
+                let waiters = self.approval_waiters.write().await.remove(approval_id);
+                if let Some(txs) = waiters {
+                    for tx in txs {
+                        let _ = tx.send(authoritative_status);
                     }
                 }
-                drop(approvals);
-                self.approval_waiters.write().await.remove(approval_id);
-                ApprovalStatus::Expired
+                authoritative_status
             }
         }
     }
