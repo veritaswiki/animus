@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-08
+
+### Added
+- **OpenAI-Compatible Direct LLM Executor & Tiered Model Routing (`animus-protocol`, `animus-acp`, `animus-daemon`, `animus-cli`)**: Added built-in `openai-compat` provider (`AcpProviderKind::OpenAiCompat`) supporting direct HTTP `/chat/completions` execution against OpenAI-compatible gateways (e.g. local Magpie) with role/tier routing (`routes`, `default_tier`, per-session & per-turn `model_tier`/`model`/`reasoning_effort` overrides), multi-turn history, workspace-scoped tool calling (`read_file`, `write_file`, `list_dir`, `run_command`), bounded streaming, redirect blocking, Varlock `@secret:` validation, and API key redaction.
+- **Pluggable Runtime SPIs & Linux Auto-Update**: Added hot-swappable `ArcSwap` `MemoryProvider` (including first-class Norma HTTP/MCP SPI), `SecretProvider` (Clavis gateway alignment), and `IdentityProvider` SPIs, plus Linux isolated auto-update with atomic rollback and systemd integration.
+
+### Changed & Fixed
+- **Security & Reliability Hardening (Rust L1 0-Error Ratchet + OWASP AST10)**: Enforced 12/12 architecture gates including self-contained Rust L1 security ratchet, hardened SSRF/redirect/OOM/path-traversal/command-injection boundaries across `noema`, `memory`, `secret-proxy`, `identity`, `mcp-gateway`, `acp`, and `daemon`, and modularized monolith files under the Anti-God-File LOC ceiling.
+- **Web & GPUI Runtime Polish**: Wired live daemon rollover, SSE resync and WebSocket backoff reconnect in `web/app`, removed GPUI `demo_snapshot` fallback, and aligned `DESIGN.md` v2.0 3-theme tokens.
+
 ## [0.6.1] - 2026-12-05
 
 - **Four Design Skills Craft Pass (GPUI + Web)**: Converged Swiss/Operate Obsidian Dark & Warm Ceramic Light tokens, removed AI-template patterns (eyebrows, middle-dot concatenations, one-sided bars, nested cards), achieved 0 `impeccable detect` findings, and verified `web/app` + `web/docs` with `impeccable shot` visual QA.

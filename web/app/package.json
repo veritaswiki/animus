@@ -1,6 +1,6 @@
 {
   "name": "animus-web-app",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "Multi-harness Web Console & Cloudflare Workers A2A v1.0.1 Relay Hub (app.animus.wiki)",
