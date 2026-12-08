@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -7,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AcpError;
 
-/// Tool call recorded inside an Antigravity `transcript.jsonl` entry.
+pub const MAX_TRANSCRIPT_LINE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_TRANSCRIPT_ENTRIES: usize = 10_000;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptToolCall {
     #[serde(default)]
@@ -18,7 +21,6 @@ pub struct TranscriptToolCall {
     pub args: serde_json::Value,
 }
 
-/// Extracted per-step metrics and payload from a single Antigravity `transcript.jsonl` line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptEntry {
     pub line_number: usize,
@@ -35,7 +37,6 @@ pub struct TranscriptEntry {
     pub tool_calls: Vec<TranscriptToolCall>,
 }
 
-/// Aggregated metrics parsed from an Antigravity `transcript.jsonl` file.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TranscriptSummary {
     pub entries: Vec<TranscriptEntry>,
@@ -50,7 +51,6 @@ pub struct TranscriptSummary {
 }
 
 impl TranscriptSummary {
-    /// Converts the latest transcript telemetry into a FreeHand [`ContextMeter`].
     pub fn to_context_meter(
         &self,
         session_id: impl Into<String>,
@@ -96,39 +96,114 @@ impl TranscriptSummary {
     }
 }
 
-/// Parser for Antigravity `transcript.jsonl` files extracting exact `input_tokens`,
-/// `cache_read_tokens`, `output_tokens`, `thinking`, and `tool_calls`.
+enum BoundedLineStatus {
+    Eof,
+    Line,
+    Oversized,
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLineStatus> {
+    buf.clear();
+    let mut read_any = false;
+    let mut oversized = false;
+
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if available.is_empty() {
+            break;
+        }
+        read_any = true;
+
+        let newline_pos = available.iter().position(|&b| b == b'\n');
+        let (chunk_len, found_newline) = match newline_pos {
+            Some(pos) => (pos + 1, true),
+            None => (available.len(), false),
+        };
+
+        if !oversized {
+            let content_len = if found_newline {
+                chunk_len.saturating_sub(1)
+            } else {
+                chunk_len
+            };
+            if buf.len().saturating_add(content_len) > max_bytes {
+                oversized = true;
+                buf.clear();
+            } else if let Some(slice) = available.get(..content_len) {
+                buf.extend_from_slice(slice);
+            }
+        }
+
+        reader.consume(chunk_len);
+        if found_newline {
+            break;
+        }
+    }
+
+    if !read_any {
+        return Ok(BoundedLineStatus::Eof);
+    }
+    if oversized {
+        return Ok(BoundedLineStatus::Oversized);
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    Ok(BoundedLineStatus::Line)
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TranscriptReader;
 
 impl TranscriptReader {
-    /// Parses a `transcript.jsonl` file from disk.
     pub fn read_file(path: impl AsRef<Path>) -> Result<TranscriptSummary, AcpError> {
         let file = File::open(path)?;
         let reader = BufReader::new(file);
         Self::read_from_buf(reader)
     }
 
-    /// Parses newline-delimited JSON transcript records from an in-memory string.
     pub fn parse_str(contents: &str) -> TranscriptSummary {
         Self::read_from_buf(contents.as_bytes()).unwrap_or_default()
     }
 
-    fn read_from_buf<R: BufRead>(reader: R) -> Result<TranscriptSummary, AcpError> {
+    fn read_from_buf<R: BufRead>(mut reader: R) -> Result<TranscriptSummary, AcpError> {
         let mut summary = TranscriptSummary::default();
+        let mut entries_window: VecDeque<TranscriptEntry> = VecDeque::new();
+        let mut line_buf = Vec::new();
+        let mut line_number: usize = 0;
 
-        for (idx, line_res) in reader.lines().enumerate() {
-            let line = line_res?;
+        loop {
+            match read_bounded_line(&mut reader, &mut line_buf, MAX_TRANSCRIPT_LINE_BYTES)? {
+                BoundedLineStatus::Eof => break,
+                BoundedLineStatus::Oversized => {
+                    line_number = line_number.saturating_add(1);
+                    continue;
+                }
+                BoundedLineStatus::Line => {
+                    line_number = line_number.saturating_add(1);
+                }
+            }
+
+            let Ok(line) = std::str::from_utf8(&line_buf) else {
+                continue;
+            };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
             let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-                // Tolerate partial trailing writes when tailing a live transcript.
                 continue;
             };
 
-            if let Some(entry) = Self::parse_record(idx + 1, &val) {
+            if let Some(entry) = Self::parse_record(line_number, &val) {
                 summary.total_input_tokens = summary
                     .total_input_tokens
                     .saturating_add(entry.input_tokens);
@@ -159,11 +234,18 @@ impl TranscriptReader {
                     summary.planner_turns = summary.planner_turns.saturating_add(1);
                 }
 
-                summary.tool_call_count += entry.tool_calls.len();
-                summary.entries.push(entry);
+                summary.tool_call_count = summary
+                    .tool_call_count
+                    .saturating_add(entry.tool_calls.len());
+
+                if entries_window.len() == MAX_TRANSCRIPT_ENTRIES {
+                    entries_window.pop_front();
+                }
+                entries_window.push_back(entry);
             }
         }
 
+        summary.entries = Vec::from(entries_window);
         Ok(summary)
     }
 
@@ -177,7 +259,6 @@ impl TranscriptReader {
             .and_then(serde_json::Value::as_str)
             .map(ToString::to_string);
 
-        // Antigravity may place planner fields at top-level or nested under `plannerResponse` / `planner_response`.
         let scope = obj
             .get("plannerResponse")
             .or_else(|| obj.get("planner_response"))
@@ -306,4 +387,66 @@ fn extract_tool_calls(
             Some(TranscriptToolCall { id, name, args })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_str_skips_oversized_line_and_preserves_surrounding_records() {
+        let oversized_thinking = "x".repeat(MAX_TRANSCRIPT_LINE_BYTES + 1024);
+        let jsonl = format!(
+            "{{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":100,\"cache_read_tokens\":80,\"output_tokens\":20}}\n\
+             {{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":9999,\"thinking\":\"{oversized_thinking}\"}}\n\
+             {{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":250,\"cache_read_tokens\":200,\"output_tokens\":40}}\n"
+        );
+
+        let summary = TranscriptReader::parse_str(&jsonl);
+        assert_eq!(summary.entries.len(), 2);
+        assert_eq!(summary.entries[0].line_number, 1);
+        assert_eq!(summary.entries[1].line_number, 3);
+        assert_eq!(summary.total_input_tokens, 350);
+        assert_eq!(summary.total_cache_read_tokens, 280);
+        assert_eq!(summary.total_output_tokens, 60);
+        assert_eq!(summary.latest_input_tokens, 250);
+        assert_eq!(summary.latest_cache_read_tokens, 200);
+        assert_eq!(summary.latest_output_tokens, 40);
+        assert_eq!(summary.planner_turns, 2);
+    }
+
+    #[test]
+    fn parse_str_caps_retained_entries_while_preserving_exact_totals_and_latest() {
+        let total_records = MAX_TRANSCRIPT_ENTRIES + 250;
+        let mut jsonl = String::with_capacity(total_records * 96);
+        for i in 1..=total_records {
+            let input = 10 + (i as u64);
+            let cache = 5 + (i as u64);
+            let output = 2;
+            jsonl.push_str(&format!(
+                "{{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":{input},\"cache_read_tokens\":{cache},\"output_tokens\":{output}}}\n"
+            ));
+        }
+
+        let summary = TranscriptReader::parse_str(&jsonl);
+        assert_eq!(summary.entries.len(), MAX_TRANSCRIPT_ENTRIES);
+        assert_eq!(summary.entries.first().map(|e| e.line_number), Some(251));
+        assert_eq!(
+            summary.entries.last().map(|e| e.line_number),
+            Some(total_records)
+        );
+
+        let n = total_records as u64;
+        let expected_input = 10 * n + n * (n + 1) / 2;
+        let expected_cache = 5 * n + n * (n + 1) / 2;
+        let expected_output = 2 * n;
+
+        assert_eq!(summary.total_input_tokens, expected_input);
+        assert_eq!(summary.total_cache_read_tokens, expected_cache);
+        assert_eq!(summary.total_output_tokens, expected_output);
+        assert_eq!(summary.latest_input_tokens, 10 + n);
+        assert_eq!(summary.latest_cache_read_tokens, 5 + n);
+        assert_eq!(summary.latest_output_tokens, 2);
+        assert_eq!(summary.planner_turns, total_records as u32);
+    }
 }
