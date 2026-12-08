@@ -1,5 +1,6 @@
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use animus_acp::{AcpClient, AcpContentBlock, AcpError, AcpSessionUpdate, SessionNewRequest};
 use animus_protocol::{AcpProviderKind, DaemonStreamEvent, DEFAULT_LOW_CACHE_HIT_THRESHOLD};
@@ -16,6 +17,62 @@ use crate::state::{DaemonState, TurnStreamTracker};
 pub const MAX_ACP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_POST_STOP_DRAIN_UPDATES: usize = 1024;
 pub const FORWARD_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+pub const DEFAULT_EPHEMERAL_TTL_SECS: u64 = 300;
+pub const MAX_EPHEMERAL_TTL_SECS: u64 = 86_400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentLifecycle {
+    #[default]
+    Resident,
+    Ephemeral,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionLifecyclePolicy {
+    pub lifecycle: AgentLifecycle,
+    pub ttl_secs: Option<u64>,
+    pub max_turns: Option<u32>,
+}
+
+impl Default for SessionLifecyclePolicy {
+    fn default() -> Self {
+        Self::resident()
+    }
+}
+
+impl SessionLifecyclePolicy {
+    pub const fn resident() -> Self {
+        Self {
+            lifecycle: AgentLifecycle::Resident,
+            ttl_secs: None,
+            max_turns: None,
+        }
+    }
+
+    pub fn ephemeral(ttl_secs: u64, max_turns: Option<u32>) -> Self {
+        Self {
+            lifecycle: AgentLifecycle::Ephemeral,
+            ttl_secs: Some(ttl_secs.min(MAX_EPHEMERAL_TTL_SECS)),
+            max_turns: max_turns.map(|m| m.max(1)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionReapReason {
+    ExpiredTtl,
+    MaxTurnsReached,
+    TerminalState,
+    TransportClosed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReapedSessionRecord {
+    pub session_id: String,
+    pub acp_session_id: String,
+    pub lifecycle: AgentLifecycle,
+    pub reason: SessionReapReason,
+}
 
 pub struct SessionAcpBinding {
     pub client: Arc<AcpClient>,
@@ -23,6 +80,68 @@ pub struct SessionAcpBinding {
     pub cwd: String,
     pub provider: AcpProviderKind,
     pub turn_lock: Arc<AsyncMutex<()>>,
+    pub lifecycle: AgentLifecycle,
+    pub ttl_secs: Option<u64>,
+    pub max_turns: Option<u32>,
+    pub created_at: Instant,
+    last_active_ms: AtomicU64,
+    turns_executed: AtomicU32,
+    terminal: AtomicBool,
+}
+
+impl SessionAcpBinding {
+    pub fn touch_activity(&self, now: Instant) {
+        let elapsed_ms = u64::try_from(now.saturating_duration_since(self.created_at).as_millis())
+            .unwrap_or(u64::MAX);
+        self.last_active_ms.store(elapsed_ms, Ordering::Release);
+    }
+
+    pub fn record_turn_completed(&self, now: Instant) -> u32 {
+        self.touch_activity(now);
+        self.turns_executed
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1)
+    }
+
+    pub fn turns_executed(&self) -> u32 {
+        self.turns_executed.load(Ordering::Acquire)
+    }
+
+    pub fn mark_terminal(&self) {
+        self.terminal.store(true, Ordering::Release);
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        self.terminal.load(Ordering::Acquire)
+    }
+
+    pub fn evaluate_reap_reason(&self, now: Instant) -> Option<SessionReapReason> {
+        if !self.client.is_alive() {
+            return Some(SessionReapReason::TransportClosed);
+        }
+        if self.lifecycle == AgentLifecycle::Resident {
+            return None;
+        }
+        if self.terminal.load(Ordering::Acquire) {
+            return Some(SessionReapReason::TerminalState);
+        }
+        if let Some(max_turns) = self.max_turns {
+            if self.turns_executed.load(Ordering::Acquire) >= max_turns {
+                return Some(SessionReapReason::MaxTurnsReached);
+            }
+        }
+        if let Some(ttl_secs) = self.ttl_secs {
+            let offset_ms = self.last_active_ms.load(Ordering::Acquire);
+            let last_active = self
+                .created_at
+                .checked_add(Duration::from_millis(offset_ms))
+                .unwrap_or(self.created_at);
+            if now.saturating_duration_since(last_active) >= Duration::from_secs(ttl_secs) {
+                return Some(SessionReapReason::ExpiredTtl);
+            }
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -59,8 +178,25 @@ pub async fn get_or_create_session_binding(
     session_id: &str,
     cwd: &str,
 ) -> Result<Arc<SessionAcpBinding>, DaemonError> {
+    get_or_create_session_binding_with_lifecycle(
+        state,
+        session_id,
+        cwd,
+        SessionLifecyclePolicy::resident(),
+    )
+    .await
+}
+
+pub async fn get_or_create_session_binding_with_lifecycle(
+    state: &Arc<DaemonState>,
+    session_id: &str,
+    cwd: &str,
+    policy: SessionLifecyclePolicy,
+) -> Result<Arc<SessionAcpBinding>, DaemonError> {
+    let now = Instant::now();
     if let Some(existing) = state.acp_bindings.read().await.get(session_id).cloned() {
-        if existing.client.is_alive() {
+        if existing.evaluate_reap_reason(now).is_none() {
+            existing.touch_activity(now);
             return Ok(existing);
         }
         state.close_session_acp_binding(session_id).await;
@@ -82,6 +218,13 @@ pub async fn get_or_create_session_binding(
         cwd: cwd.to_string(),
         provider: AcpProviderKind::Antigravity,
         turn_lock: Arc::new(AsyncMutex::new(())),
+        lifecycle: policy.lifecycle,
+        ttl_secs: policy.ttl_secs,
+        max_turns: policy.max_turns,
+        created_at: Instant::now(),
+        last_active_ms: AtomicU64::new(0),
+        turns_executed: AtomicU32::new(0),
+        terminal: AtomicBool::new(false),
     });
 
     let existing_winner = {
@@ -110,6 +253,65 @@ pub async fn get_or_create_session_binding(
     }
 
     Ok(binding)
+}
+
+pub async fn mark_session_binding_terminal(state: &Arc<DaemonState>, session_id: &str) -> bool {
+    if let Some(binding) = state.acp_bindings.read().await.get(session_id) {
+        binding.mark_terminal();
+        true
+    } else {
+        false
+    }
+}
+
+pub async fn reap_ephemeral_session(state: &Arc<DaemonState>, session_id: &str) {
+    let _ = mark_session_binding_terminal(state, session_id).await;
+    state.close_session_acp_binding(session_id).await;
+    state.sessions.write().await.remove(session_id);
+    state
+        .session_permission_policies
+        .write()
+        .await
+        .remove(session_id);
+}
+
+pub async fn sweep_acp_session_bindings(state: &Arc<DaemonState>) -> Vec<ReapedSessionRecord> {
+    sweep_acp_session_bindings_at(state, Instant::now()).await
+}
+
+pub async fn sweep_acp_session_bindings_at(
+    state: &Arc<DaemonState>,
+    now: Instant,
+) -> Vec<ReapedSessionRecord> {
+    let mut candidates: Vec<ReapedSessionRecord> = {
+        let bindings = state.acp_bindings.read().await;
+        bindings
+            .iter()
+            .filter_map(|(session_id, binding)| {
+                binding
+                    .evaluate_reap_reason(now)
+                    .map(|reason| ReapedSessionRecord {
+                        session_id: session_id.clone(),
+                        acp_session_id: binding.acp_session_id.clone(),
+                        lifecycle: binding.lifecycle,
+                        reason,
+                    })
+            })
+            .collect()
+    };
+    candidates.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+
+    for rec in &candidates {
+        state.close_session_acp_binding(&rec.session_id).await;
+        let mut sessions = state.sessions.write().await;
+        if let Some(sess) = sessions.get_mut(&rec.session_id) {
+            if sess.acp_session_id.as_deref() == Some(rec.acp_session_id.as_str()) {
+                sess.acp_session_id = None;
+            }
+        }
+    }
+
+    candidates
 }
 
 pub async fn execute_live_acp_turn(
@@ -239,15 +441,31 @@ pub async fn execute_live_acp_turn(
     };
 
     match prompt_res {
-        Ok(outcome) => Ok(LiveAcpTurnOutcome {
-            acp_session_id: binding.acp_session_id.clone(),
-            stop_reason: outcome.result.stop_reason,
-            response_text,
-        }),
+        Ok(outcome) => {
+            let now = Instant::now();
+            binding.record_turn_completed(now);
+            let should_reap = binding.lifecycle == AgentLifecycle::Ephemeral
+                && (outcome.result.stop_reason.eq_ignore_ascii_case("cancelled")
+                    || binding.evaluate_reap_reason(now).is_some());
+            if should_reap {
+                binding.mark_terminal();
+                drop(_turn_guard);
+                state.close_session_acp_binding(session_id).await;
+            }
+            Ok(LiveAcpTurnOutcome {
+                acp_session_id: binding.acp_session_id.clone(),
+                stop_reason: outcome.result.stop_reason,
+                response_text,
+            })
+        }
         Err(err) => {
             if matches!(err, AcpError::Closed | AcpError::Transport(_))
                 || !binding.client.is_alive()
+                || binding.lifecycle == AgentLifecycle::Ephemeral
             {
+                if binding.lifecycle == AgentLifecycle::Ephemeral {
+                    binding.mark_terminal();
+                }
                 drop(_turn_guard);
                 state.close_session_acp_binding(session_id).await;
             }
@@ -350,6 +568,7 @@ async fn apply_acp_update(
 
 #[cfg(test)]
 mod tests {
+    use animus_acp::{AcpProcessConfig, AcpWarmPool, MockTransportFactory};
     use animus_protocol::{Channel, ChannelSpec, ProfileConfig};
 
     use super::*;
@@ -545,5 +764,83 @@ mod tests {
         assert_eq!(sess.meter.output_tokens, 300);
         assert_eq!(sess.meter.context_window_tokens, 128_000);
         assert_eq!(sess.consecutive_low_cache_turns, 0);
+    }
+
+    #[tokio::test]
+    async fn lifecycle_sweep_reaps_ephemeral_ttl_max_turns_and_terminal_while_keeping_resident() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = ChannelSpec::from_profile_dir(Channel::Dev, dir.path().join(".animus-dev"));
+        let cfg = ProfileConfig::default();
+        let acp_cfg = AcpProcessConfig::from_channel_spec(&spec, &cfg.acp).unwrap();
+        let pool = Arc::new(
+            AcpWarmPool::with_factory(acp_cfg, Arc::new(MockTransportFactory::new())).unwrap(),
+        );
+        let state = DaemonState::new(spec, cfg, Some(pool)).unwrap();
+
+        let _ = state.ensure_session("sess-resident").await;
+        let _ = state.ensure_session("sess-eph-ttl").await;
+        let _ = state.ensure_session("sess-eph-turns").await;
+        let _ = state.ensure_session("sess-eph-term").await;
+
+        let res_b = get_or_create_session_binding_with_lifecycle(
+            &state,
+            "sess-resident",
+            "/tmp",
+            SessionLifecyclePolicy::resident(),
+        )
+        .await
+        .unwrap();
+        let ttl_b = get_or_create_session_binding_with_lifecycle(
+            &state,
+            "sess-eph-ttl",
+            "/tmp",
+            SessionLifecyclePolicy::ephemeral(60, Some(5)),
+        )
+        .await
+        .unwrap();
+        let turns_b = get_or_create_session_binding_with_lifecycle(
+            &state,
+            "sess-eph-turns",
+            "/tmp",
+            SessionLifecyclePolicy::ephemeral(300, Some(2)),
+        )
+        .await
+        .unwrap();
+        let _term_b = get_or_create_session_binding_with_lifecycle(
+            &state,
+            "sess-eph-term",
+            "/tmp",
+            SessionLifecyclePolicy::ephemeral(300, Some(5)),
+        )
+        .await
+        .unwrap();
+
+        let base = Instant::now();
+        assert!(sweep_acp_session_bindings_at(&state, base).await.is_empty());
+
+        assert!(mark_session_binding_terminal(&state, "sess-eph-term").await);
+        turns_b.record_turn_completed(base);
+        turns_b.record_turn_completed(base);
+        let first = sweep_acp_session_bindings_at(&state, base + Duration::from_secs(10)).await;
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].session_id, "sess-eph-term");
+        assert_eq!(first[0].reason, SessionReapReason::TerminalState);
+        assert_eq!(first[1].session_id, "sess-eph-turns");
+        assert_eq!(first[1].reason, SessionReapReason::MaxTurnsReached);
+
+        let second = sweep_acp_session_bindings_at(&state, base + Duration::from_secs(65)).await;
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].session_id, "sess-eph-ttl");
+        assert_eq!(second[0].reason, SessionReapReason::ExpiredTtl);
+        assert!(!ttl_b.client.is_alive());
+
+        let third = sweep_acp_session_bindings_at(&state, base + Duration::from_secs(86_400)).await;
+        assert!(third.is_empty());
+        assert!(res_b.client.is_alive());
+        assert!(state
+            .acp_bindings
+            .read()
+            .await
+            .contains_key("sess-resident"));
     }
 }
