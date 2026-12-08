@@ -1,14 +1,4 @@
-//! Autonomous multi-turn goal execution loop (`POST /api/v1/sessions/{id}/goal`).
-//!
-//! Drives a persistent ACP session across `1..=max_turns` iterations:
-//! 1. Dispatches the goal + verification criteria with real-time SSE streaming.
-//! 2. Executes optional `verify_command` inside `cwd` under `SCRUB_ENV`.
-//! 3. If verification passes (`exit == 0`), finishes with `status: "completed"` and records
-//!    an `AttributionVerdict::Attributed` causal memory edge in Layer 2 `CausalGraphStore`.
-//! 4. If verification fails and turns remain, feeds the real failure exit code & output tail back
-//!    into the SAME persistent ACP session until verified, cancelled, or `max_turns_reached`.
-
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +12,7 @@ use animus_protocol::{
 use axum::extract::{Path, State};
 use axum::Json;
 use chrono::Utc;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -31,16 +22,118 @@ use crate::error::DaemonError;
 use crate::openai_compat::OpenAiCompatTurnOptions;
 use crate::state::{DaemonState, SessionMessage};
 
-/// Maximum allowed autonomous turns per goal request (hard safety breaker).
 pub const MAX_GOAL_TURNS: u32 = 50;
-
-/// Maximum wall-clock timeout for a single `verify_command` invocation.
 const VERIFY_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// Maximum UTF-8 byte length kept for captured verification stdout/stderr tails.
 const MAX_VERIFY_TAIL_BYTES: usize = 4096;
+const MAX_VERIFY_CAPTURE_BYTES: usize = 256 * 1024;
+const VERIFY_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// `POST /api/v1/sessions/{id}/goal` — executes a real multi-turn autonomous goal loop.
+struct GoalCleanupGuard {
+    state: Arc<DaemonState>,
+    session_id: String,
+    restore_policy: Option<Option<AcpPermissionPolicy>>,
+    active: bool,
+}
+
+impl GoalCleanupGuard {
+    fn new(state: Arc<DaemonState>, session_id: String) -> Self {
+        Self {
+            state,
+            session_id,
+            restore_policy: None,
+            active: true,
+        }
+    }
+
+    fn set_restore_policy(&mut self, prev_policy: Option<AcpPermissionPolicy>) {
+        self.restore_policy = Some(prev_policy);
+    }
+
+    async fn cleanup(mut self) {
+        self.state
+            .active_goal_cancels
+            .write()
+            .await
+            .remove(&self.session_id);
+        if let Some(prev) = self.restore_policy.take() {
+            let _ = self
+                .state
+                .replace_session_permission_policy(&self.session_id, prev)
+                .await;
+        }
+        self.active = false;
+    }
+}
+
+impl Drop for GoalCleanupGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+
+        let mut needs_cancel_cleanup = true;
+        if let Ok(mut cancels) = self.state.active_goal_cancels.try_write() {
+            cancels.remove(&self.session_id);
+            needs_cancel_cleanup = false;
+        }
+
+        let pending_policy = self.restore_policy.take().and_then(|prev| {
+            let Ok(mut policies) = self.state.session_permission_policies.try_write() else {
+                return Some(prev);
+            };
+            match prev {
+                Some(p) => {
+                    policies.insert(self.session_id.clone(), p);
+                }
+                None => {
+                    policies.remove(&self.session_id);
+                }
+            }
+            None
+        });
+
+        if needs_cancel_cleanup || pending_policy.is_some() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let state = Arc::clone(&self.state);
+                let session_id = self.session_id.clone();
+                handle.spawn(async move {
+                    if needs_cancel_cleanup {
+                        state.active_goal_cancels.write().await.remove(&session_id);
+                    }
+                    if let Some(prev_policy) = pending_policy {
+                        let _ = state
+                            .replace_session_permission_policy(&session_id, prev_policy)
+                            .await;
+                    }
+                });
+            }
+        }
+    }
+}
+
+struct VerifyReaderGuard {
+    stdout_abort: Option<tokio::task::AbortHandle>,
+    stderr_abort: Option<tokio::task::AbortHandle>,
+}
+
+impl VerifyReaderGuard {
+    fn abort_all(&mut self) {
+        if let Some(handle) = self.stdout_abort.take() {
+            handle.abort();
+        }
+        if let Some(handle) = self.stderr_abort.take() {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for VerifyReaderGuard {
+    fn drop(&mut self) {
+        self.abort_all();
+    }
+}
+
 pub async fn post_session_goal(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
@@ -50,7 +143,6 @@ pub async fn post_session_goal(
     Ok(Json(result))
 }
 
-/// Executes an autonomous multi-turn goal loop bound to an existing Animus `session_id`.
 pub async fn execute_autonomous_goal(
     state: &Arc<DaemonState>,
     session_id: &str,
@@ -67,22 +159,39 @@ pub async fn execute_autonomous_goal(
         )));
     }
 
-    let (cwd, provider) = {
+    let (cancel_tx, mut cancel_rx) = watch::channel(false);
+    {
+        let mut cancels = state.active_goal_cancels.write().await;
+        if cancels.contains_key(session_id) {
+            return Err(DaemonError::Conflict(format!(
+                "an autonomous goal is already running on session '{session_id}'"
+            )));
+        }
+        cancels.insert(session_id.to_string(), cancel_tx);
+    }
+    let mut cleanup_guard = GoalCleanupGuard::new(Arc::clone(state), session_id.to_string());
+
+    let session_lookup = {
         let mut sessions = state.sessions.write().await;
-        let sess = sessions
-            .get_mut(session_id)
-            .ok_or_else(|| DaemonError::NotFound(format!("session '{session_id}' not found")))?;
-        if let Some(ref custom_cwd) = req.cwd {
-            let trimmed = custom_cwd.trim();
-            if !trimmed.is_empty() {
-                sess.cwd = trimmed.to_string();
+        sessions.get_mut(session_id).map(|sess| {
+            if let Some(ref custom_cwd) = req.cwd {
+                let trimmed = custom_cwd.trim();
+                if !trimmed.is_empty() {
+                    sess.cwd = trimmed.to_string();
+                }
             }
-        }
-        if let Some(p) = req.provider {
-            sess.provider = p;
-        }
-        sess.updated_at = Utc::now();
-        (sess.cwd.clone(), sess.provider)
+            if let Some(p) = req.provider {
+                sess.provider = p;
+            }
+            sess.updated_at = Utc::now();
+            (sess.cwd.clone(), sess.provider)
+        })
+    };
+    let Some((cwd, provider)) = session_lookup else {
+        cleanup_guard.cleanup().await;
+        return Err(DaemonError::NotFound(format!(
+            "session '{session_id}' not found"
+        )));
     };
 
     let goal_id = format!("goal-{}", Uuid::new_v4().simple());
@@ -94,19 +203,11 @@ pub async fn execute_autonomous_goal(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    // Apply optional per-run permission policy override and restore on exit.
-    let prev_policy: Option<AcpPermissionPolicy> = if let Some(policy) = req.permission_policy {
-        state
+    if let Some(policy) = req.permission_policy {
+        let prev_policy = state
             .replace_session_permission_policy(session_id, Some(policy))
-            .await
-    } else {
-        None
-    };
-
-    let (cancel_tx, mut cancel_rx) = watch::channel(false);
-    {
-        let mut cancels = state.active_goal_cancels.write().await;
-        cancels.insert(session_id.to_string(), cancel_tx);
+            .await;
+        cleanup_guard.set_restore_policy(prev_policy);
     }
 
     let openai_options = OpenAiCompatTurnOptions {
@@ -130,16 +231,7 @@ pub async fn execute_autonomous_goal(
     )
     .await;
 
-    // Cleanup cancel handle & restore permission policy regardless of outcome.
-    {
-        let mut cancels = state.active_goal_cancels.write().await;
-        cancels.remove(session_id);
-    }
-    if req.permission_policy.is_some() {
-        let _ = state
-            .replace_session_permission_policy(session_id, prev_policy)
-            .await;
-    }
+    cleanup_guard.cleanup().await;
 
     let mut result = loop_outcome?;
     result.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -149,6 +241,27 @@ pub async fn execute_autonomous_goal(
     }
 
     Ok(result)
+}
+
+async fn cancel_active_provider_turn(state: &Arc<DaemonState>, session_id: &str) {
+    let _ = state.cancel_active_external_process(session_id).await;
+    let maybe_binding = state.acp_bindings.read().await.get(session_id).cloned();
+    if let Some(binding) = maybe_binding {
+        if binding.client.is_alive() {
+            let _ = binding.client.session_cancel(&binding.acp_session_id).await;
+        }
+    }
+}
+
+async fn wait_for_cancel(cancel_rx: &mut watch::Receiver<bool>) {
+    if *cancel_rx.borrow() {
+        return;
+    }
+    while cancel_rx.changed().await.is_ok() {
+        if *cancel_rx.borrow() {
+            return;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -220,14 +333,16 @@ async fn run_goal_turns(
         );
 
         let exec_res = tokio::select! {
+            biased;
+            _ = wait_for_cancel(cancel_rx) => None,
             res = execute_goal_provider_turn(state, session_id, session_turn, cwd, provider, &prompt, openai_options) => Some(res),
-            _ = cancel_rx.changed() => None,
         };
 
         let (stop_reason, response_text) = match exec_res {
             Some(Ok(pair)) => pair,
             Some(Err(err)) => {
                 if *cancel_rx.borrow() {
+                    cancel_active_provider_turn(state, session_id).await;
                     status = "cancelled".to_string();
                     final_summary = "Goal execution cancelled during active turn".to_string();
                     break;
@@ -235,6 +350,7 @@ async fn run_goal_turns(
                 return Err(err);
             }
             None => {
+                cancel_active_provider_turn(state, session_id).await;
                 status = "cancelled".to_string();
                 final_summary = "Goal execution cancelled by operator signal".to_string();
                 break;
@@ -288,7 +404,24 @@ async fn run_goal_turns(
         }
 
         if let Some(cmd) = verify_cmd {
-            let vout = run_verify_command(cmd, cwd).await?;
+            let vout = match run_verify_command(cmd, cwd, cancel_rx).await? {
+                VerifyCommandOutcome::Completed(out) => out,
+                VerifyCommandOutcome::Cancelled => {
+                    turn_logs.push(GoalTurnLog {
+                        turn: iter_idx,
+                        stop_reason,
+                        response_summary,
+                        verification_exit_code: None,
+                        verification_passed: false,
+                        verification_tail: None,
+                        duration_ms: u64::try_from(turn_started.elapsed().as_millis())
+                            .unwrap_or(u64::MAX),
+                    });
+                    status = "cancelled".to_string();
+                    final_summary = "Goal execution cancelled during verification".to_string();
+                    break;
+                }
+            };
             let passed = vout.exit_code == Some(0);
             last_exit_code = vout.exit_code;
             last_tail = Some(vout.tail.clone());
@@ -409,13 +542,60 @@ fn build_turn_prompt(
     }
 }
 
-/// Output captured from running `verify_command` under `SCRUB_ENV`.
 struct VerifyCommandOutput {
     exit_code: Option<i32>,
     tail: String,
 }
 
-async fn run_verify_command(cmd_str: &str, cwd: &str) -> Result<VerifyCommandOutput, DaemonError> {
+enum VerifyCommandOutcome {
+    Completed(VerifyCommandOutput),
+    Cancelled,
+}
+
+fn spawn_bounded_tail_reader<R>(mut reader: R, max_bytes: usize) -> tokio::task::JoinHandle<Vec<u8>>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut buf = [0u8; 8192];
+        let mut ring: VecDeque<u8> = VecDeque::with_capacity(max_bytes.min(16_384));
+        while let Ok(n) = reader.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            let Some(chunk) = buf.get(..n) else {
+                continue;
+            };
+            if chunk.len() >= max_bytes {
+                ring.clear();
+                let start = chunk.len().saturating_sub(max_bytes);
+                if let Some(tail) = chunk.get(start..) {
+                    ring.extend(tail.iter().copied());
+                }
+            } else {
+                let excess = ring
+                    .len()
+                    .saturating_add(chunk.len())
+                    .saturating_sub(max_bytes);
+                if excess > 0 {
+                    ring.drain(..excess);
+                }
+                ring.extend(chunk.iter().copied());
+            }
+        }
+        ring.into_iter().collect()
+    })
+}
+
+async fn run_verify_command(
+    cmd_str: &str,
+    cwd: &str,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<VerifyCommandOutcome, DaemonError> {
+    if *cancel_rx.borrow() {
+        return Ok(VerifyCommandOutcome::Cancelled);
+    }
+
     let env_map = scrub_env(std::env::vars(), &[] as &[&str], &BTreeMap::new());
     let mut cmd = Command::new("sh");
     cmd.arg("-c")
@@ -431,22 +611,58 @@ async fn run_verify_command(cmd_str: &str, cwd: &str) -> Result<VerifyCommandOut
         cmd.current_dir(trimmed_cwd);
     }
 
-    let child = cmd.spawn().map_err(|err| {
+    let mut child = cmd.spawn().map_err(|err| {
         DaemonError::Internal(format!("failed to spawn verify command '{cmd_str}': {err}"))
     })?;
 
-    let output = tokio::time::timeout(VERIFY_COMMAND_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| {
-            DaemonError::Internal(format!(
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|pipe| spawn_bounded_tail_reader(pipe, MAX_VERIFY_CAPTURE_BYTES));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|pipe| spawn_bounded_tail_reader(pipe, MAX_VERIFY_CAPTURE_BYTES));
+
+    let mut reader_guard = VerifyReaderGuard {
+        stdout_abort: stdout_handle
+            .as_ref()
+            .map(tokio::task::JoinHandle::abort_handle),
+        stderr_abort: stderr_handle
+            .as_ref()
+            .map(tokio::task::JoinHandle::abort_handle),
+    };
+
+    let wait_status = tokio::select! {
+        biased;
+        _ = wait_for_cancel(cancel_rx) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            reader_guard.abort_all();
+            return Ok(VerifyCommandOutcome::Cancelled);
+        }
+        _ = tokio::time::sleep(VERIFY_COMMAND_TIMEOUT) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            reader_guard.abort_all();
+            return Err(DaemonError::Internal(format!(
                 "verify command timed out after {}s",
                 VERIFY_COMMAND_TIMEOUT.as_secs()
-            ))
-        })?
-        .map_err(|err| DaemonError::Internal(format!("verify command wait failed: {err}")))?;
+            )));
+        }
+        res = child.wait() => {
+            res.map_err(|err| {
+                reader_guard.abort_all();
+                DaemonError::Internal(format!("verify command wait failed: {err}"))
+            })?
+        }
+    };
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout_bytes = drain_verify_pipe(stdout_handle, &mut reader_guard.stdout_abort).await;
+    let stderr_bytes = drain_verify_pipe(stderr_handle, &mut reader_guard.stderr_abort).await;
+
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
     let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
         (false, false) => format!("{}\n{}", stdout.trim(), stderr.trim()),
         (false, true) => stdout.trim().to_string(),
@@ -454,13 +670,32 @@ async fn run_verify_command(cmd_str: &str, cwd: &str) -> Result<VerifyCommandOut
         (true, true) => String::new(),
     };
     let tail = tail_utf8_bytes(&combined, MAX_VERIFY_TAIL_BYTES);
-    Ok(VerifyCommandOutput {
-        exit_code: output.status.code(),
+    Ok(VerifyCommandOutcome::Completed(VerifyCommandOutput {
+        exit_code: wait_status.code(),
         tail,
-    })
+    }))
 }
 
-/// Keeps the trailing `max_bytes` of `text` aligned on a valid UTF-8 char boundary.
+async fn drain_verify_pipe(
+    handle: Option<tokio::task::JoinHandle<Vec<u8>>>,
+    abort_slot: &mut Option<tokio::task::AbortHandle>,
+) -> Vec<u8> {
+    let bytes = match handle {
+        Some(h) => match tokio::time::timeout(VERIFY_PIPE_DRAIN_TIMEOUT, h).await {
+            Ok(Ok(data)) => data,
+            _ => {
+                if let Some(abort) = abort_slot.take() {
+                    abort.abort();
+                }
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
+    *abort_slot = None;
+    bytes
+}
+
 fn tail_utf8_bytes(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_string();
@@ -509,5 +744,167 @@ async fn record_goal_causal_memory(
     };
     if let Err(err) = router.assert_learning(&candidate).await {
         tracing::warn!(goal_id = %result.goal_id, error = %err, "failed to record goal learning candidate");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use animus_protocol::{Channel, ChannelSpec, ProfileConfig};
+    use tempfile::tempdir;
+
+    use super::*;
+
+    async fn test_state_with_custom_provider(
+        tmp: &tempfile::TempDir,
+        script: &str,
+    ) -> Arc<DaemonState> {
+        let script_path = tmp.path().join("custom-provider.sh");
+        tokio::fs::write(&script_path, format!("#!/bin/sh\n{script}\n"))
+            .await
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))
+                .await
+                .unwrap();
+        }
+        let spec = ChannelSpec::from_profile_dir(Channel::Dev, tmp.path().join(".animus-dev"));
+        let mut cfg = ProfileConfig::default();
+        cfg.acp.custom_providers =
+            BTreeMap::from([("custom".to_string(), script_path.display().to_string())]);
+        DaemonState::new(spec, cfg, None).unwrap()
+    }
+
+    #[tokio::test]
+    async fn concurrent_goal_on_same_session_returns_conflict_without_mutating_policy() {
+        let tmp = tempdir().unwrap();
+        let state = test_state_with_custom_provider(&tmp, "sleep 5").await;
+        let sess = state
+            .create_session_with_provider(
+                Some("sess-goal-conflict".to_string()),
+                None,
+                Some(tmp.path().display().to_string()),
+                None,
+                None,
+                Some(AcpProviderKind::Custom),
+            )
+            .await;
+        let _ = state
+            .replace_session_permission_policy(
+                &sess.session_id,
+                Some(AcpPermissionPolicy::ApprovalRequired),
+            )
+            .await;
+
+        let (tx, _rx) = watch::channel(false);
+        state
+            .active_goal_cancels
+            .write()
+            .await
+            .insert(sess.session_id.clone(), tx);
+
+        let req = GoalRunRequest {
+            goal: "run overlapping goal".to_string(),
+            verify_command: None,
+            max_turns: 1,
+            cwd: None,
+            provider: Some(AcpProviderKind::Custom),
+            model: None,
+            model_tier: None,
+            reasoning_effort: None,
+            permission_policy: Some(AcpPermissionPolicy::FullAccess),
+        };
+        let err = execute_autonomous_goal(&state, &sess.session_id, req)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DaemonError::Conflict(_)));
+        assert_eq!(
+            state
+                .resolve_session_permission_policy(Some(&sess.session_id))
+                .await,
+            AcpPermissionPolicy::ApprovalRequired
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_goal_future_cleans_cancel_handle_and_restores_policy() {
+        let tmp = tempdir().unwrap();
+        let state = test_state_with_custom_provider(&tmp, "sleep 10").await;
+        let sess = state
+            .create_session_with_provider(
+                Some("sess-goal-drop".to_string()),
+                None,
+                Some(tmp.path().display().to_string()),
+                None,
+                None,
+                Some(AcpProviderKind::Custom),
+            )
+            .await;
+        let _ = state
+            .replace_session_permission_policy(
+                &sess.session_id,
+                Some(AcpPermissionPolicy::AutoAcceptEdits),
+            )
+            .await;
+
+        let req = GoalRunRequest {
+            goal: "long running task".to_string(),
+            verify_command: None,
+            max_turns: 1,
+            cwd: None,
+            provider: Some(AcpProviderKind::Custom),
+            model: None,
+            model_tier: None,
+            reasoning_effort: None,
+            permission_policy: Some(AcpPermissionPolicy::FullAccess),
+        };
+
+        let fut = execute_autonomous_goal(&state, &sess.session_id, req);
+        let timed = tokio::time::timeout(Duration::from_millis(120), fut).await;
+        assert!(timed.is_err());
+
+        tokio::task::yield_now().await;
+        assert!(!state
+            .active_goal_cancels
+            .read()
+            .await
+            .contains_key(&sess.session_id));
+        assert_eq!(
+            state
+                .resolve_session_permission_policy(Some(&sess.session_id))
+                .await,
+            AcpPermissionPolicy::AutoAcceptEdits
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_during_verify_command_exits_immediately() {
+        let (tx, mut rx) = watch::channel(false);
+        let started = Instant::now();
+        let cancel_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let _ = tx.send(true);
+        });
+
+        let outcome = run_verify_command("sleep 30", ".", &mut rx).await.unwrap();
+        let _ = cancel_task.await;
+        assert!(matches!(outcome, VerifyCommandOutcome::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn noisy_verify_command_output_is_bounded_and_preserves_exact_tail() {
+        let (_tx, mut rx) = watch::channel(false);
+        let cmd = "head -c 1200000 /dev/zero | tr '\\0' 'A'; printf 'TAIL_MARKER_9876543210'";
+        let outcome = run_verify_command(cmd, ".", &mut rx).await.unwrap();
+        match outcome {
+            VerifyCommandOutcome::Completed(out) => {
+                assert_eq!(out.exit_code, Some(0));
+                assert_eq!(out.tail.len(), MAX_VERIFY_TAIL_BYTES);
+                assert!(out.tail.ends_with("TAIL_MARKER_9876543210"));
+            }
+            VerifyCommandOutcome::Cancelled => panic!("expected completed verification"),
+        }
     }
 }

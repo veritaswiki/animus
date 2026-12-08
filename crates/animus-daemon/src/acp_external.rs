@@ -1,7 +1,3 @@
-//! Multi-provider session prompt routing, streaming external headless CLI execution
-//! (`claude-code`, `codex`, `pi`, `opencode`, `custom`) under `SCRUB_ENV`, cancellable
-//! subprocess lifecycle, and estimated context meter telemetry.
-
 use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -19,20 +15,121 @@ use crate::error::DaemonError;
 use crate::openai_compat::{execute_openai_compat_turn, OpenAiCompatTurnOptions};
 use crate::state::DaemonState;
 
-/// Default timeout for non-Antigravity headless CLI subprocess execution.
 const EXTERNAL_PROVIDER_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Maximum stderr bytes retained per external provider turn to keep memory bounded.
 const MAX_EXTERNAL_STDERR_BYTES: usize = 65_536;
 
-/// Maximum accumulated stdout response bytes retained per external provider turn (4 MiB).
 const MAX_EXTERNAL_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Outcome of a single external provider or routed session prompt turn.
 #[derive(Debug, Clone)]
 pub struct ExternalTurnOutcome {
     pub response_text: String,
     pub stop_reason: String,
+}
+
+struct ExternalProcessGuard {
+    state: Arc<DaemonState>,
+    session_id: String,
+    stderr_abort: Option<tokio::task::AbortHandle>,
+    disarmed: bool,
+}
+
+impl ExternalProcessGuard {
+    fn new(
+        state: Arc<DaemonState>,
+        session_id: String,
+        stderr_abort: Option<tokio::task::AbortHandle>,
+    ) -> Self {
+        Self {
+            state,
+            session_id,
+            stderr_abort,
+            disarmed: false,
+        }
+    }
+
+    fn abort_stderr(&self) {
+        if let Some(handle) = &self.stderr_abort {
+            handle.abort();
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for ExternalProcessGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        self.disarmed = true;
+        if let Some(handle) = self.stderr_abort.take() {
+            handle.abort();
+        }
+        if let Ok(mut cancels) = self.state.active_external_cancels.try_write() {
+            cancels.remove(&self.session_id);
+        } else if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let state = Arc::clone(&self.state);
+            let session_id = self.session_id.clone();
+            rt.spawn(async move {
+                state
+                    .active_external_cancels
+                    .write()
+                    .await
+                    .remove(&session_id);
+            });
+        }
+    }
+}
+
+fn build_external_provider_args(
+    provider: AcpProviderKind,
+    base_args: &[String],
+    prompt_text: &str,
+) -> Result<Vec<String>, DaemonError> {
+    if prompt_text.contains('\0') {
+        return Err(DaemonError::BadRequest(
+            "prompt cannot contain NUL bytes".to_string(),
+        ));
+    }
+    match provider {
+        AcpProviderKind::ClaudeCode => Ok(vec![
+            "--output-format".to_string(),
+            "text".to_string(),
+            "-p".to_string(),
+            "--".to_string(),
+            prompt_text.to_string(),
+        ]),
+        AcpProviderKind::Codex => Ok(vec![
+            "exec".to_string(),
+            "--skip-git-repo-check".to_string(),
+            "--".to_string(),
+            prompt_text.to_string(),
+        ]),
+        AcpProviderKind::Pi => Ok(vec![
+            "-p".to_string(),
+            "--".to_string(),
+            prompt_text.to_string(),
+        ]),
+        AcpProviderKind::OpenCode => Ok(vec![
+            "run".to_string(),
+            "--".to_string(),
+            prompt_text.to_string(),
+        ]),
+        AcpProviderKind::Custom => {
+            let mut args = base_args.to_vec();
+            args.push(prompt_text.to_string());
+            Ok(args)
+        }
+        AcpProviderKind::OpenAiCompat => Err(DaemonError::Internal(
+            "openai-compat provider must execute via HTTP client".to_string(),
+        )),
+        AcpProviderKind::Antigravity => Err(DaemonError::Internal(
+            "Antigravity provider must execute via AcpWarmPool".to_string(),
+        )),
+    }
 }
 
 pub async fn execute_session_prompt_turn(
@@ -196,10 +293,6 @@ fn is_acp_auth_required_error(err: &DaemonError) -> bool {
     }
 }
 
-/// Executes a real headless CLI subprocess for non-Antigravity ACP providers (`claude-code`,
-/// `codex`, `pi`, `opencode`, `custom`) under `SCRUB_ENV`, streaming stdout chunks live over SSE.
-///
-/// Returns `503 ServiceUnavailable` if the provider binary is not installed locally (no fake echo!).
 pub async fn execute_external_provider_prompt(
     state: &Arc<DaemonState>,
     session_id: &str,
@@ -242,6 +335,11 @@ pub async fn execute_external_provider_turn_with_options(
     prompt_text: &str,
     openai_options: &OpenAiCompatTurnOptions,
 ) -> Result<ExternalTurnOutcome, DaemonError> {
+    if prompt_text.contains('\0') {
+        return Err(DaemonError::BadRequest(
+            "prompt cannot contain NUL bytes".to_string(),
+        ));
+    }
     if provider == AcpProviderKind::OpenAiCompat {
         return execute_openai_compat_turn(
             state,
@@ -269,36 +367,7 @@ pub async fn execute_external_provider_turn_with_options(
         )));
     };
 
-    let args: Vec<String> = match provider {
-        AcpProviderKind::ClaudeCode => vec![
-            "-p".to_string(),
-            prompt_text.to_string(),
-            "--output-format".to_string(),
-            "text".to_string(),
-        ],
-        AcpProviderKind::Codex => vec![
-            "exec".to_string(),
-            "--skip-git-repo-check".to_string(),
-            prompt_text.to_string(),
-        ],
-        AcpProviderKind::Pi => vec!["-p".to_string(), prompt_text.to_string()],
-        AcpProviderKind::OpenCode => vec!["run".to_string(), prompt_text.to_string()],
-        AcpProviderKind::Custom => {
-            let mut a = spec.base_args.clone();
-            a.push(prompt_text.to_string());
-            a
-        }
-        AcpProviderKind::OpenAiCompat => {
-            return Err(DaemonError::Internal(
-                "openai-compat provider must execute via HTTP client".to_string(),
-            ));
-        }
-        AcpProviderKind::Antigravity => {
-            return Err(DaemonError::Internal(
-                "Antigravity provider must execute via AcpWarmPool".to_string(),
-            ));
-        }
-    };
+    let args = build_external_provider_args(provider, &spec.base_args, prompt_text)?;
 
     let mut overrides = BTreeMap::new();
     overrides.insert(
@@ -350,6 +419,9 @@ pub async fn execute_external_provider_turn_with_options(
             collected
         })
     });
+    let stderr_abort = stderr_handle
+        .as_ref()
+        .map(tokio::task::JoinHandle::abort_handle);
 
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     state
@@ -357,6 +429,8 @@ pub async fn execute_external_provider_turn_with_options(
         .write()
         .await
         .insert(session_id.to_string(), cancel_tx);
+    let mut process_guard =
+        ExternalProcessGuard::new(Arc::clone(state), session_id.to_string(), stderr_abort);
 
     let started = Instant::now();
     let deadline = tokio::time::Instant::now() + EXTERNAL_PROVIDER_TIMEOUT;
@@ -491,10 +565,15 @@ pub async fn execute_external_provider_turn_with_options(
     let stderr_bytes = match stderr_handle {
         Some(h) => match tokio::time::timeout(Duration::from_secs(2), h).await {
             Ok(Ok(bytes)) => bytes,
-            _ => Vec::new(),
+            Ok(Err(_)) => Vec::new(),
+            Err(_) => {
+                process_guard.abort_stderr();
+                Vec::new()
+            }
         },
         None => Vec::new(),
     };
+    process_guard.disarm();
     let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
 
     if !thinking_collapsed {
@@ -609,8 +688,6 @@ async fn update_estimated_session_meter(
     }
 }
 
-/// Decodes arbitrary byte chunks from a streaming pipe into UTF-8 text while retaining any
-/// incomplete trailing multi-byte sequence in `carry` for the next read.
 fn decode_utf8_stream_chunk(carry: &mut Vec<u8>, incoming: &[u8]) -> String {
     carry.extend_from_slice(incoming);
     let mut out = String::new();
@@ -646,7 +723,6 @@ fn decode_utf8_stream_chunk(carry: &mut Vec<u8>, incoming: &[u8]) -> String {
     out
 }
 
-/// Truncates `text` to at most `max_bytes` along a valid UTF-8 character boundary.
 fn truncate_utf8_prefix(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {
         return text;
@@ -660,6 +736,9 @@ fn truncate_utf8_prefix(text: &str, max_bytes: usize) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use animus_protocol::{Channel, ChannelSpec, ProfileConfig};
+    use tempfile::tempdir;
+
     use super::*;
 
     #[test]
@@ -668,7 +747,6 @@ mod tests {
         let bytes = full.as_bytes();
         let mut carry = Vec::new();
         let mut out = String::new();
-        // Split right inside 3-byte UTF-8 CJK characters.
         for chunk in bytes.chunks(2) {
             out.push_str(&decode_utf8_stream_chunk(&mut carry, chunk));
         }
@@ -679,12 +757,10 @@ mod tests {
     #[test]
     fn decode_utf8_stream_chunk_handles_malformed_and_truncated_sequences() {
         let mut carry = Vec::new();
-        // Valid ASCII + invalid lone byte 0xFF + first 2 bytes of '你' (0xE4, 0xBD, 0xA0)
         let part1 = decode_utf8_stream_chunk(&mut carry, &[b'o', b'k', 0xFF, 0xE4, 0xBD]);
         assert_eq!(part1, "ok\u{FFFD}");
         assert_eq!(carry, vec![0xE4, 0xBD]);
 
-        // Completing byte 0xA0 finishes '你', followed by invalid 0x80 and valid '!'
         let part2 = decode_utf8_stream_chunk(&mut carry, &[0xA0, 0x80, b'!']);
         assert_eq!(part2, "你\u{FFFD}!");
         assert!(carry.is_empty());
@@ -692,7 +768,7 @@ mod tests {
 
     #[test]
     fn truncate_utf8_prefix_respects_multibyte_cjk_boundaries() {
-        let text = "你好世界"; // 4 chars * 3 bytes = 12 bytes
+        let text = "你好世界";
         assert_eq!(truncate_utf8_prefix(text, 0), "");
         assert_eq!(truncate_utf8_prefix(text, 1), "");
         assert_eq!(truncate_utf8_prefix(text, 2), "");
@@ -702,5 +778,72 @@ mod tests {
         assert_eq!(truncate_utf8_prefix(text, 6), "你好");
         assert_eq!(truncate_utf8_prefix(text, 12), "你好世界");
         assert_eq!(truncate_utf8_prefix(text, 100), "你好世界");
+    }
+
+    #[test]
+    fn build_external_provider_args_guards_flags_and_rejects_nul() {
+        let flag_prompt = "--dangerously-skip-permissions";
+        assert_eq!(
+            build_external_provider_args(AcpProviderKind::ClaudeCode, &[], flag_prompt).unwrap(),
+            vec!["--output-format", "text", "-p", "--", flag_prompt]
+        );
+        assert_eq!(
+            build_external_provider_args(AcpProviderKind::Codex, &[], flag_prompt).unwrap(),
+            vec!["exec", "--skip-git-repo-check", "--", flag_prompt]
+        );
+        assert_eq!(
+            build_external_provider_args(AcpProviderKind::Pi, &[], flag_prompt).unwrap(),
+            vec!["-p", "--", flag_prompt]
+        );
+        assert_eq!(
+            build_external_provider_args(AcpProviderKind::OpenCode, &[], flag_prompt).unwrap(),
+            vec!["run", "--", flag_prompt]
+        );
+        assert_eq!(
+            build_external_provider_args(
+                AcpProviderKind::Custom,
+                &["-c".to_string(), "echo $1".to_string(), "sh".to_string()],
+                flag_prompt
+            )
+            .unwrap(),
+            vec!["-c", "echo $1", "sh", flag_prompt]
+        );
+
+        let nul_err =
+            build_external_provider_args(AcpProviderKind::Codex, &[], "hello\0world").unwrap_err();
+        assert!(matches!(nul_err, DaemonError::BadRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn dropping_external_process_guard_cleans_cancel_map_and_aborts_stderr() {
+        let tmp = tempdir().unwrap();
+        let spec = ChannelSpec::from_profile_dir(Channel::Dev, tmp.path().join(".animus-dev"));
+        let state = DaemonState::new(spec, ProfileConfig::default(), None).unwrap();
+
+        let (tx, _rx) = watch::channel(false);
+        state
+            .active_external_cancels
+            .write()
+            .await
+            .insert("sess-ext-drop".to_string(), tx);
+
+        let stderr_task = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let guard = ExternalProcessGuard::new(
+            Arc::clone(&state),
+            "sess-ext-drop".to_string(),
+            Some(stderr_task.abort_handle()),
+        );
+        drop(guard);
+
+        assert!(!state
+            .active_external_cancels
+            .read()
+            .await
+            .contains_key("sess-ext-drop"));
+        let join_res = stderr_task.await;
+        assert!(join_res.is_err());
+        assert!(join_res.unwrap_err().is_cancelled());
     }
 }
