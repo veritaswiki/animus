@@ -1652,9 +1652,8 @@ fn golden_v02_mesh_memory_evolve() {
 
     let loaded = assert_or_update_golden("v02-mesh-memory-evolve.json", &doc);
 
-    // Verify all 6 AcpProviderKind values & mandatory Antigravity guardrail.
     let providers = loaded["acpProviders"].as_array().unwrap();
-    assert_eq!(providers.len(), 6);
+    assert_eq!(providers.len(), 7);
     for entry in providers {
         let kind: AcpProviderKind =
             serde_json::from_value(entry["provider"].clone()).expect("decode AcpProviderKind");

@@ -26,14 +26,14 @@
         "forbid_custom_agent_flag": { "type": "boolean", "const": true },
         "default_provider": {
           "type": "string",
-          "enum": ["antigravity", "claude-code", "codex", "pi", "opencode", "custom"],
+          "enum": ["antigravity", "claude-code", "codex", "pi", "opencode", "openai-compat", "custom"],
           "default": "antigravity"
         },
         "enabled_providers": {
           "type": "array",
           "items": {
             "type": "string",
-            "enum": ["antigravity", "claude-code", "codex", "pi", "opencode", "custom"]
+            "enum": ["antigravity", "claude-code", "codex", "pi", "opencode", "openai-compat", "custom"]
           },
           "default": []
         },

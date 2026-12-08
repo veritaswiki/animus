@@ -120,6 +120,7 @@ impl ProfileConfig {
                 "acp.prompt_max_timeout_ms must be >= acp.prompt_idle_timeout_ms".to_string(),
             ));
         }
+        self.acp.openai_compat.validate()?;
         for (provider_id, command) in &self.acp.custom_providers {
             if provider_id.trim().is_empty() || command.trim().is_empty() {
                 return Err(ProtocolError::ConfigValidation(
@@ -220,6 +221,8 @@ pub struct AcpConfig {
     /// Maximum total wall-clock timeout (ms) for a single `session/prompt` turn.
     #[serde(default = "default_acp_prompt_max_timeout_ms")]
     pub prompt_max_timeout_ms: u64,
+    #[serde(default)]
+    pub openai_compat: OpenAiCompatConfig,
 }
 
 impl Default for AcpConfig {
@@ -235,6 +238,7 @@ impl Default for AcpConfig {
             permission_policy: AcpPermissionPolicy::ApprovalRequired,
             prompt_idle_timeout_ms: DEFAULT_ACP_PROMPT_IDLE_TIMEOUT_MS,
             prompt_max_timeout_ms: DEFAULT_ACP_PROMPT_MAX_TIMEOUT_MS,
+            openai_compat: OpenAiCompatConfig::default(),
         }
     }
 }
@@ -295,6 +299,14 @@ impl Default for GenUiConfig {
     }
 }
 
+pub use crate::config_openai::{
+    is_valid_http_base_url, validate_reasoning_effort, OpenAiCompatConfig,
+    OpenAiCompatModelProfile, OpenAiCompatRouteTarget, DEFAULT_OPENAI_COMPAT_MAX_RESPONSE_BYTES,
+    DEFAULT_OPENAI_COMPAT_MAX_TOOL_STEPS, DEFAULT_OPENAI_COMPAT_TIMEOUT_MS,
+    ENV_ANIMUS_OPENAI_API_KEY, ENV_ANIMUS_OPENAI_BASE_URL, ENV_ANIMUS_OPENAI_ENABLED,
+    ENV_ANIMUS_OPENAI_MODEL, ENV_ANIMUS_OPENAI_REASONING_EFFORT, ENV_ANIMUS_OPENAI_ROUTE,
+    MAX_OPENAI_COMPAT_TOOL_STEPS, MIN_OPENAI_COMPAT_RESPONSE_BYTES,
+};
 pub use crate::config_security::{
     A2aRelayConfig, SecurityConfig, VarlockProxyConfig, VarlockRoute,
 };

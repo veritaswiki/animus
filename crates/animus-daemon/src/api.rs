@@ -29,13 +29,14 @@ use serde::Deserialize;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
-use crate::acp_session::execute_session_prompt_turn;
+use crate::acp_session::execute_session_prompt_turn_with_options;
 use crate::error::DaemonError;
 pub use crate::noema::{
     get_noema_topology, post_noema_envelopes, post_noema_handshake, post_noema_loci_spawn,
     post_noema_locus_execute, post_noema_locus_promote, post_noema_locus_retire,
     post_noema_mitosis,
 };
+use crate::openai_compat::OpenAiCompatTurnOptions;
 use crate::ops::{build_ops_status, execute_ops_action};
 pub use crate::preferences::{get_preferences, patch_preferences_handler as patch_preferences};
 use crate::state::{DaemonState, SessionMessage};
@@ -120,7 +121,6 @@ pub async fn get_health(State(state): State<Arc<DaemonState>>) -> Json<HealthRes
     })
 }
 
-/// Request payload for `POST /api/v1/sessions`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSessionRequest {
@@ -134,6 +134,10 @@ pub struct CreateSessionRequest {
     pub provider: Option<AcpProviderKind>,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default, alias = "model_tier", alias = "role", alias = "tier")]
+    pub model_tier: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// `GET /api/v1/sessions`
@@ -155,7 +159,7 @@ pub async fn create_session(
         None if state.acp_pool.is_none() => None,
         None => state.mesh.first_ready_local_provider().await,
     };
-    let sess = state
+    let mut sess = state
         .create_session_full(
             req.session_id,
             Some(effective_mode),
@@ -166,6 +170,26 @@ pub async fn create_session(
             req.title,
         )
         .await;
+    let clean_tier = req
+        .model_tier
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let clean_model = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    if clean_tier.is_some() || clean_model.is_some() {
+        let mut sessions = state.sessions.write().await;
+        if let Some(entry) = sessions.get_mut(&sess.session_id) {
+            entry.model_tier = clean_tier.clone();
+            entry.model = clean_model.clone();
+            sess = entry.clone();
+        }
+    }
     (StatusCode::CREATED, Json(serde_json::json!(sess)))
 }
 
@@ -196,7 +220,6 @@ pub async fn delete_session(
     })))
 }
 
-/// Request payload for `POST /api/v1/sessions/{id}/prompt`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPromptRequest {
@@ -205,6 +228,12 @@ pub struct SessionPromptRequest {
     pub genui_mode: Option<GenUiMode>,
     #[serde(default)]
     pub provider: Option<AcpProviderKind>,
+    #[serde(default, alias = "model_tier", alias = "role", alias = "tier")]
+    pub model_tier: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default, alias = "reasoning_effort")]
+    pub reasoning_effort: Option<String>,
 }
 
 /// `POST /api/v1/sessions/{id}/prompt`
@@ -254,9 +283,23 @@ pub async fn prompt_session(
         Vec::new(),
     );
 
-    let outcome =
-        execute_session_prompt_turn(&state, &id, turn, &cwd, provider, req.provider, &req.prompt)
-            .await?;
+    let openai_options = OpenAiCompatTurnOptions {
+        model_tier: req.model_tier.clone(),
+        model: req.model.clone(),
+        reasoning_effort: req.reasoning_effort.clone(),
+        permission_policy: None,
+    };
+    let outcome = execute_session_prompt_turn_with_options(
+        &state,
+        &id,
+        turn,
+        &cwd,
+        provider,
+        req.provider,
+        &req.prompt,
+        &openai_options,
+    )
+    .await?;
     let response_text = outcome.response_text;
     let stop_reason = outcome.stop_reason;
 

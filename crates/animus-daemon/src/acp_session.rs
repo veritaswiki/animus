@@ -10,8 +10,9 @@ use animus_protocol::{AcpProviderKind, DaemonStreamEvent, DEFAULT_LOW_CACHE_HIT_
 use tokio::sync::{broadcast, oneshot, Mutex as AsyncMutex};
 
 pub use crate::acp_external::{
-    execute_external_provider_prompt, execute_external_provider_turn, execute_session_prompt_turn,
-    ExternalTurnOutcome,
+    execute_external_provider_prompt, execute_external_provider_turn,
+    execute_external_provider_turn_with_options, execute_session_prompt_turn,
+    execute_session_prompt_turn_with_options, ExternalTurnOutcome,
 };
 use crate::error::DaemonError;
 use crate::state::{DaemonState, TurnStreamTracker};

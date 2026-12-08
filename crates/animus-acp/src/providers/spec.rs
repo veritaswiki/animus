@@ -137,6 +137,26 @@ impl AcpProviderSpec {
                     enabled,
                 }
             }
+            AcpProviderKind::OpenAiCompat => {
+                let is_configured = cfg.openai_compat.is_configured();
+                let effective_enabled = enabled || is_configured;
+                if effective_enabled && !tags.iter().any(|t| t == "enabled") {
+                    tags.push("enabled".to_string());
+                }
+                tags.push("direct-http".to_string());
+                tags.push("llm".to_string());
+                Self {
+                    id: kind.as_str().to_string(),
+                    kind,
+                    display_name: "OpenAI-Compatible LLM".to_string(),
+                    binary: String::new(),
+                    base_args: Vec::new(),
+                    version_args: Vec::new(),
+                    capabilities,
+                    tags,
+                    enabled: effective_enabled,
+                }
+            }
             AcpProviderKind::Custom => Self {
                 id: kind.as_str().to_string(),
                 kind,

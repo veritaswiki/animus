@@ -21,11 +21,11 @@ pub struct AcpProviderRegistry {
     default_provider: AcpProviderKind,
     specs: BTreeMap<String, AcpProviderSpec>,
     order: Vec<String>,
+    openai_compat_configured: bool,
+    openai_compat_model: String,
 }
 
 impl AcpProviderRegistry {
-    /// Builds a validated registry from [`AcpConfig`], registering all 5 built-in providers
-    /// (`Antigravity`, `ClaudeCode`, `Codex`, `Pi`, `OpenCode`) plus configured `custom_providers`.
     pub fn from_config(cfg: &AcpConfig) -> Result<Self, AcpError> {
         if !cfg.forbid_custom_agent_flag {
             return Err(AcpError::InvalidConfig(
@@ -42,6 +42,7 @@ impl AcpProviderRegistry {
             AcpProviderKind::Codex,
             AcpProviderKind::Pi,
             AcpProviderKind::OpenCode,
+            AcpProviderKind::OpenAiCompat,
         ] {
             let spec = AcpProviderSpec::builtin(kind, cfg);
             order.push(spec.id.clone());
@@ -60,6 +61,8 @@ impl AcpProviderRegistry {
             default_provider: cfg.default_provider,
             specs,
             order,
+            openai_compat_configured: cfg.openai_compat.is_configured(),
+            openai_compat_model: cfg.openai_compat.effective_model(),
         })
     }
 
@@ -170,18 +173,27 @@ impl AcpProviderRegistry {
         self.specs()
             .into_iter()
             .map(|spec| {
-                let resolved = find_executable(&spec.binary, search_path);
-                let (available, status, version) = match resolved {
-                    Some(bin_path) => {
-                        let ver = if probe_version {
-                            probe_binary_version(&bin_path, &spec.version_args)
-                                .unwrap_or_else(|| "detected".to_string())
-                        } else {
-                            "detected".to_string()
-                        };
-                        (true, MeshAgentStatus::Ready, ver)
+                let (available, status, version) = if spec.kind == AcpProviderKind::OpenAiCompat {
+                    if self.openai_compat_configured {
+                        let label = sanitize_model_label(&self.openai_compat_model);
+                        (true, MeshAgentStatus::Ready, label)
+                    } else {
+                        (false, MeshAgentStatus::Offline, "unconfigured".to_string())
                     }
-                    None => (false, MeshAgentStatus::Offline, "unavailable".to_string()),
+                } else {
+                    let resolved = find_executable(&spec.binary, search_path);
+                    match resolved {
+                        Some(bin_path) => {
+                            let ver = if probe_version {
+                                probe_binary_version(&bin_path, &spec.version_args)
+                                    .unwrap_or_else(|| "detected".to_string())
+                            } else {
+                                "detected".to_string()
+                            };
+                            (true, MeshAgentStatus::Ready, ver)
+                        }
+                        None => (false, MeshAgentStatus::Offline, "unavailable".to_string()),
+                    }
                 };
 
                 let mut capabilities = spec.capabilities;
@@ -203,5 +215,19 @@ impl AcpProviderRegistry {
                 }
             })
             .collect()
+    }
+}
+
+fn sanitize_model_label(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
+        .take(48)
+        .collect();
+    if cleaned.is_empty() {
+        "configured".to_string()
+    } else {
+        cleaned
     }
 }

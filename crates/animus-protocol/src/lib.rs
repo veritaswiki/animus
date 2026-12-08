@@ -28,6 +28,7 @@ pub mod a2a;
 pub mod ai_memory;
 pub mod channel;
 pub mod config;
+mod config_openai;
 mod config_security;
 pub mod daemon_api;
 mod daemon_api_sensitive;
@@ -65,10 +66,16 @@ pub use channel::{
     Channel, ChannelSpec, ENV_ANIMUS_CHANNEL, ENV_ANIMUS_PROFILE_DIR,
 };
 pub use config::{
-    A2aRelayConfig, AcpConfig, AcpPermissionPolicy, ChannelConfig, DaemonConfig, EvolutionConfig,
-    GenUiConfig, McpPlaneConfig, MemoryConfig, MemoryProviderConfig, MemoryProviderKind,
-    ProfileConfig, SecurityConfig, VarlockProxyConfig, VarlockRoute,
-    DEFAULT_ACP_PROMPT_IDLE_TIMEOUT_MS, DEFAULT_ACP_PROMPT_MAX_TIMEOUT_MS,
+    is_valid_http_base_url, validate_reasoning_effort, A2aRelayConfig, AcpConfig,
+    AcpPermissionPolicy, ChannelConfig, DaemonConfig, EvolutionConfig, GenUiConfig, McpPlaneConfig,
+    MemoryConfig, MemoryProviderConfig, MemoryProviderKind, OpenAiCompatConfig,
+    OpenAiCompatModelProfile, OpenAiCompatRouteTarget, ProfileConfig, SecurityConfig,
+    VarlockProxyConfig, VarlockRoute, DEFAULT_ACP_PROMPT_IDLE_TIMEOUT_MS,
+    DEFAULT_ACP_PROMPT_MAX_TIMEOUT_MS, DEFAULT_OPENAI_COMPAT_MAX_RESPONSE_BYTES,
+    DEFAULT_OPENAI_COMPAT_MAX_TOOL_STEPS, DEFAULT_OPENAI_COMPAT_TIMEOUT_MS,
+    ENV_ANIMUS_OPENAI_API_KEY, ENV_ANIMUS_OPENAI_BASE_URL, ENV_ANIMUS_OPENAI_ENABLED,
+    ENV_ANIMUS_OPENAI_MODEL, ENV_ANIMUS_OPENAI_REASONING_EFFORT, ENV_ANIMUS_OPENAI_ROUTE,
+    MAX_OPENAI_COMPAT_TOOL_STEPS, MIN_OPENAI_COMPAT_RESPONSE_BYTES,
 };
 pub use daemon_api::{
     ApprovalDecideRequest, GoalRunRequest, GoalRunResult, GoalTurnLog, HealthResponse,

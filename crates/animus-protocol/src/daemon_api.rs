@@ -337,9 +337,24 @@ pub struct GoalRunRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub permission_policy: Option<AcpPermissionPolicy>,
-    /// Optional target ACP provider override (defaults to session / daemon default provider).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<AcpProviderKind>,
+    #[serde(
+        default,
+        alias = "model_tier",
+        alias = "role",
+        alias = "tier",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub model_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(
+        default,
+        alias = "reasoning_effort",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reasoning_effort: Option<String>,
 }
 
 /// Per-turn execution & verification audit log entry inside [`GoalRunResult`].

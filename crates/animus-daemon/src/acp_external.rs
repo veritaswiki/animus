@@ -16,6 +16,7 @@ use tokio::sync::watch;
 
 use crate::acp_session::execute_live_acp_turn;
 use crate::error::DaemonError;
+use crate::openai_compat::{execute_openai_compat_turn, OpenAiCompatTurnOptions};
 use crate::state::DaemonState;
 
 /// Default timeout for non-Antigravity headless CLI subprocess execution.
@@ -34,9 +35,6 @@ pub struct ExternalTurnOutcome {
     pub stop_reason: String,
 }
 
-/// Routes a `POST /api/v1/sessions/{id}/prompt` turn to the active session provider with
-/// immediate `t = 0ms` `ThinkingDelta` feedback, automatic `-32000` auth fallback (when allowed),
-/// and real-time SSE streaming.
 pub async fn execute_session_prompt_turn(
     state: &Arc<DaemonState>,
     session_id: &str,
@@ -45,6 +43,30 @@ pub async fn execute_session_prompt_turn(
     provider: AcpProviderKind,
     explicit_provider: Option<AcpProviderKind>,
     prompt_text: &str,
+) -> Result<ExternalTurnOutcome, DaemonError> {
+    execute_session_prompt_turn_with_options(
+        state,
+        session_id,
+        turn,
+        cwd,
+        provider,
+        explicit_provider,
+        prompt_text,
+        &OpenAiCompatTurnOptions::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_session_prompt_turn_with_options(
+    state: &Arc<DaemonState>,
+    session_id: &str,
+    turn: u32,
+    cwd: &str,
+    provider: AcpProviderKind,
+    explicit_provider: Option<AcpProviderKind>,
+    prompt_text: &str,
+    openai_options: &OpenAiCompatTurnOptions,
 ) -> Result<ExternalTurnOutcome, DaemonError> {
     if provider == AcpProviderKind::Antigravity && state.acp_pool.is_none() {
         let fallback = format!(
@@ -82,6 +104,7 @@ pub async fn execute_session_prompt_turn(
                     if let Some(fallback_provider) = state
                         .mesh
                         .find_ready_fallback_provider(&[
+                            AcpProviderKind::OpenAiCompat,
                             AcpProviderKind::Pi,
                             AcpProviderKind::Codex,
                         ])
@@ -102,13 +125,14 @@ pub async fn execute_session_prompt_turn(
                             "",
                             0,
                         );
-                        return execute_external_provider_turn(
+                        return execute_external_provider_turn_with_options(
                             state,
                             session_id,
                             turn,
                             cwd,
                             fallback_provider,
                             prompt_text,
+                            openai_options,
                         )
                         .await
                         .inspect_err(|fb_err| {
@@ -123,7 +147,7 @@ pub async fn execute_session_prompt_turn(
                 state.emit_event(DaemonStreamEvent::Error {
                     session_id: Some(session_id.to_string()),
                     code: "acp_auth_required".to_string(),
-                    message: "Antigravity ACP requires authentication. Run `animus acp login` or switch to a ready provider (such as pi or codex).".to_string(),
+                    message: "Antigravity ACP requires authentication. Run `animus acp login` or switch to a ready provider (such as openai-compat, pi, or codex).".to_string(),
                 });
                 Err(err)
             }
@@ -137,15 +161,23 @@ pub async fn execute_session_prompt_turn(
             }
         }
     } else {
-        execute_external_provider_turn(state, session_id, turn, cwd, provider, prompt_text)
-            .await
-            .inspect_err(|err| {
-                state.emit_event(DaemonStreamEvent::Error {
-                    session_id: Some(session_id.to_string()),
-                    code: "external_provider_error".to_string(),
-                    message: err.to_string(),
-                });
-            })
+        execute_external_provider_turn_with_options(
+            state,
+            session_id,
+            turn,
+            cwd,
+            provider,
+            prompt_text,
+            openai_options,
+        )
+        .await
+        .inspect_err(|err| {
+            state.emit_event(DaemonStreamEvent::Error {
+                session_id: Some(session_id.to_string()),
+                code: "external_provider_error".to_string(),
+                message: err.to_string(),
+            });
+        })
     }
 }
 
@@ -181,9 +213,6 @@ pub async fn execute_external_provider_prompt(
     Ok(outcome.response_text)
 }
 
-/// Executes a streaming external CLI provider turn with real-time `TextDelta` SSE delivery,
-/// cancellable subprocess termination via `DaemonState::cancel_active_external_process`,
-/// and `ContextMeterUpdated` estimation.
 pub async fn execute_external_provider_turn(
     state: &Arc<DaemonState>,
     session_id: &str,
@@ -192,6 +221,39 @@ pub async fn execute_external_provider_turn(
     provider: AcpProviderKind,
     prompt_text: &str,
 ) -> Result<ExternalTurnOutcome, DaemonError> {
+    execute_external_provider_turn_with_options(
+        state,
+        session_id,
+        turn,
+        cwd,
+        provider,
+        prompt_text,
+        &OpenAiCompatTurnOptions::default(),
+    )
+    .await
+}
+
+pub async fn execute_external_provider_turn_with_options(
+    state: &Arc<DaemonState>,
+    session_id: &str,
+    turn: u32,
+    cwd: &str,
+    provider: AcpProviderKind,
+    prompt_text: &str,
+    openai_options: &OpenAiCompatTurnOptions,
+) -> Result<ExternalTurnOutcome, DaemonError> {
+    if provider == AcpProviderKind::OpenAiCompat {
+        return execute_openai_compat_turn(
+            state,
+            session_id,
+            turn,
+            cwd,
+            prompt_text,
+            openai_options,
+        )
+        .await;
+    }
+
     let cfg = state.current_config();
     let registry = AcpProviderRegistry::from_config(&cfg.acp)?;
     let spec = registry.get_by_kind(provider).ok_or_else(|| {
@@ -225,6 +287,11 @@ pub async fn execute_external_provider_turn(
             let mut a = spec.base_args.clone();
             a.push(prompt_text.to_string());
             a
+        }
+        AcpProviderKind::OpenAiCompat => {
+            return Err(DaemonError::Internal(
+                "openai-compat provider must execute via HTTP client".to_string(),
+            ));
         }
         AcpProviderKind::Antigravity => {
             return Err(DaemonError::Internal(

@@ -9,6 +9,7 @@ const PROVIDER_LABELS = Object.freeze({
   codex: "Codex",
   pi: "Pi",
   opencode: "OpenCode",
+  "openai-compat": "OpenAI Compat",
   custom: "Custom",
 });
 

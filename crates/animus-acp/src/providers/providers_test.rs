@@ -123,8 +123,8 @@ mod tests {
         let search_path = OsString::from(bin_dir.as_os_str());
         let agents = discover_local_agents_with_path("host-01", &cfg, Some(&search_path), true);
 
-        // 5 built-in + 1 custom = 6 descriptors
-        assert_eq!(agents.len(), 6);
+        // 6 built-in + 1 custom = 7 descriptors
+        assert_eq!(agents.len(), 7);
 
         let agy = agents
             .iter()

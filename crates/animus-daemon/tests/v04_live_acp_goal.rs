@@ -1044,6 +1044,9 @@ async fn autonomous_goal_loop_self_repairs_across_turns_until_verify_passes() {
         max_turns: 4,
         permission_policy: Some(AcpPermissionPolicy::AutoAcceptEdits),
         provider: Some(AcpProviderKind::Antigravity),
+        model_tier: None,
+        model: None,
+        reasoning_effort: None,
     };
 
     let goal_res: GoalRunResult = http

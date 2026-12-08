@@ -144,7 +144,7 @@ components:
         duration_ms: { type: integer, minimum: 0 }
     AcpProviderKind:
       type: string
-      enum: [antigravity, claude-code, codex, pi, opencode, custom]
+      enum: [antigravity, claude-code, codex, pi, opencode, openai-compat, custom]
       default: antigravity
     AcpPermissionPolicy:
       type: string
@@ -161,6 +161,9 @@ components:
         maxTurns: { type: integer, minimum: 1, maximum: 50, default: 6 }
         permissionPolicy: { $ref: "#/components/schemas/AcpPermissionPolicy" }
         provider: { $ref: "#/components/schemas/AcpProviderKind" }
+        modelTier: { type: string }
+        model: { type: string }
+        reasoningEffort: { type: string }
     GoalTurnLog:
       type: object
       required: [turn, stopReason, responseSummary, verificationPassed, durationMs]

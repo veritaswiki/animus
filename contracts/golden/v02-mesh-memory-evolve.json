@@ -70,6 +70,19 @@
         "forbidCustomAgentFlag": false,
         "forkSession": false,
         "interactiveSteer": false,
+        "jsonSchemaOutput": true,
+        "mcpHttp": false,
+        "streaming": true
+      },
+      "forbidCustomAgentFlag": false,
+      "provider": "openai-compat",
+      "wireName": "openai-compat"
+    },
+    {
+      "defaultCapabilities": {
+        "forbidCustomAgentFlag": false,
+        "forkSession": false,
+        "interactiveSteer": false,
         "jsonSchemaOutput": false,
         "mcpHttp": false,
         "streaming": true

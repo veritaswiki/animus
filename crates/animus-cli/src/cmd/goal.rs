@@ -38,11 +38,18 @@ pub struct GoalArgs {
     #[arg(long)]
     pub permission_policy: Option<String>,
 
-    /// Target ACP provider (`antigravity`, `claude-code`, `codex`, `pi`, `opencode`).
     #[arg(long)]
     pub provider: Option<String>,
 
-    /// Optional existing daemon session ID to reuse instead of creating a new session.
+    #[arg(long)]
+    pub model_tier: Option<String>,
+
+    #[arg(long)]
+    pub model: Option<String>,
+
+    #[arg(long)]
+    pub reasoning_effort: Option<String>,
+
     #[arg(long)]
     pub session: Option<String>,
 }
@@ -98,6 +105,9 @@ pub async fn run(spec: &ChannelSpec, args: GoalArgs, json: bool) -> Result<()> {
         max_turns: args.max_turns,
         permission_policy,
         provider,
+        model_tier: args.model_tier,
+        model: args.model,
+        reasoning_effort: args.reasoning_effort,
     };
 
     let path = format!("/api/v1/sessions/{session_id}/goal");

@@ -7,7 +7,7 @@
   "$defs": {
     "AcpProviderKind": {
       "type": "string",
-      "enum": ["antigravity", "claude-code", "codex", "pi", "opencode", "custom"],
+      "enum": ["antigravity", "claude-code", "codex", "pi", "opencode", "openai-compat", "custom"],
       "default": "antigravity"
     },
     "AcpProviderCapabilities": {
