@@ -1,13 +1,19 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
 use animus_core::resilience::RequestPriority;
+use axum::body::{to_bytes, Body};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use ed25519_dalek::VerifyingKey;
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
+use crate::crypto::{verify_a2a_bearer_jwt, BoundedJtiReplayCache, MAX_JWT_REPLAY_JTI_ENTRIES};
 use crate::state::DaemonState;
 
 pub const HEADER_TRACEPARENT: HeaderName = HeaderName::from_static("traceparent");
@@ -21,6 +27,27 @@ pub const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct UdsTransportVerified;
+
+#[derive(Debug, Clone)]
+pub struct PeerDirectSecurityConfig {
+    pub peer_bind_addr: Option<String>,
+    pub trusted_peers: HashMap<String, VerifyingKey>,
+    pub expected_audience: Option<String>,
+    pub replay_cache: Arc<AsyncMutex<BoundedJtiReplayCache>>,
+}
+
+impl Default for PeerDirectSecurityConfig {
+    fn default() -> Self {
+        Self {
+            peer_bind_addr: None,
+            trusted_peers: HashMap::new(),
+            expected_audience: None,
+            replay_cache: Arc::new(AsyncMutex::new(BoundedJtiReplayCache::new(
+                MAX_JWT_REPLAY_JTI_ENTRIES,
+            ))),
+        }
+    }
+}
 
 pub fn parse_local_auth_required_value(raw: Option<&str>) -> bool {
     raw.map(str::trim).is_some_and(|v| {
@@ -41,6 +68,65 @@ pub fn is_local_auth_exempt_request(method: &Method, path: &str) -> bool {
     is_local_auth_exempt_path(path)
         || ((method == Method::GET || method == Method::HEAD)
             && crate::web_ui::is_embedded_asset_path(path))
+}
+
+pub fn is_readonly_peer_agent_card_request(method: &Method, path: &str) -> bool {
+    (method == Method::GET || method == Method::HEAD)
+        && (path == "/.well-known/agent.json" || path == "/.well-known/agent-card.json")
+}
+
+pub fn is_authorized_peer_api_path(path: &str) -> bool {
+    path == "/.well-known/agent.json"
+        || path == "/.well-known/agent-card.json"
+        || path == "/a2a"
+        || path.starts_with("/a2a/")
+        || path.starts_with("/api/v1/mesh/")
+        || path.starts_with("/api/v1/noema/")
+}
+
+pub fn is_peer_bind_host(host: &str, peer_bind_addr: Option<&str>) -> bool {
+    let Some(raw_bind) = peer_bind_addr.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Ok(bind_addr) = raw_bind.parse::<SocketAddr>() else {
+        return false;
+    };
+    if bind_addr.ip().is_loopback() || bind_addr.ip().is_unspecified() || bind_addr.port() == 0 {
+        return false;
+    }
+    let trimmed_host = host.trim();
+    if trimmed_host.is_empty() {
+        return false;
+    }
+    if let Ok(req_addr) = trimmed_host.parse::<SocketAddr>() {
+        return req_addr == bind_addr;
+    }
+    if matches!(bind_addr.port(), 80 | 443) {
+        let stripped = trimmed_host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(trimmed_host);
+        if let Ok(req_ip) = stripped.parse::<std::net::IpAddr>() {
+            return req_ip == bind_addr.ip();
+        }
+    }
+    false
+}
+
+fn extract_single_bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let mut auth_iter = headers.get_all(header::AUTHORIZATION).iter();
+    let (Some(auth_val), None) = (auth_iter.next(), auth_iter.next()) else {
+        return None;
+    };
+    let raw = auth_val.to_str().ok()?;
+    let mut parts = raw.trim().splitn(2, char::is_whitespace);
+    let scheme = parts.next()?;
+    let token = parts.next().map(str::trim)?;
+    if scheme.eq_ignore_ascii_case("bearer") && !token.is_empty() {
+        Some(token)
+    } else {
+        None
+    }
 }
 
 pub fn verify_local_auth_cookie(headers: &HeaderMap, expected_token: &str) -> bool {
@@ -122,22 +208,8 @@ pub fn verify_bearer_token(headers: &HeaderMap, expected_token: &str) -> bool {
     if expected_token.is_empty() {
         return false;
     }
-    let mut auth_iter = headers.get_all(header::AUTHORIZATION).iter();
-    let (Some(auth_val), None) = (auth_iter.next(), auth_iter.next()) else {
-        return false;
-    };
-    let Ok(raw) = auth_val.to_str() else {
-        return false;
-    };
-    let mut parts = raw.trim().splitn(2, char::is_whitespace);
-    let Some(scheme) = parts.next() else {
-        return false;
-    };
-    let Some(token) = parts.next().map(str::trim) else {
-        return false;
-    };
-    scheme.eq_ignore_ascii_case("bearer")
-        && constant_time_eq(token.as_bytes(), expected_token.as_bytes())
+    extract_single_bearer_token(headers)
+        .is_some_and(|token| constant_time_eq(token.as_bytes(), expected_token.as_bytes()))
 }
 
 fn split_host_port_valid(trimmed: &str) -> Option<&str> {
@@ -373,17 +445,46 @@ pub async fn security_and_trace_middleware(
         .unwrap_or_else(generate_traceparent);
 
     let is_uds = req.extensions().get::<UdsTransportVerified>().is_some();
+    let peer_policy = req
+        .extensions()
+        .get::<Arc<PeerDirectSecurityConfig>>()
+        .cloned();
 
     let mut host_iter = req.headers().get_all(header::HOST).iter();
-    let host_ok = match (host_iter.next(), host_iter.next()) {
-        (Some(host_val), None) => host_val
-            .to_str()
-            .ok()
-            .is_some_and(|h| is_allowed_host(h, is_uds)),
-        (None, None) => is_uds,
-        _ => false,
+    let host_str = match (host_iter.next(), host_iter.next()) {
+        (Some(host_val), None) => match host_val.to_str() {
+            Ok(h) => Some(h.trim().to_string()),
+            Err(_) => {
+                return forbidden_problem(
+                    "dns_rebinding_blocked",
+                    "rejected non-UTF8 Host header",
+                    &traceparent,
+                );
+            }
+        },
+        (None, None) => None,
+        _ => {
+            return forbidden_problem(
+                "dns_rebinding_blocked",
+                "rejected duplicate Host header",
+                &traceparent,
+            );
+        }
     };
-    if !host_ok {
+
+    let is_local_allowed = match host_str.as_deref() {
+        Some(h) => is_allowed_host(h, is_uds),
+        None => is_uds,
+    };
+    let is_peer_direct = !is_local_allowed
+        && !is_uds
+        && host_str.as_deref().is_some_and(|h| {
+            peer_policy
+                .as_deref()
+                .is_some_and(|p| is_peer_bind_host(h, p.peer_bind_addr.as_deref()))
+        });
+
+    if !is_local_allowed && !is_peer_direct {
         return forbidden_problem(
             "dns_rebinding_blocked",
             "rejected missing, duplicate, or non-loopback Host header on local daemon interface",
@@ -391,48 +492,110 @@ pub async fn security_and_trace_middleware(
         );
     }
 
-    let mut origin_iter = req.headers().get_all(header::ORIGIN).iter();
-    let origin_ok = match (origin_iter.next(), origin_iter.next()) {
-        (None, None) => true,
-        (Some(origin_val), None) => origin_val.to_str().ok().is_some_and(is_allowed_origin),
-        _ => false,
-    };
-    if !origin_ok {
-        return forbidden_problem(
-            "cross_origin_blocked",
-            "rejected duplicate or cross-origin browser request to local daemon interface",
-            &traceparent,
-        );
-    }
-
-    for sfs_val in req.headers().get_all(&HEADER_SEC_FETCH_SITE) {
-        let blocked = match sfs_val.to_str() {
-            Ok(sfs) => sfs.trim().eq_ignore_ascii_case("cross-site"),
-            Err(_) => true,
-        };
-        if blocked {
+    if is_peer_direct {
+        if req.headers().contains_key(header::ORIGIN)
+            || req.headers().contains_key(&HEADER_SEC_FETCH_SITE)
+        {
             return forbidden_problem(
-                "cross_site_fetch_blocked",
-                "rejected Sec-Fetch-Site: cross-site request to local daemon interface",
+                "peer_browser_request_blocked",
+                "rejected browser request carrying Origin or Sec-Fetch-Site on direct peer interface",
                 &traceparent,
             );
         }
-    }
 
-    if !is_uds
-        && state.is_local_auth_required()
-        && !is_local_auth_exempt_request(req.method(), req.uri().path())
-        && !verify_local_auth_credentials(
-            req.method(),
-            req.uri().path(),
-            req.headers(),
-            &state.local_auth_token,
-        )
-    {
-        return unauthorized_problem(
-            "missing or invalid per-boot Bearer token (read from <profile>/run/daemon.token)",
-            &traceparent,
-        );
+        let path = req.uri().path();
+        if !is_authorized_peer_api_path(path) {
+            return forbidden_problem(
+                "peer_path_forbidden",
+                "requested path is not exposed on direct peer interface",
+                &traceparent,
+            );
+        }
+
+        if !is_readonly_peer_agent_card_request(req.method(), path) {
+            let Some(policy) = peer_policy else {
+                return unauthorized_problem("peer security policy unavailable", &traceparent);
+            };
+            let Some(jwt) = extract_single_bearer_token(req.headers()).map(ToString::to_string)
+            else {
+                return unauthorized_problem(
+                    "missing or malformed Ed25519 peer Bearer JWT",
+                    &traceparent,
+                );
+            };
+            let (parts, body) = req.into_parts();
+            let Ok(body_bytes) = to_bytes(body, MAX_HTTP_BODY_BYTES).await else {
+                return forbidden_problem(
+                    "peer_body_too_large",
+                    "peer request body exceeds maximum allowed size",
+                    &traceparent,
+                );
+            };
+            let expected_aud = policy
+                .expected_audience
+                .clone()
+                .unwrap_or_else(|| format!("http://{}", host_str.as_deref().unwrap_or_default()));
+            let mut replay_guard = policy.replay_cache.lock().await;
+            let verified = match verify_a2a_bearer_jwt(
+                &jwt,
+                &policy.trusted_peers,
+                &expected_aud,
+                &body_bytes,
+                &mut replay_guard,
+            ) {
+                Ok(claims) => claims,
+                Err(err) => {
+                    return unauthorized_problem(&err.to_string(), &traceparent);
+                }
+            };
+            drop(replay_guard);
+            req = Request::from_parts(parts, Body::from(body_bytes));
+            req.extensions_mut().insert(verified);
+        }
+    } else {
+        let mut origin_iter = req.headers().get_all(header::ORIGIN).iter();
+        let origin_ok = match (origin_iter.next(), origin_iter.next()) {
+            (None, None) => true,
+            (Some(origin_val), None) => origin_val.to_str().ok().is_some_and(is_allowed_origin),
+            _ => false,
+        };
+        if !origin_ok {
+            return forbidden_problem(
+                "cross_origin_blocked",
+                "rejected duplicate or cross-origin browser request to local daemon interface",
+                &traceparent,
+            );
+        }
+
+        for sfs_val in req.headers().get_all(&HEADER_SEC_FETCH_SITE) {
+            let blocked = match sfs_val.to_str() {
+                Ok(sfs) => sfs.trim().eq_ignore_ascii_case("cross-site"),
+                Err(_) => true,
+            };
+            if blocked {
+                return forbidden_problem(
+                    "cross_site_fetch_blocked",
+                    "rejected Sec-Fetch-Site: cross-site request to local daemon interface",
+                    &traceparent,
+                );
+            }
+        }
+
+        if !is_uds
+            && state.is_local_auth_required()
+            && !is_local_auth_exempt_request(req.method(), req.uri().path())
+            && !verify_local_auth_credentials(
+                req.method(),
+                req.uri().path(),
+                req.headers(),
+                &state.local_auth_token,
+            )
+        {
+            return unauthorized_problem(
+                "missing or invalid per-boot Bearer token (read from <profile>/run/daemon.token)",
+                &traceparent,
+            );
+        }
     }
 
     if let Ok(val) = HeaderValue::from_str(&traceparent) {
@@ -752,5 +915,140 @@ mod tests {
             secret
         ));
         assert!(!verify_local_auth_cookie(&headers, ""));
+    }
+
+    #[tokio::test]
+    async fn peer_direct_wall_blocks_browser_headers_disallowed_paths_and_enforces_jwt() {
+        use animus_core::profile::init_profile;
+        use animus_protocol::{Channel, ProfileConfig};
+        use axum::middleware;
+        use axum::routing::{get, post};
+        use axum::{Extension, Router};
+        use tempfile::tempdir;
+        use tower::ServiceExt;
+
+        use crate::crypto::DeviceIdentity;
+
+        let dir = tempdir().unwrap();
+        let spec = Channel::Dev.spec(dir.path());
+        init_profile(&spec, true).unwrap();
+        let state = DaemonState::new(spec, ProfileConfig::default(), None).unwrap();
+
+        let peer_identity = DeviceIdentity::ephemeral(Channel::Dev).unwrap();
+        let mut trusted = HashMap::new();
+        trusted.insert("peer-alpha".to_string(), peer_identity.verifying_key());
+        let peer_host = "192.168.50.10:17421";
+        let policy = Arc::new(PeerDirectSecurityConfig {
+            peer_bind_addr: Some(peer_host.to_string()),
+            trusted_peers: trusted,
+            expected_audience: Some(format!("http://{peer_host}")),
+            replay_cache: Arc::new(AsyncMutex::new(BoundedJtiReplayCache::new(64))),
+        });
+
+        let app = Router::new()
+            .route("/.well-known/agent.json", get(|| async { "card" }))
+            .route("/a2a", post(|body: String| async move { body }))
+            .route("/api/v1/mesh/dispatch", post(|| async { "ok" }))
+            .route("/api/v1/sessions", get(|| async { "sessions" }))
+            .layer(middleware::from_fn_with_state(
+                Arc::clone(&state),
+                security_and_trace_middleware,
+            ))
+            .layer(Extension(policy))
+            .with_state(state);
+
+        let browser_origin = Request::builder()
+            .method(Method::GET)
+            .uri("/.well-known/agent.json")
+            .header(header::HOST, peer_host)
+            .header(header::ORIGIN, "http://127.0.0.1:17420")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(browser_origin).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        let browser_sfs = Request::builder()
+            .method(Method::GET)
+            .uri("/.well-known/agent.json")
+            .header(header::HOST, peer_host)
+            .header(&HEADER_SEC_FETCH_SITE, "same-origin")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(browser_sfs).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        let card_ok = Request::builder()
+            .method(Method::GET)
+            .uri("/.well-known/agent.json")
+            .header(header::HOST, peer_host)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(card_ok).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let blocked_path = Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/sessions")
+            .header(header::HOST, peer_host)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(blocked_path).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        let body = r#"{"jsonrpc":"2.0","method":"message/send"}"#;
+        let missing_jwt = Request::builder()
+            .method(Method::POST)
+            .uri("/a2a")
+            .header(header::HOST, peer_host)
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.clone().oneshot(missing_jwt).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        let jwt = peer_identity
+            .sign_a2a_bearer_jwt(
+                "peer-alpha",
+                &format!("http://{peer_host}"),
+                body.as_bytes(),
+                60,
+            )
+            .unwrap();
+        let valid_req = Request::builder()
+            .method(Method::POST)
+            .uri("/a2a")
+            .header(header::HOST, peer_host)
+            .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.clone().oneshot(valid_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let replay_req = Request::builder()
+            .method(Method::POST)
+            .uri("/a2a")
+            .header(header::HOST, peer_host)
+            .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.clone().oneshot(replay_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        let tamper_jwt = peer_identity
+            .sign_a2a_bearer_jwt(
+                "peer-alpha",
+                &format!("http://{peer_host}"),
+                body.as_bytes(),
+                60,
+            )
+            .unwrap();
+        let tamper_req = Request::builder()
+            .method(Method::POST)
+            .uri("/a2a")
+            .header(header::HOST, peer_host)
+            .header(header::AUTHORIZATION, format!("Bearer {tamper_jwt}"))
+            .body(Body::from(r#"{"tampered":true}"#))
+            .unwrap();
+        let resp = app.oneshot(tamper_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 }

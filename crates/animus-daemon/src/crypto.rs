@@ -1,24 +1,29 @@
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use animus_core::fs_util::{ensure_private_dir, verify_private_file_mode, write_private_bytes};
 pub use animus_protocol::security::{
-    canonicalize_json_jcs, format_relay_auth_transcript, sha256_hex,
+    canonicalize_json_jcs, constant_time_eq, format_relay_auth_transcript, sha256_hex,
     ANIMUS_APPROVAL_ATTESTATION_DOMAIN as HUB_APPROVAL_ATTESTATION_DOMAIN,
 };
 pub use animus_protocol::{
     AgentCard, AgentCardSignature, Channel, HubApprovalAttestation, HubApprovalAttestationPayload,
 };
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::error::DaemonError;
 
 const MAX_KEY_FILE_BYTES: usize = 4096;
+pub const MAX_JWT_REPLAY_JTI_ENTRIES: usize = 4096;
+pub const JWT_CLOCK_SKEW_SECS: i64 = 30;
+const MAX_JWT_JTI_BYTES: usize = 128;
 
 pub fn sha256_b64url(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -218,9 +223,282 @@ impl DeviceIdentity {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct BoundedJtiReplayCache {
+    capacity: usize,
+    entries: HashMap<String, i64>,
+    order: VecDeque<String>,
+}
+
+impl Default for BoundedJtiReplayCache {
+    fn default() -> Self {
+        Self::new(MAX_JWT_REPLAY_JTI_ENTRIES)
+    }
+}
+
+impl BoundedJtiReplayCache {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn prune_expired(&mut self, now_ts: i64) {
+        self.entries
+            .retain(|_, exp| exp.saturating_add(JWT_CLOCK_SKEW_SECS) >= now_ts);
+        self.order.retain(|jti| self.entries.contains_key(jti));
+    }
+
+    pub fn check_and_insert(&mut self, jti: String, exp: i64, now_ts: i64) -> bool {
+        while let Some(front) = self.order.front() {
+            match self.entries.get(front) {
+                Some(&front_exp) if front_exp.saturating_add(JWT_CLOCK_SKEW_SECS) < now_ts => {
+                    if let Some(evicted) = self.order.pop_front() {
+                        self.entries.remove(&evicted);
+                    }
+                }
+                None => {
+                    self.order.pop_front();
+                }
+                _ => break,
+            }
+        }
+
+        if let Some(&existing_exp) = self.entries.get(&jti) {
+            if existing_exp.saturating_add(JWT_CLOCK_SKEW_SECS) >= now_ts {
+                return false;
+            }
+            self.entries.remove(&jti);
+        }
+
+        if self.entries.len() >= self.capacity {
+            self.prune_expired(now_ts);
+        }
+
+        while self.entries.len() >= self.capacity {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+
+        self.entries.insert(jti.clone(), exp);
+        self.order.push_back(jti);
+        true
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedA2aJwtClaims {
+    pub issuer: String,
+    pub peer_id: String,
+    pub audience: String,
+    pub iat: i64,
+    pub exp: i64,
+    pub jti: String,
+    pub b256: String,
+}
+
+#[derive(Deserialize)]
+struct JwtHeader {
+    alg: String,
+    #[serde(default)]
+    typ: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct JwtClaims {
+    iss: String,
+    aud: String,
+    iat: i64,
+    exp: i64,
+    jti: String,
+    b256: String,
+}
+
+fn normalize_audience(raw: &str) -> &str {
+    raw.trim().trim_end_matches('/')
+}
+
+fn resolve_trusted_peer_key<'a>(
+    issuer: &'a str,
+    trusted_peers: &'a HashMap<String, VerifyingKey>,
+) -> Option<(&'a str, &'a VerifyingKey)> {
+    if let Some(key) = trusted_peers.get(issuer) {
+        let peer_id = issuer.strip_prefix("harness:").unwrap_or(issuer);
+        return Some((peer_id, key));
+    }
+    let stripped = issuer.strip_prefix("harness:")?;
+    trusted_peers.get(stripped).map(|key| (stripped, key))
+}
+
+pub fn verify_a2a_bearer_jwt(
+    jwt: &str,
+    trusted_peers: &HashMap<String, VerifyingKey>,
+    expected_audience: &str,
+    raw_body: &[u8],
+    replay_cache: &mut BoundedJtiReplayCache,
+) -> Result<VerifiedA2aJwtClaims, DaemonError> {
+    verify_a2a_bearer_jwt_at(
+        jwt,
+        trusted_peers,
+        expected_audience,
+        raw_body,
+        replay_cache,
+        chrono::Utc::now().timestamp(),
+    )
+}
+
+pub fn verify_a2a_bearer_jwt_at(
+    jwt: &str,
+    trusted_peers: &HashMap<String, VerifyingKey>,
+    expected_audience: &str,
+    raw_body: &[u8],
+    replay_cache: &mut BoundedJtiReplayCache,
+    now_ts: i64,
+) -> Result<VerifiedA2aJwtClaims, DaemonError> {
+    let trimmed = jwt.trim();
+    let mut parts = trimmed.split('.');
+    let (Some(header_b64), Some(claims_b64), Some(sig_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(DaemonError::SecurityViolation(
+            "malformed peer JWT compact serialization".to_string(),
+        ));
+    };
+    if header_b64.is_empty() || claims_b64.is_empty() || sig_b64.is_empty() {
+        return Err(DaemonError::SecurityViolation(
+            "malformed peer JWT contains empty segment".to_string(),
+        ));
+    }
+
+    let header_bytes = URL_SAFE_NO_PAD.decode(header_b64).map_err(|_| {
+        DaemonError::SecurityViolation("invalid peer JWT header encoding".to_string())
+    })?;
+    let header: JwtHeader = serde_json::from_slice(&header_bytes)
+        .map_err(|_| DaemonError::SecurityViolation("invalid peer JWT header JSON".to_string()))?;
+    if header.alg != "EdDSA" {
+        return Err(DaemonError::SecurityViolation(format!(
+            "unsupported peer JWT alg '{}'; expected EdDSA",
+            header.alg
+        )));
+    }
+    if let Some(ref typ) = header.typ {
+        if !typ.eq_ignore_ascii_case("JWT") {
+            return Err(DaemonError::SecurityViolation(format!(
+                "unsupported peer JWT typ '{typ}'"
+            )));
+        }
+    }
+
+    let claims_bytes = URL_SAFE_NO_PAD.decode(claims_b64).map_err(|_| {
+        DaemonError::SecurityViolation("invalid peer JWT claims encoding".to_string())
+    })?;
+    let claims: JwtClaims = serde_json::from_slice(&claims_bytes)
+        .map_err(|_| DaemonError::SecurityViolation("invalid peer JWT claims JSON".to_string()))?;
+
+    let issuer = claims.iss.trim();
+    if issuer.is_empty() {
+        return Err(DaemonError::SecurityViolation(
+            "peer JWT missing issuer".to_string(),
+        ));
+    }
+    let Some((peer_id, verifying_key)) = resolve_trusted_peer_key(issuer, trusted_peers) else {
+        return Err(DaemonError::SecurityViolation(format!(
+            "untrusted peer JWT issuer '{issuer}'"
+        )));
+    };
+
+    let signing_input = format!("{header_b64}.{claims_b64}");
+    let sig_valid = verify_ed25519_b64url(verifying_key, signing_input.as_bytes(), sig_b64)
+        .map_err(|_| DaemonError::SecurityViolation("malformed peer JWT signature".to_string()))?;
+    if !sig_valid {
+        return Err(DaemonError::SecurityViolation(
+            "invalid peer JWT Ed25519 signature".to_string(),
+        ));
+    }
+
+    let expected_aud = normalize_audience(expected_audience);
+    let actual_aud = normalize_audience(&claims.aud);
+    if expected_aud.is_empty() || actual_aud != expected_aud {
+        return Err(DaemonError::SecurityViolation(format!(
+            "peer JWT audience mismatch: got '{}', expected '{expected_aud}'",
+            claims.aud
+        )));
+    }
+
+    if claims.exp <= claims.iat {
+        return Err(DaemonError::SecurityViolation(
+            "peer JWT exp must be greater than iat".to_string(),
+        ));
+    }
+    if claims.iat > now_ts.saturating_add(JWT_CLOCK_SKEW_SECS) {
+        return Err(DaemonError::SecurityViolation(
+            "peer JWT iat is too far in the future".to_string(),
+        ));
+    }
+    if now_ts > claims.exp.saturating_add(JWT_CLOCK_SKEW_SECS) {
+        return Err(DaemonError::SecurityViolation(
+            "peer JWT has expired".to_string(),
+        ));
+    }
+
+    let expected_b256_b64 = sha256_b64url(raw_body);
+    let expected_b256_hex = sha256_hex(raw_body);
+    let b256_trimmed = claims.b256.trim();
+    let digest_ok = constant_time_eq(b256_trimmed.as_bytes(), expected_b256_b64.as_bytes())
+        || constant_time_eq(b256_trimmed.as_bytes(), expected_b256_hex.as_bytes());
+    if !digest_ok {
+        return Err(DaemonError::SecurityViolation(
+            "peer JWT body digest b256 mismatch".to_string(),
+        ));
+    }
+
+    let jti_trimmed = claims.jti.trim();
+    if jti_trimmed.is_empty()
+        || jti_trimmed.len() > MAX_JWT_JTI_BYTES
+        || jti_trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(DaemonError::SecurityViolation(
+            "peer JWT jti is missing or malformed".to_string(),
+        ));
+    }
+    if !replay_cache.check_and_insert(jti_trimmed.to_string(), claims.exp, now_ts) {
+        return Err(DaemonError::SecurityViolation(
+            "peer JWT jti replay detected".to_string(),
+        ));
+    }
+
+    Ok(VerifiedA2aJwtClaims {
+        issuer: issuer.to_string(),
+        peer_id: peer_id.to_string(),
+        audience: actual_aud.to_string(),
+        iat: claims.iat,
+        exp: claims.exp,
+        jti: jti_trimmed.to_string(),
+        b256: b256_trimmed.to_string(),
+    })
+}
+
 pub fn decode_verifying_key_b64url(pubkey_b64: &str) -> Result<VerifyingKey, DaemonError> {
+    let trimmed = pubkey_b64.trim();
     let bytes = URL_SAFE_NO_PAD
-        .decode(pubkey_b64.trim())
+        .decode(trimmed)
+        .or_else(|_| URL_SAFE.decode(trimmed))
+        .or_else(|_| STANDARD.decode(trimmed))
+        .or_else(|_| STANDARD_NO_PAD.decode(trimmed))
         .map_err(|e| DaemonError::Crypto(format!("invalid base64url public key: {e}")))?;
     let arr: [u8; 32] = bytes
         .try_into()
@@ -303,6 +581,122 @@ mod tests {
     };
 
     use super::*;
+
+    fn forge_custom_jwt(
+        signer: &DeviceIdentity,
+        header: serde_json::Value,
+        claims: serde_json::Value,
+    ) -> String {
+        let header_b64 = URL_SAFE_NO_PAD.encode(canonicalize_json_jcs(&header));
+        let claims_b64 = URL_SAFE_NO_PAD.encode(canonicalize_json_jcs(&claims));
+        let signing_input = format!("{header_b64}.{claims_b64}");
+        let sig_b64 = signer.sign_b64url(signing_input.as_bytes());
+        format!("{signing_input}.{sig_b64}")
+    }
+
+    #[test]
+    fn verify_a2a_bearer_jwt_accepts_valid_and_blocks_replay_tamper_expiry_and_forgery() {
+        let peer_id = DeviceIdentity::ephemeral(Channel::Stable).unwrap();
+        let attacker_id = DeviceIdentity::ephemeral(Channel::Stable).unwrap();
+        let mut trusted = HashMap::new();
+        trusted.insert("peer-alpha".to_string(), peer_id.verifying_key());
+
+        let mut cache = BoundedJtiReplayCache::new(4096);
+        let audience = "http://192.168.1.20:17421";
+        let body = br#"{"jsonrpc":"2.0","method":"message/send"}"#;
+
+        let jwt = peer_id
+            .sign_a2a_bearer_jwt("peer-alpha", audience, body, 60)
+            .unwrap();
+        let verified = verify_a2a_bearer_jwt(&jwt, &trusted, audience, body, &mut cache).unwrap();
+        assert_eq!(verified.peer_id, "peer-alpha");
+        assert_eq!(verified.issuer, "harness:peer-alpha");
+        assert_eq!(verified.audience, audience);
+
+        let replay_err =
+            verify_a2a_bearer_jwt(&jwt, &trusted, audience, body, &mut cache).unwrap_err();
+        assert!(replay_err.to_string().contains("replay"));
+
+        let jwt_tamper = peer_id
+            .sign_a2a_bearer_jwt("peer-alpha", audience, body, 60)
+            .unwrap();
+        let tamper_err = verify_a2a_bearer_jwt(
+            &jwt_tamper,
+            &trusted,
+            audience,
+            br#"{"jsonrpc":"2.0","method":"tampered"}"#,
+            &mut cache,
+        )
+        .unwrap_err();
+        assert!(tamper_err.to_string().contains("b256"));
+
+        let forged = attacker_id
+            .sign_a2a_bearer_jwt("peer-alpha", audience, body, 60)
+            .unwrap();
+        let forged_err =
+            verify_a2a_bearer_jwt(&forged, &trusted, audience, body, &mut cache).unwrap_err();
+        assert!(forged_err.to_string().contains("signature"));
+
+        let now = chrono::Utc::now().timestamp();
+        let expired = forge_custom_jwt(
+            &peer_id,
+            serde_json::json!({"alg": "EdDSA", "typ": "JWT"}),
+            serde_json::json!({
+                "iss": "harness:peer-alpha",
+                "aud": audience,
+                "iat": now - 300,
+                "exp": now - 120,
+                "jti": "jti-expired-1",
+                "b256": sha256_b64url(body),
+            }),
+        );
+        let expired_err =
+            verify_a2a_bearer_jwt_at(&expired, &trusted, audience, body, &mut cache, now)
+                .unwrap_err();
+        assert!(expired_err.to_string().contains("expired"));
+
+        let bad_alg = forge_custom_jwt(
+            &peer_id,
+            serde_json::json!({"alg": "HS256", "typ": "JWT"}),
+            serde_json::json!({
+                "iss": "harness:peer-alpha",
+                "aud": audience,
+                "iat": now,
+                "exp": now + 60,
+                "jti": "jti-bad-alg-1",
+                "b256": sha256_b64url(body),
+            }),
+        );
+        assert!(
+            verify_a2a_bearer_jwt_at(&bad_alg, &trusted, audience, body, &mut cache, now).is_err()
+        );
+
+        let wrong_aud = peer_id
+            .sign_a2a_bearer_jwt("peer-alpha", "http://192.168.1.99:17421", body, 60)
+            .unwrap();
+        assert!(verify_a2a_bearer_jwt(&wrong_aud, &trusted, audience, body, &mut cache).is_err());
+    }
+
+    #[test]
+    fn bounded_jti_replay_cache_enforces_fifo_capacity_and_expiration() {
+        let mut cache = BoundedJtiReplayCache::new(3);
+        let now = 1_700_000_000;
+        assert!(cache.check_and_insert("j1".to_string(), now + 10, now));
+        assert!(cache.check_and_insert("j2".to_string(), now + 100, now));
+        assert!(cache.check_and_insert("j3".to_string(), now + 100, now));
+        assert_eq!(cache.len(), 3);
+        assert!(!cache.check_and_insert("j2".to_string(), now + 100, now));
+
+        assert!(cache.check_and_insert("j4".to_string(), now + 100, now));
+        assert_eq!(cache.len(), 3);
+        assert!(cache.check_and_insert("j1".to_string(), now + 100, now));
+
+        assert!(cache.check_and_insert(
+            "j4".to_string(),
+            now + 500,
+            now + 100 + JWT_CLOCK_SKEW_SECS + 1
+        ));
+    }
 
     #[test]
     fn load_or_generate_rejects_oversized_key_file() {
