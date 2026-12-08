@@ -3,14 +3,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::error::CoreError;
 use crate::secret_proxy::apply_scrubbed_tokio_env;
 
-/// Compact summary of a registered Data-Plane MCP server (zero full tool schemas).
+pub const MAX_SCRIPT_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerSummary {
     pub name: String,
@@ -19,7 +20,6 @@ pub struct McpServerSummary {
     pub tool_count: usize,
 }
 
-/// On-demand Data-Plane tool descriptor returned only when a caller requests `tools <server>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DataPlaneToolDescriptor {
     pub name: String,
@@ -27,14 +27,12 @@ pub struct DataPlaneToolDescriptor {
     pub input_schema: serde_json::Value,
 }
 
-/// Raw execution result produced by a Data-Plane MCP backend prior to spill/truncation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpRawCallOutput {
     pub ok: bool,
     pub output: String,
 }
 
-/// Pluggable backend for a single Data-Plane MCP server (external bridge, builtin, or self-evolved).
 #[async_trait]
 pub trait McpToolBackend: Send + Sync {
     fn summary(&self) -> McpServerSummary;
@@ -46,8 +44,6 @@ pub trait McpToolBackend: Send + Sync {
     ) -> Result<McpRawCallOutput, CoreError>;
 }
 
-/// Declarative script/command tool definition loadable from `<profile_dir>/mcp_servers.toml`
-/// or synthesized by Harness² self-evolution (`c7` scripts).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScriptToolSpec {
     pub name: String,
@@ -65,7 +61,6 @@ fn default_script_timeout_secs() -> u64 {
     30
 }
 
-/// Declarative Data-Plane MCP server configuration (loaded out-of-repo from `mcp_servers.toml`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScriptServerConfig {
     pub name: String,
@@ -74,15 +69,12 @@ pub struct ScriptServerConfig {
     pub tools: Vec<ScriptToolSpec>,
 }
 
-/// Root document for `<profile_dir>/mcp_servers.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct McpServersFile {
     #[serde(default)]
     pub servers: Vec<ScriptServerConfig>,
 }
 
-/// Executes declarative/self-evolved command tools under `SCRUB_ENV`, passing JSON arguments on
-/// stdin and capturing stdout/stderr safely with a timeout.
 #[derive(Debug, Clone)]
 pub struct ScriptMcpBackend {
     config: ScriptServerConfig,
@@ -92,6 +84,31 @@ impl ScriptMcpBackend {
     pub fn new(config: ScriptServerConfig) -> Self {
         Self { config }
     }
+}
+
+async fn read_bounded_pipe<R: AsyncRead + Unpin>(
+    pipe: Option<R>,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), std::io::Error> {
+    let Some(reader) = pipe else {
+        return Ok((Vec::new(), false));
+    };
+    let mut buf = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    reader.take(limit).read_to_end(&mut buf).await?;
+    let truncated = buf.len() > max_bytes;
+    if truncated {
+        buf.truncate(max_bytes);
+    }
+    Ok((buf, truncated))
+}
+
+fn decode_bounded_output(bytes: &[u8], truncated: bool, max_bytes: usize) -> String {
+    let mut text = String::from_utf8_lossy(bytes).into_owned();
+    if truncated {
+        text.push_str(&format!("\n[truncated after {max_bytes} bytes]"));
+    }
+    text
 }
 
 #[async_trait]
@@ -139,11 +156,14 @@ impl McpToolBackend for ScriptMcpBackend {
                 ))
             })?;
 
+        let payload = serde_json::to_vec(&arguments)?;
+
         let mut cmd = Command::new(&spec.command);
         cmd.args(&spec.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         apply_scrubbed_tokio_env(&mut cmd, &[]);
 
         let mut child = cmd.spawn().map_err(|e| {
@@ -153,27 +173,39 @@ impl McpToolBackend for ScriptMcpBackend {
             ))
         })?;
 
-        if let Some(mut stdin) = child.stdin.take() {
-            let payload = serde_json::to_vec(&arguments)?;
-            let _ = stdin.write_all(&payload).await;
-            let _ = stdin.shutdown().await;
-        }
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
 
-        let output = timeout(
-            Duration::from_secs(spec.timeout_secs.max(1)),
-            child.wait_with_output(),
-        )
-        .await
-        .map_err(|_| {
-            CoreError::McpError(format!(
-                "tool '{}' timed out after {}s",
-                spec.name, spec.timeout_secs
-            ))
-        })?
-        .map_err(CoreError::Io)?;
+        let (status, (stdout_bytes, stdout_truncated), (stderr_bytes, stderr_truncated)) =
+            timeout(Duration::from_secs(spec.timeout_secs.max(1)), async move {
+                let write_stdin = async move {
+                    if let Some(mut stdin) = stdin {
+                        let _ = stdin.write_all(&payload).await;
+                        let _ = stdin.shutdown().await;
+                    }
+                    Ok::<(), std::io::Error>(())
+                };
+                let read_stdout = read_bounded_pipe(stdout, MAX_SCRIPT_OUTPUT_BYTES);
+                let read_stderr = read_bounded_pipe(stderr, MAX_SCRIPT_OUTPUT_BYTES);
 
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+                let (_, out, err) = tokio::try_join!(write_stdin, read_stdout, read_stderr)?;
+                let status = child.wait().await?;
+                Ok::<_, std::io::Error>((status, out, err))
+            })
+            .await
+            .map_err(|_| {
+                CoreError::McpError(format!(
+                    "tool '{}' timed out after {}s",
+                    spec.name, spec.timeout_secs
+                ))
+            })?
+            .map_err(CoreError::Io)?;
+
+        let stdout =
+            decode_bounded_output(&stdout_bytes, stdout_truncated, MAX_SCRIPT_OUTPUT_BYTES);
+        let stderr =
+            decode_bounded_output(&stderr_bytes, stderr_truncated, MAX_SCRIPT_OUTPUT_BYTES);
         let combined = if stderr.trim().is_empty() {
             stdout
         } else if stdout.trim().is_empty() {
@@ -183,8 +215,71 @@ impl McpToolBackend for ScriptMcpBackend {
         };
 
         Ok(McpRawCallOutput {
-            ok: output.status.success(),
+            ok: status.success(),
             output: combined,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn script_backend_truncates_oversized_output_without_oom() {
+        let backend = ScriptMcpBackend::new(ScriptServerConfig {
+            name: "flood".to_string(),
+            description: "bounded output test".to_string(),
+            tools: vec![ScriptToolSpec {
+                name: "emit_large".to_string(),
+                description: "emits more than MAX_SCRIPT_OUTPUT_BYTES".to_string(),
+                command: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    "head -c 4500000 /dev/zero | tr '\\0' 'x'".to_string(),
+                ],
+                input_schema: serde_json::json!({"type": "object"}),
+                timeout_secs: 10,
+            }],
+        });
+
+        let result = backend
+            .call_tool("emit_large", serde_json::json!({}))
+            .await
+            .unwrap();
+        let marker = format!("[truncated after {MAX_SCRIPT_OUTPUT_BYTES} bytes]");
+        assert!(result.output.contains(&marker));
+        assert!(result.output.len() <= MAX_SCRIPT_OUTPUT_BYTES + marker.len() + 4);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn script_backend_timeout_cancels_without_hanging() {
+        let backend = ScriptMcpBackend::new(ScriptServerConfig {
+            name: "slow".to_string(),
+            description: "timeout test".to_string(),
+            tools: vec![ScriptToolSpec {
+                name: "sleep_forever".to_string(),
+                description: "sleeps past timeout".to_string(),
+                command: "/bin/sh".to_string(),
+                args: vec!["-c".to_string(), "exec sleep 30".to_string()],
+                input_schema: serde_json::json!({"type": "object"}),
+                timeout_secs: 1,
+            }],
+        });
+
+        let started = Instant::now();
+        let err = backend
+            .call_tool("sleep_forever", serde_json::json!({"k": "v"}))
+            .await
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        match err {
+            CoreError::McpError(msg) => assert!(msg.contains("timed out")),
+            other => panic!("expected timeout McpError, got {other:?}"),
+        }
     }
 }
