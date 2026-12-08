@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,72 @@ use crate::error::CoreError;
 use crate::fs_util::{canonical_or_lexical, write_private_file};
 
 pub const MAX_SKILL_FILE_BYTES: u64 = 512 * 1024;
+const MAX_TRUST_GATE_BYTES: u64 = 256 * 1024;
+const MAX_SCANNED_SKILLS: usize = 1024;
+
+fn reject_symlink_path(path: &Path) -> Result<(), CoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(CoreError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("refusing symlink at '{}'", path.display()),
+        ))),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(CoreError::Io(err)),
+    }
+}
+
+fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<String, CoreError> {
+    let link_meta = fs::symlink_metadata(path)?;
+    if link_meta.file_type().is_symlink() {
+        return Err(CoreError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("refusing symlink at '{}'", path.display()),
+        )));
+    }
+    if !link_meta.file_type().is_file() {
+        return Err(CoreError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("path '{}' is not a regular file", path.display()),
+        )));
+    }
+    let file = fs::File::open(path)?;
+    let handle_meta = file.metadata()?;
+    if !handle_meta.file_type().is_file() {
+        return Err(CoreError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("path '{}' is not a regular file", path.display()),
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (handle_meta.dev(), handle_meta.ino()) != (link_meta.dev(), link_meta.ino()) {
+            return Err(CoreError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("file identity changed while opening '{}'", path.display()),
+            )));
+        }
+    }
+    let mut buf = Vec::new();
+    io::Read::take(file, max_bytes.saturating_add(1)).read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(CoreError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "file '{}' exceeds maximum size of {} bytes",
+                path.display(),
+                max_bytes
+            ),
+        )));
+    }
+    String::from_utf8(buf).map_err(|err| {
+        CoreError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file '{}' is not valid UTF-8: {}", path.display(), err),
+        ))
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct DirectoryTrustGate {
@@ -21,11 +87,13 @@ pub struct DirectoryTrustGate {
 impl DirectoryTrustGate {
     pub fn load(store_path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let store_path = store_path.as_ref().to_path_buf();
-        let trusted = if store_path.exists() {
-            let raw = fs::read_to_string(&store_path)?;
-            serde_json::from_str(&raw)?
-        } else {
-            BTreeSet::new()
+        let trusted = match fs::symlink_metadata(&store_path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
+            Ok(_) => {
+                let raw = read_regular_file_bounded(&store_path, MAX_TRUST_GATE_BYTES)?;
+                serde_json::from_str(&raw)?
+            }
+            Err(err) => return Err(CoreError::Io(err)),
         };
         Ok(Self {
             store_path,
@@ -67,6 +135,7 @@ impl DirectoryTrustGate {
     }
 
     fn save(&self) -> Result<(), CoreError> {
+        reject_symlink_path(&self.store_path)?;
         let json = serde_json::to_string_pretty(&self.trusted)?;
         write_private_file(&self.store_path, &json)
     }
@@ -188,24 +257,7 @@ pub fn read_skill_section(
     heading: &str,
 ) -> Result<Option<String>, CoreError> {
     let path = skill_path.as_ref();
-    let meta = fs::metadata(path)?;
-    if !meta.is_file() {
-        return Err(CoreError::Io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("skill path '{}' is not a regular file", path.display()),
-        )));
-    }
-    if meta.len() > MAX_SKILL_FILE_BYTES {
-        return Err(CoreError::Io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "skill file '{}' exceeds maximum size of {} bytes",
-                path.display(),
-                MAX_SKILL_FILE_BYTES
-            ),
-        )));
-    }
-    let raw = fs::read_to_string(path)?;
+    let raw = read_regular_file_bounded(path, MAX_SKILL_FILE_BYTES)?;
     let target = heading.trim().to_ascii_lowercase();
     let mut capturing = false;
     let mut section_level = 0usize;
@@ -248,15 +300,24 @@ fn collect_skill_files(
     visited: &mut HashSet<PathBuf>,
     out: &mut Vec<SkillFrontMatter>,
 ) -> Result<(), CoreError> {
+    if out.len() >= MAX_SCANNED_SKILLS {
+        return Ok(());
+    }
     let dir_canon = canonical_or_lexical(dir);
     if !dir_canon.starts_with(root_canon) || !visited.insert(dir_canon) {
         return Ok(());
     }
     for entry in fs::read_dir(dir)? {
+        if out.len() >= MAX_SCANNED_SKILLS {
+            break;
+        }
         let path = entry?.path();
-        let Ok(meta) = fs::metadata(&path) else {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let target_canon = canonical_or_lexical(&path);
         if !target_canon.starts_with(root_canon) {
             continue;
@@ -269,10 +330,9 @@ fn collect_skill_files(
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n == "SKILL.md")
         {
-            if meta.len() > MAX_SKILL_FILE_BYTES {
+            let Ok(raw) = read_regular_file_bounded(&path, MAX_SKILL_FILE_BYTES) else {
                 continue;
-            }
-            let raw = fs::read_to_string(&path)?;
+            };
             if let Some(fm) = parse_skill_front_matter(&raw, &path) {
                 out.push(fm);
             }
@@ -307,4 +367,120 @@ fn parse_inline_yaml_list(raw: &str) -> Vec<String> {
         .map(unquote_yaml)
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trust_gate_load_rejects_oversized_store() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store_path = dir.path().join("trust.json");
+        let oversized = vec![b' '; (MAX_TRUST_GATE_BYTES as usize) + 1];
+        fs::write(&store_path, oversized)?;
+        let res = DirectoryTrustGate::load(&store_path);
+        assert!(matches!(
+            res,
+            Err(CoreError::Io(ref err)) if err.kind() == io::ErrorKind::InvalidData
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trust_gate_load_rejects_symlink_store() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("target.json");
+        fs::write(&target, "[]")?;
+        let link = dir.path().join("trust.json");
+        std::os::unix::fs::symlink(&target, &link)?;
+        let res = DirectoryTrustGate::load(&link);
+        assert!(matches!(
+            res,
+            Err(CoreError::Io(ref err)) if err.kind() == io::ErrorKind::InvalidData
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trust_gate_save_rejects_symlink_store() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("target.json");
+        fs::write(&target, "[]")?;
+        let link = dir.path().join("trust.json");
+        let mut gate = DirectoryTrustGate::load(&link)?;
+        std::os::unix::fs::symlink(&target, &link)?;
+        let res = gate.trust(dir.path());
+        assert!(matches!(
+            res,
+            Err(CoreError::Io(ref err)) if err.kind() == io::ErrorKind::InvalidData
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn read_skill_section_rejects_oversized_file() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let skill_path = dir.path().join("SKILL.md");
+        let mut content = String::from("# Usage\n");
+        content.push_str(&"a".repeat((MAX_SKILL_FILE_BYTES as usize) + 1));
+        fs::write(&skill_path, content)?;
+        let res = read_skill_section(&skill_path, "Usage");
+        assert!(matches!(
+            res,
+            Err(CoreError::Io(ref err)) if err.kind() == io::ErrorKind::InvalidData
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_skill_section_rejects_symlink_file() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("real.md");
+        fs::write(&target, "# Usage\nHello\n")?;
+        let link = dir.path().join("SKILL.md");
+        std::os::unix::fs::symlink(&target, &link)?;
+        let res = read_skill_section(&link, "Usage");
+        assert!(matches!(
+            res,
+            Err(CoreError::Io(ref err)) if err.kind() == io::ErrorKind::InvalidData
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_trusted_skills_skips_symlink_skill_md() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store_path = dir.path().join("trust.json");
+        let skills_root = dir.path().join("skills");
+        let valid_dir = skills_root.join("valid");
+        let link_dir = skills_root.join("linked");
+        fs::create_dir_all(&valid_dir)?;
+        fs::create_dir_all(&link_dir)?;
+
+        let valid_skill = valid_dir.join("SKILL.md");
+        fs::write(
+            &valid_skill,
+            "---\nname: valid-skill\ndescription: A valid skill\n---\n# Usage\n",
+        )?;
+
+        let outside = dir.path().join("outside.md");
+        fs::write(
+            &outside,
+            "---\nname: linked-skill\ndescription: Should be skipped\n---\n# Usage\n",
+        )?;
+        let symlink_skill = link_dir.join("SKILL.md");
+        std::os::unix::fs::symlink(&outside, &symlink_skill)?;
+
+        let mut gate = DirectoryTrustGate::load(&store_path)?;
+        gate.trust(&skills_root)?;
+        let scanned = scan_trusted_skills(&skills_root, &gate)?;
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].name, "valid-skill");
+        Ok(())
+    }
 }
