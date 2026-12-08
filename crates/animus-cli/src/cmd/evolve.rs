@@ -1,8 +1,4 @@
-//! `animus evolve` subcommand (local Harness² dual-speed self-evolution governance and
-//! autonomous self-critique / self-PR loop).
-
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use animus_core::evolution::{EvolutionEngine, ProposalStatus};
 use animus_core::gene_store::GeneStore;
@@ -13,9 +9,66 @@ use animus_protocol::{
     AcpProviderKind, ChannelSpec, SelfImproveRequest, SelfImproveResponse,
     DEFAULT_SELF_IMPROVE_MAX_DEFECTS,
 };
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use chrono::{Duration as ChronoDuration, Utc};
 use clap::{Args, Subcommand, ValueEnum};
+use tokio::io::AsyncReadExt;
+
+pub const MAX_ARCH_CHECK_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+
+async fn read_regular_text_bounded(path: &Path, max_bytes: usize) -> Result<String> {
+    let link_meta = tokio::fs::symlink_metadata(path)
+        .await
+        .with_context(|| format!("failed to inspect metadata for {}", path.display()))?;
+    let link_type = link_meta.file_type();
+    if link_type.is_symlink() {
+        bail!("refusing to read symlinked file: {}", path.display());
+    }
+    if !link_type.is_file() {
+        bail!("refusing to read non-regular file: {}", path.display());
+    }
+
+    let file = tokio::fs::File::open(path)
+        .await
+        .with_context(|| format!("failed to open file {}", path.display()))?;
+    let open_meta = file
+        .metadata()
+        .await
+        .with_context(|| format!("failed to inspect open file handle {}", path.display()))?;
+    if !open_meta.file_type().is_file() {
+        bail!(
+            "refusing to read non-regular open file handle: {}",
+            path.display()
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (link_meta.dev(), link_meta.ino()) != (open_meta.dev(), open_meta.ino()) {
+            bail!(
+                "file identity changed during open (TOCTOU detected): {}",
+                path.display()
+            );
+        }
+    }
+
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .await
+        .with_context(|| format!("failed to read file {}", path.display()))?;
+    if buf.len() > max_bytes {
+        bail!(
+            "file {} exceeds maximum allowed size of {} bytes",
+            path.display(),
+            max_bytes
+        );
+    }
+
+    String::from_utf8(buf).with_context(|| format!("file {} is not valid UTF-8", path.display()))
+}
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum ProposalStatusArg {
@@ -42,43 +95,32 @@ impl From<ProposalStatusArg> for ProposalStatus {
 
 #[derive(Debug, Args)]
 pub struct SelfImproveArgs {
-    /// Preview diagnosis and planned branch without mutating git or opening PRs (fail-safe default).
     #[arg(long, default_value_t = false)]
     pub dry_run: bool,
-    /// Automatically push and open a pull request after all 4 verification gates pass.
     #[arg(long, default_value_t = false)]
     pub auto_pr: bool,
-    /// Execute live isolated worktree patching and 4-layer gate verification without opening a PR.
     #[arg(long, default_value_t = false)]
     pub apply: bool,
-    /// ACP provider used for headless patching (`antigravity`, `claude-code`, `codex`, `pi`, `opencode`, `custom`).
     #[arg(long, default_value = "antigravity")]
     pub provider: String,
-    /// Maximum number of top-ranked defects to process in this cycle.
     #[arg(long, default_value_t = DEFAULT_SELF_IMPROVE_MAX_DEFECTS)]
     pub max_defects: usize,
-    /// Optional explicit defect ID to target.
     #[arg(long)]
     pub target_defect: Option<String>,
-    /// Optional workspace repository root (defaults to current working directory).
     #[arg(long)]
     pub workspace: Option<PathBuf>,
-    /// Optional transcript.jsonl log file(s) to scan for failures and timeouts.
     #[arg(long = "transcript")]
     pub transcripts: Vec<PathBuf>,
-    /// Optional path to captured `scripts/arch-check.sh` diagnostic output.
     #[arg(long)]
     pub arch_check_output: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum EvolveCommand {
-    /// List self-evolution proposals and current RevertTelemetry summary.
     List {
         #[arg(long, value_enum)]
         status: Option<ProposalStatusArg>,
     },
-    /// Approve a pending Guarded proposal (verifies attribution verdict and optional `diff_sha256`).
     Approve {
         proposal_id: String,
         #[arg(long)]
@@ -88,7 +130,6 @@ pub enum EvolveCommand {
         #[arg(long)]
         note: Option<String>,
     },
-    /// Reject a pending proposal with an operator rationale.
     Reject {
         proposal_id: String,
         #[arg(long, default_value = "rejected by operator")]
@@ -96,20 +137,15 @@ pub enum EvolveCommand {
         #[arg(long, default_value = "operator")]
         by: String,
     },
-    /// Execute Polish & Prune to retire expired Kill Date or high-revert-rate experimental proposals.
     Prune {
-        /// Optional simulation offset in days for testing Kill Date expiration.
         #[arg(long, default_value_t = 0)]
         days_offset: i64,
     },
-    /// Atomically roll back the Harness² CAS gene store to its parent or specified SHA-256 hash.
     Rollback {
         #[arg(long)]
         target: Option<String>,
     },
-    /// Run autonomous self-critique -> isolated worktree patching -> 4-layer gate verification -> self-PR.
     SelfImprove(SelfImproveArgs),
-    /// List persisted autonomous self-PR execution runs and verification gate summaries.
     Runs,
 }
 
@@ -229,7 +265,9 @@ pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Resul
                 target_defect_id: args.target_defect,
             };
             let arch_output = match args.arch_check_output {
-                Some(ref p) => Some(fs::read_to_string(p)?),
+                Some(ref p) => {
+                    Some(read_regular_text_bounded(p, MAX_ARCH_CHECK_OUTPUT_BYTES).await?)
+                }
                 None => None,
             };
             let workspace_root = match args.workspace {
@@ -297,4 +335,51 @@ pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_regular_text_bounded_reads_valid_small_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file_path = dir.path().join("arch-check.txt");
+        tokio::fs::write(&file_path, "gate 1 ok\ngate 2 ok\n").await?;
+
+        let content = read_regular_text_bounded(&file_path, 128).await?;
+        assert_eq!(content, "gate 1 ok\ngate 2 ok\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_regular_text_bounded_rejects_oversized_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file_path = dir.path().join("oversized.txt");
+        tokio::fs::write(&file_path, vec![b'a'; 65]).await?;
+
+        let err = read_regular_text_bounded(&file_path, 64)
+            .await
+            .err()
+            .context("expected oversized file to be rejected")?;
+        assert!(err.to_string().contains("exceeds maximum allowed size"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_regular_text_bounded_rejects_symlink() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let target_path = dir.path().join("target.txt");
+        let link_path = dir.path().join("link.txt");
+        tokio::fs::write(&target_path, "secret").await?;
+        tokio::fs::symlink(&target_path, &link_path).await?;
+
+        let err = read_regular_text_bounded(&link_path, 64)
+            .await
+            .err()
+            .context("expected symlink to be rejected")?;
+        assert!(err.to_string().contains("symlink"));
+        Ok(())
+    }
 }
