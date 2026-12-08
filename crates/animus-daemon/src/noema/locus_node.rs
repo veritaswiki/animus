@@ -30,6 +30,7 @@ use crate::error::DaemonError;
 use crate::security_mw::MAX_HTTP_BODY_BYTES;
 
 pub const MAX_ACTIVE_NSRP_SESSIONS: usize = 256;
+const MAX_LOCUS_ID_SEGMENT_BYTES: usize = 128;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -217,10 +218,11 @@ impl LocusNodeRuntime {
         parent_profile_dir: &Path,
         channel: Channel,
     ) -> Result<Arc<Self>, DaemonError> {
+        let safe_locus_id = validate_locus_id_segment(&init.locus_id)?;
         let locus_profile = parent_profile_dir
             .join("noema")
             .join("loci")
-            .join(&init.locus_id);
+            .join(safe_locus_id);
         ensure_outside_repo(&locus_profile, None)?;
         ensure_private_dir(&locus_profile)?;
         let run_dir = locus_profile.join("run");
@@ -590,6 +592,24 @@ impl LocusNodeRuntime {
     }
 }
 
+fn validate_locus_id_segment(locus_id: &str) -> Result<&str, DaemonError> {
+    if locus_id.is_empty()
+        || locus_id.len() > MAX_LOCUS_ID_SEGMENT_BYTES
+        || matches!(locus_id, "." | "..")
+        || locus_id.contains(['/', '\\', '%'])
+        || locus_id.chars().any(char::is_control)
+    {
+        return Err(DaemonError::BadRequest(format!(
+            "invalid locus_id path segment: '{locus_id}'"
+        )));
+    }
+    Ok(locus_id)
+}
+
+fn is_safe_signal_pid(pid: u32) -> bool {
+    pid > 1 && pid <= i32::MAX as u32
+}
+
 fn build_locus_router(node: Arc<LocusNodeRuntime>) -> Router {
     Router::new()
         .route("/health", get(locus_get_health))
@@ -681,8 +701,12 @@ fn resolve_daemon_executable() -> Result<(PathBuf, bool), DaemonError> {
 
 #[cfg(unix)]
 async fn send_sigterm_safe(pid: u32) {
+    if !is_safe_signal_pid(pid) {
+        return;
+    }
     let mut cmd = Command::new("kill");
     cmd.arg("-TERM")
+        .arg("--")
         .arg(pid.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -692,7 +716,9 @@ async fn send_sigterm_safe(pid: u32) {
 }
 
 #[cfg(not(unix))]
-async fn send_sigterm_safe(_pid: u32) {}
+async fn send_sigterm_safe(pid: u32) {
+    let _ = is_safe_signal_pid(pid);
+}
 
 pub(crate) fn map_noema_auth_error(err: animus_core::CoreError) -> DaemonError {
     match err {
@@ -712,7 +738,11 @@ mod tests {
     use animus_protocol::{Channel, ChannelSpec};
     use chrono::Utc;
 
-    use super::{LocusNodeRuntime, MAX_ACTIVE_NSRP_SESSIONS};
+    use super::{
+        is_safe_signal_pid, validate_locus_id_segment, LocusNodeRuntime, MAX_ACTIVE_NSRP_SESSIONS,
+        MAX_LOCUS_ID_SEGMENT_BYTES,
+    };
+    use crate::error::DaemonError;
     use crate::state::DaemonState;
 
     fn establish_test_session(node: &LocusNodeRuntime, session_id: &str) -> NoemaRatchetSession {
@@ -749,6 +779,51 @@ mod tests {
         )
         .unwrap();
         initiator.complete_handshake(&ack, &now).unwrap()
+    }
+
+    #[test]
+    fn validate_locus_id_segment_rejects_traversal_and_control_chars() {
+        let oversized = "a".repeat(MAX_LOCUS_ID_SEGMENT_BYTES + 1);
+        let invalid_cases = [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "locus%2e%2e",
+            "locus\0id",
+            "locus\nid",
+            "locus\tid",
+            oversized.as_str(),
+        ];
+
+        for candidate in invalid_cases {
+            let err = validate_locus_id_segment(candidate).unwrap_err();
+            assert!(
+                matches!(err, DaemonError::BadRequest(_)),
+                "expected BadRequest for {candidate:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_locus_id_segment_accepts_safe_identifiers() {
+        let max_len = "z".repeat(MAX_LOCUS_ID_SEGMENT_BYTES);
+        for candidate in ["locus-prime-01", "locus_child.2", max_len.as_str()] {
+            assert_eq!(validate_locus_id_segment(candidate).unwrap(), candidate);
+        }
+    }
+
+    #[test]
+    fn is_safe_signal_pid_enforces_posix_boundaries() {
+        assert!(!is_safe_signal_pid(0));
+        assert!(!is_safe_signal_pid(1));
+        assert!(!is_safe_signal_pid((i32::MAX as u32) + 1));
+        assert!(!is_safe_signal_pid(u32::MAX));
+        assert!(is_safe_signal_pid(2));
+        assert!(is_safe_signal_pid(4242));
+        assert!(is_safe_signal_pid(i32::MAX as u32));
     }
 
     #[tokio::test]

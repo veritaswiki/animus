@@ -1,8 +1,3 @@
-//! Cross-host multi-ACP Agent Mesh registry and HTTP route handlers.
-//!
-//! Supports local multi-ACP routing, direct A2A peer forwarding, and Cloudflare Relay WS
-//! bidirectional dispatch (`mesh.dispatch` / `mesh.control` / `mesh.dispatch.result`).
-
 use std::collections::HashMap;
 use std::path::Path as FsPath;
 use std::sync::Arc;
@@ -31,24 +26,59 @@ use crate::state::DaemonState;
 pub use crate::mesh_dispatch::{dispatch_local_mesh, dispatch_mesh_request};
 pub use crate::mesh_transport::try_handle_relay_mesh_frame;
 
-/// Hard upper bound on tracked remote Mesh hosts in memory.
 pub const MAX_MESH_REMOTE_HOSTS: usize = 256;
-
-/// Default timeout awaiting a Relay-forwarded remote Mesh dispatch result.
+pub const MAX_PENDING_RELAY: usize = 512;
 pub const RELAY_DISPATCH_TIMEOUT_SECS: u64 = 30;
+const MAX_TRACEPARENT_BYTES: usize = 256;
 
-/// In-memory Agent Mesh topology registry & Relay dispatch bridge mounted on [`DaemonState`].
+type PendingRelayMap = Arc<RwLock<HashMap<String, oneshot::Sender<MeshDispatchResponse>>>>;
+
+struct PendingRelayGuard {
+    pending: PendingRelayMap,
+    dispatch_id: Option<String>,
+}
+
+impl PendingRelayGuard {
+    fn new(pending: PendingRelayMap, dispatch_id: String) -> Self {
+        Self {
+            pending,
+            dispatch_id: Some(dispatch_id),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.dispatch_id = None;
+    }
+}
+
+impl Drop for PendingRelayGuard {
+    fn drop(&mut self) {
+        let Some(dispatch_id) = self.dispatch_id.take() else {
+            return;
+        };
+        if let Ok(mut pending) = self.pending.try_write() {
+            pending.remove(&dispatch_id);
+            return;
+        }
+        let pending = Arc::clone(&self.pending);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                pending.write().await.remove(&dispatch_id);
+            });
+        }
+    }
+}
+
 pub struct MeshRegistry {
     local_host_id: String,
     hostname: String,
     local_agents: RwLock<Vec<MeshAgentDescriptor>>,
     remote_hosts: RwLock<HashMap<String, MeshHostSummary>>,
     relay_outbound: RwLock<Option<mpsc::UnboundedSender<WsMessage>>>,
-    pending_relay: RwLock<HashMap<String, oneshot::Sender<MeshDispatchResponse>>>,
+    pending_relay: PendingRelayMap,
 }
 
 impl MeshRegistry {
-    /// Initializes a new [`MeshRegistry`] with non-invasive local ACP discovery.
     pub fn new(
         local_host_id: String,
         acp_cfg: &AcpConfig,
@@ -63,16 +93,14 @@ impl MeshRegistry {
             local_agents: RwLock::new(agents),
             remote_hosts: RwLock::new(HashMap::new()),
             relay_outbound: RwLock::new(None),
-            pending_relay: RwLock::new(HashMap::new()),
+            pending_relay: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
-    /// Canonical local host identifier (aligned with `DaemonState.harness_id`).
     pub fn local_host_id(&self) -> &str {
         &self.local_host_id
     }
 
-    /// Re-scans local ACP binaries using `acp_cfg` and atomically replaces cached local agents.
     pub async fn refresh_local_agents(
         &self,
         acp_cfg: &AcpConfig,
@@ -85,7 +113,6 @@ impl MeshRegistry {
         refreshed
     }
 
-    /// Returns the first locally ready (`Ready` or `Busy`) ACP provider on this host, if any.
     pub async fn first_ready_local_provider(&self) -> Option<AcpProviderKind> {
         self.local_agents
             .read()
@@ -97,7 +124,6 @@ impl MeshRegistry {
             .map(|a| a.provider)
     }
 
-    /// Finds the first ready local provider matching `preferred` in priority order.
     pub async fn find_ready_fallback_provider(
         &self,
         preferred: &[AcpProviderKind],
@@ -115,7 +141,6 @@ impl MeshRegistry {
         None
     }
 
-    /// Returns a live snapshot of locally discovered ACP agents enriched with active session counts.
     pub async fn local_agents_snapshot(&self, state: &DaemonState) -> Vec<MeshAgentDescriptor> {
         let sessions = state.sessions.read().await;
         let mut counts: HashMap<AcpProviderKind, u32> = HashMap::new();
@@ -142,7 +167,6 @@ impl MeshRegistry {
         agents
     }
 
-    /// Builds the live [`MeshHostSummary`] for the local daemon host.
     pub async fn local_host_summary(&self, state: &DaemonState) -> MeshHostSummary {
         let agents = self.local_agents_snapshot(state).await;
         let active_session_count = state.sessions.read().await.len() as u32;
@@ -162,7 +186,6 @@ impl MeshRegistry {
         }
     }
 
-    /// Registers or updates a remote Mesh host (via Relay WS presence or Direct A2A peer).
     pub async fn upsert_remote_host(&self, host: MeshHostSummary) {
         if host.host_id.trim().is_empty() || host.host_id == self.local_host_id {
             return;
@@ -189,17 +212,14 @@ impl MeshRegistry {
         }
     }
 
-    /// Removes a remote Mesh host by ID.
     pub async fn remove_remote_host(&self, host_id: &str) -> bool {
         self.remote_hosts.write().await.remove(host_id).is_some()
     }
 
-    /// Looks up a remote Mesh host summary by ID.
     pub async fn get_remote_host(&self, host_id: &str) -> Option<MeshHostSummary> {
         self.remote_hosts.read().await.get(host_id).cloned()
     }
 
-    /// Lists local and remote Mesh hosts with aggregate online and agent totals.
     pub async fn list_hosts(&self, state: &DaemonState) -> MeshHostsResponse {
         let local = self.local_host_summary(state).await;
         let mut remotes: Vec<MeshHostSummary> =
@@ -221,7 +241,6 @@ impl MeshRegistry {
         }
     }
 
-    /// Returns the discovered agents for `host_id` (`"local"` aliases the local host).
     pub async fn list_host_agents(
         &self,
         state: &DaemonState,
@@ -241,24 +260,20 @@ impl MeshRegistry {
         })
     }
 
-    /// Returns `true` when `host_id` refers to this daemon's local host.
     pub fn is_local_host(&self, host_id: &str) -> bool {
         let trimmed = host_id.trim();
         trimmed.eq_ignore_ascii_case("local") || trimmed == self.local_host_id
     }
 
-    /// Attaches the active outbound Relay WS sender so remote dispatches can traverse Relay.
     pub async fn attach_relay_sender(&self, tx: mpsc::UnboundedSender<WsMessage>) {
         *self.relay_outbound.write().await = Some(tx);
     }
 
-    /// Detaches the Relay WS sender and cancels any in-flight relay dispatch waiters.
     pub async fn detach_relay_sender(&self) {
         *self.relay_outbound.write().await = None;
         self.pending_relay.write().await.clear();
     }
 
-    /// Resolves a pending outbound Relay dispatch waiter when `mesh.dispatch.result` arrives.
     pub async fn resolve_relay_dispatch(
         &self,
         dispatch_id: &str,
@@ -270,7 +285,6 @@ impl MeshRegistry {
         false
     }
 
-    /// Forwards a Mesh dispatch/control request over the active outbound Relay WebSocket.
     pub async fn forward_via_relay(
         &self,
         req: &MeshDispatchRequest,
@@ -301,25 +315,45 @@ impl MeshRegistry {
         }
 
         let (tx, rx) = oneshot::channel();
-        self.pending_relay
-            .write()
-            .await
-            .insert(dispatch_id.to_string(), tx);
+        {
+            let mut pending = self.pending_relay.write().await;
+            if pending.contains_key(dispatch_id) {
+                return Err(DaemonError::Conflict(format!(
+                    "duplicate in-flight relay dispatch '{dispatch_id}'"
+                )));
+            }
+            if pending.len() >= MAX_PENDING_RELAY {
+                return Err(DaemonError::ServiceUnavailable(format!(
+                    "relay dispatch waiter capacity ({MAX_PENDING_RELAY}) reached"
+                )));
+            }
+            pending.insert(dispatch_id.to_string(), tx);
+        }
+        let mut guard =
+            PendingRelayGuard::new(Arc::clone(&self.pending_relay), dispatch_id.to_string());
 
         if sender.send(WsMessage::Text(encoded.into())).is_err() {
             self.pending_relay.write().await.remove(dispatch_id);
+            guard.disarm();
             return Err(DaemonError::ServiceUnavailable(
                 "outbound relay websocket channel closed".to_string(),
             ));
         }
 
         match tokio::time::timeout(Duration::from_secs(RELAY_DISPATCH_TIMEOUT_SECS), rx).await {
-            Ok(Ok(resp)) => Ok(resp),
-            Ok(Err(_)) => Err(DaemonError::ServiceUnavailable(
-                "relay connection dropped before mesh dispatch completed".to_string(),
-            )),
+            Ok(Ok(resp)) => {
+                guard.disarm();
+                Ok(resp)
+            }
+            Ok(Err(_)) => {
+                guard.disarm();
+                Err(DaemonError::ServiceUnavailable(
+                    "relay connection dropped before mesh dispatch completed".to_string(),
+                ))
+            }
             Err(_) => {
                 self.pending_relay.write().await.remove(dispatch_id);
+                guard.disarm();
                 Err(DaemonError::ServiceUnavailable(format!(
                     "timed out waiting for remote mesh host '{}' over relay",
                     req.target_host_id
@@ -329,12 +363,10 @@ impl MeshRegistry {
     }
 }
 
-/// `GET /api/v1/mesh/hosts`
 pub async fn get_mesh_hosts(State(state): State<Arc<DaemonState>>) -> Json<MeshHostsResponse> {
     Json(state.mesh.list_hosts(&state).await)
 }
 
-/// `GET /api/v1/mesh/hosts/{host_id}/agents`
 pub async fn get_mesh_host_agents(
     State(state): State<Arc<DaemonState>>,
     Path(host_id): Path<String>,
@@ -347,7 +379,6 @@ pub async fn get_mesh_host_agents(
     Ok(Json(resp))
 }
 
-/// `POST /api/v1/mesh/dispatch`
 pub async fn post_mesh_dispatch(
     State(state): State<Arc<DaemonState>>,
     headers: HeaderMap,
@@ -358,7 +389,6 @@ pub async fn post_mesh_dispatch(
     Ok(Json(resp))
 }
 
-/// `POST /api/v1/mesh/sessions/{host_id}/{session_id}/{action}`
 pub async fn post_mesh_session_control(
     State(state): State<Arc<DaemonState>>,
     headers: HeaderMap,
@@ -385,11 +415,15 @@ pub async fn post_mesh_session_control(
 }
 
 fn extract_traceparent(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(&HEADER_TRACEPARENT)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    let raw = headers.get(&HEADER_TRACEPARENT)?.to_str().ok()?;
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_TRACEPARENT_BYTES {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 fn discover_agents_for_host(
@@ -441,4 +475,180 @@ fn resolve_safe_hostname() -> String {
         }
     }
     "animus-local".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path as FsPath;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use animus_protocol::{AcpConfig, AcpProviderKind, MeshControlAction, MeshDispatchRequest};
+    use axum::http::{HeaderMap, HeaderValue};
+    use tokio::sync::{mpsc, oneshot};
+
+    use super::{extract_traceparent, MeshRegistry, MAX_PENDING_RELAY, MAX_TRACEPARENT_BYTES};
+    use crate::error::DaemonError;
+    use crate::security_mw::HEADER_TRACEPARENT;
+
+    fn sample_registry() -> Arc<MeshRegistry> {
+        Arc::new(MeshRegistry::new(
+            "local-host".to_string(),
+            &AcpConfig::default(),
+            FsPath::new("/tmp"),
+            true,
+        ))
+    }
+
+    fn sample_request() -> MeshDispatchRequest {
+        MeshDispatchRequest {
+            target_host_id: "remote-host".to_string(),
+            target_provider: AcpProviderKind::Antigravity,
+            target_agent_id: None,
+            session_id: None,
+            action: MeshControlAction::Prompt,
+            prompt: Some("ping".to_string()),
+            cwd: None,
+            metadata: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn forward_via_relay_rejects_when_pending_capacity_reached() {
+        let registry = sample_registry();
+        let (ws_tx, _ws_rx) = mpsc::unbounded_channel();
+        registry.attach_relay_sender(ws_tx).await;
+
+        let mut receivers = Vec::with_capacity(MAX_PENDING_RELAY);
+        {
+            let mut pending = registry.pending_relay.write().await;
+            for idx in 0..MAX_PENDING_RELAY {
+                let (tx, rx) = oneshot::channel();
+                pending.insert(format!("inflight-{idx}"), tx);
+                receivers.push(rx);
+            }
+        }
+
+        let err = registry
+            .forward_via_relay(
+                &sample_request(),
+                "overflow-dispatch",
+                "mesh.dispatch",
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DaemonError::ServiceUnavailable(_)));
+        assert_eq!(registry.pending_relay.read().await.len(), MAX_PENDING_RELAY);
+    }
+
+    #[tokio::test]
+    async fn forward_via_relay_rejects_duplicate_dispatch_id() {
+        let registry = sample_registry();
+        let (ws_tx, _ws_rx) = mpsc::unbounded_channel();
+        registry.attach_relay_sender(ws_tx).await;
+
+        let (existing_tx, mut existing_rx) = oneshot::channel();
+        registry
+            .pending_relay
+            .write()
+            .await
+            .insert("dup-dispatch".to_string(), existing_tx);
+
+        let err = registry
+            .forward_via_relay(&sample_request(), "dup-dispatch", "mesh.dispatch", None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DaemonError::Conflict(_)));
+        assert!(registry
+            .pending_relay
+            .read()
+            .await
+            .contains_key("dup-dispatch"));
+        assert!(existing_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn forward_via_relay_cleans_up_pending_entry_on_cancellation() {
+        let registry = sample_registry();
+        let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
+        registry.attach_relay_sender(ws_tx).await;
+
+        let reg_clone = Arc::clone(&registry);
+        let req = sample_request();
+        let handle = tokio::spawn(async move {
+            reg_clone
+                .forward_via_relay(&req, "cancel-dispatch-1", "mesh.dispatch", None)
+                .await
+        });
+
+        let outbound = tokio::time::timeout(Duration::from_secs(2), ws_rx.recv())
+            .await
+            .unwrap();
+        assert!(outbound.is_some());
+        assert!(registry
+            .pending_relay
+            .read()
+            .await
+            .contains_key("cancel-dispatch-1"));
+
+        handle.abort();
+        let _ = handle.await;
+
+        for _ in 0..20 {
+            if !registry
+                .pending_relay
+                .read()
+                .await
+                .contains_key("cancel-dispatch-1")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!registry
+            .pending_relay
+            .read()
+            .await
+            .contains_key("cancel-dispatch-1"));
+    }
+
+    #[test]
+    fn extract_traceparent_enforces_length_and_control_char_bounds() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HEADER_TRACEPARENT.clone(),
+            HeaderValue::from_static("  00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01  "),
+        );
+        assert_eq!(
+            extract_traceparent(&headers).as_deref(),
+            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+        );
+
+        let exact = "a".repeat(MAX_TRACEPARENT_BYTES);
+        headers.insert(
+            HEADER_TRACEPARENT.clone(),
+            HeaderValue::from_str(&exact).unwrap(),
+        );
+        assert_eq!(
+            extract_traceparent(&headers).as_deref(),
+            Some(exact.as_str())
+        );
+
+        let too_long = "a".repeat(MAX_TRACEPARENT_BYTES + 1);
+        headers.insert(
+            HEADER_TRACEPARENT.clone(),
+            HeaderValue::from_str(&too_long).unwrap(),
+        );
+        assert_eq!(extract_traceparent(&headers), None);
+
+        headers.insert(
+            HEADER_TRACEPARENT.clone(),
+            HeaderValue::from_bytes(b"00-abc\tdef-01").unwrap(),
+        );
+        assert_eq!(extract_traceparent(&headers), None);
+
+        headers.insert(HEADER_TRACEPARENT.clone(), HeaderValue::from_static("   "));
+        assert_eq!(extract_traceparent(&headers), None);
+    }
 }
