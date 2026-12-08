@@ -1,13 +1,5 @@
-//! Out-of-repo personal profile loader, initializer, permission auditor, and config rollback.
-//!
-//! Enforces strict dual-channel isolation (`ANIMUS_CHANNEL=dev|stable`, `ANIMUS_PROFILE_DIR`):
-//! - `dev`: `~/.animus-dev/` (`127.0.0.1:17421`)
-//! - `stable`: `~/.animus/` (`127.0.0.1:17420`)
-//! - Always invokes [`ChannelSpec::ensure_isolated`] to block cross-channel access.
-//! - Refuses to initialize or load personal profile directories inside a git repository.
-//! - Applies `0700` permissions on private profile directories and `0600` on sensitive files.
-
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use animus_protocol::{
@@ -24,18 +16,15 @@ pub use crate::fs_util::{
     DIR_MODE_PRIVATE, FILE_MODE_PRIVATE,
 };
 
-/// Options controlling profile path resolution without reading global process state unexpectedly.
+const MAX_PROFILE_CONFIG_BYTES: usize = 1024 * 1024;
+
 #[derive(Debug, Clone, Default)]
 pub struct ProfileResolveOptions {
-    /// Explicit CLI or API channel override (takes precedence over `ANIMUS_CHANNEL`).
     pub channel_override: Option<Channel>,
-    /// Explicit profile directory override (takes precedence over `ANIMUS_PROFILE_DIR`).
     pub profile_dir_override: Option<PathBuf>,
-    /// Optional explicit repository root that profile directories must never reside inside.
     pub repo_root_guard: Option<PathBuf>,
 }
 
-/// Summary returned after initializing an isolated out-of-repo profile directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileInitReport {
     pub channel: Channel,
@@ -47,7 +36,6 @@ pub struct ProfileInitReport {
     pub directories_initialized: Vec<PathBuf>,
 }
 
-/// Loaded and validated out-of-repo profile runtime bundle.
 #[derive(Debug, Clone)]
 pub struct LoadedProfile {
     pub spec: ChannelSpec,
@@ -55,7 +43,6 @@ pub struct LoadedProfile {
     pub config_loaded_from_disk: bool,
 }
 
-/// Permission audit entry for a single profile filesystem path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionAuditEntry {
     pub path: PathBuf,
@@ -65,13 +52,49 @@ pub struct PermissionAuditEntry {
     pub ok: bool,
 }
 
-/// Resolves the active [`ChannelSpec`] strictly from explicit overrides, environment variables
-/// (`ANIMUS_CHANNEL`, `ANIMUS_PROFILE_DIR`), and `home_dir`.
-///
-/// Enforces:
-/// 1. Strict channel parsing (no silent fallback on invalid `ANIMUS_CHANNEL`).
-/// 2. [`ChannelSpec::ensure_isolated`] preventing `dev` from touching `~/.animus` and vice versa.
-/// 3. Out-of-repo boundary check refusing profile directories inside a git repository.
+fn invalid_data_err(msg: String) -> CoreError {
+    CoreError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, msg))
+}
+
+fn reject_symlink(path: &Path) -> Result<(), CoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(invalid_data_err(format!(
+            "refusing symlink path '{}'",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(CoreError::Io(err)),
+    }
+}
+
+fn read_regular_config_bounded(path: &Path) -> Result<String, CoreError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(invalid_data_err(format!(
+            "profile config '{}' must be a regular file (symlinks and special files are rejected)",
+            path.display()
+        )));
+    }
+    let file = fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take((MAX_PROFILE_CONFIG_BYTES as u64) + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_PROFILE_CONFIG_BYTES {
+        return Err(invalid_data_err(format!(
+            "profile config '{}' exceeds maximum allowed size of {} bytes",
+            path.display(),
+            MAX_PROFILE_CONFIG_BYTES
+        )));
+    }
+    String::from_utf8(buf).map_err(|err| {
+        invalid_data_err(format!(
+            "profile config '{}' is not valid UTF-8: {err}",
+            path.display()
+        ))
+    })
+}
+
 pub fn resolve_channel_spec(
     home_dir: impl AsRef<Path>,
     opts: &ProfileResolveOptions,
@@ -91,8 +114,6 @@ pub fn resolve_channel_spec(
     Ok(spec)
 }
 
-/// Pure, deterministic variant of [`resolve_channel_spec`] suitable for unit tests and isolated
-/// callers that supply environment values explicitly.
 pub fn resolve_channel_spec_with_env(
     home_dir: &Path,
     channel_override: Option<Channel>,
@@ -122,9 +143,6 @@ pub fn resolve_channel_spec_with_env(
     Ok(spec)
 }
 
-/// Verifies that `candidate` does not reside inside `repo_root_guard` or any ancestor git
-/// repository (including through symlinks), delegating to the canonical pure-std guard in
-/// [`animus_protocol::ensure_path_outside_repo`].
 pub fn ensure_outside_repo(
     candidate: &Path,
     repo_root_guard: Option<&Path>,
@@ -134,11 +152,6 @@ pub fn ensure_outside_repo(
     })
 }
 
-/// Initializes an out-of-repo profile directory tree with strict `0700`/`0600` permissions.
-///
-/// Generates a channel-specific `config.toml` (with `dev` on `127.0.0.1:17421` or `stable` on
-/// `127.0.0.1:17420`) and an empty out-of-repo `secrets/vault.toml`. Never reads personal config
-/// from a git repository.
 pub fn init_profile(spec: &ChannelSpec, overwrite: bool) -> Result<ProfileInitReport, CoreError> {
     ensure_outside_repo(&spec.profile_dir, None)?;
 
@@ -168,10 +181,12 @@ pub fn init_profile(spec: &ChannelSpec, overwrite: bool) -> Result<ProfileInitRe
     ];
 
     for dir in &dirs {
+        reject_symlink(dir)?;
         fs::create_dir_all(dir)?;
         set_permissions_mode(dir, DIR_MODE_PRIVATE)?;
     }
 
+    reject_symlink(&spec.config_file)?;
     let mut backup_config_path = None;
     let created_config = if spec.config_file.exists() {
         if overwrite {
@@ -191,6 +206,7 @@ pub fn init_profile(spec: &ChannelSpec, overwrite: bool) -> Result<ProfileInitRe
     };
 
     let vault_file = vault_file_for(spec);
+    reject_symlink(&vault_file)?;
     if !vault_file.exists() {
         let vault_template = concat!(
             "# Animus out-of-repo Varlock secret vault (0600).\n",
@@ -213,20 +229,17 @@ pub fn init_profile(spec: &ChannelSpec, overwrite: bool) -> Result<ProfileInitRe
     })
 }
 
-/// Loads and validates `<profile_dir>/config.toml`, enforcing out-of-repo isolation and strict
-/// channel matching between `spec.channel` and `config.channel.mode`.
 pub fn load_profile(spec: &ChannelSpec) -> Result<LoadedProfile, CoreError> {
     load_profile_from_path(spec, &spec.config_file)
 }
 
-/// Loads and validates an explicit out-of-repo TOML config file against `spec`, enforcing both
-/// out-of-repo boundaries and strict `config.channel.mode == spec.channel` matching.
 pub fn load_profile_from_path(
     spec: &ChannelSpec,
     config_path: &Path,
 ) -> Result<LoadedProfile, CoreError> {
     ensure_outside_repo(&spec.profile_dir, None)?;
     ensure_outside_repo(config_path, None)?;
+    reject_symlink(config_path)?;
     if !config_path.exists() {
         return Err(CoreError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -237,7 +250,7 @@ pub fn load_profile_from_path(
             ),
         )));
     }
-    let raw = fs::read_to_string(config_path)?;
+    let raw = read_regular_config_bounded(config_path)?;
     let config = ProfileConfig::parse_toml(&raw)?;
     if config.channel.mode != spec.channel {
         return Err(CoreError::Protocol(ProtocolError::CrossChannelViolation {
@@ -256,10 +269,9 @@ pub fn load_profile_from_path(
     })
 }
 
-/// Loads `<profile_dir>/config.toml` if present, or synthesizes a validated channel-isolated
-/// default [`ProfileConfig`] without touching any repository files.
 pub fn load_profile_or_default(spec: &ChannelSpec) -> Result<LoadedProfile, CoreError> {
     ensure_outside_repo(&spec.profile_dir, None)?;
+    reject_symlink(&spec.config_file)?;
     if spec.config_file.exists() {
         load_profile(spec)
     } else {
@@ -273,7 +285,6 @@ pub fn load_profile_or_default(spec: &ChannelSpec) -> Result<LoadedProfile, Core
     }
 }
 
-/// Returns a validated default [`ProfileConfig`] tailored to the requested [`Channel`].
 pub fn default_config_for_channel(channel: Channel) -> ProfileConfig {
     let mut cfg = ProfileConfig::default();
     cfg.channel.mode = channel;
@@ -281,7 +292,6 @@ pub fn default_config_for_channel(channel: Channel) -> ProfileConfig {
     cfg
 }
 
-/// Audits `0700` directory and `0600` file permissions across the channel profile layout.
 pub fn verify_profile_permissions(spec: &ChannelSpec) -> Vec<PermissionAuditEntry> {
     let checks: Vec<(PathBuf, u32)> = vec![
         (spec.profile_dir.clone(), DIR_MODE_PRIVATE),
@@ -298,7 +308,7 @@ pub fn verify_profile_permissions(spec: &ChannelSpec) -> Vec<PermissionAuditEntr
         .collect();
 
     for sock in [&spec.uds_socket_path, &spec.mcp_uds_socket_path] {
-        if sock.exists() {
+        if fs::symlink_metadata(sock).is_ok() {
             results.push(audit_single_path(sock.clone(), FILE_MODE_PRIVATE));
         }
     }
@@ -306,14 +316,15 @@ pub fn verify_profile_permissions(spec: &ChannelSpec) -> Vec<PermissionAuditEntr
     results
 }
 
-/// Creates an atomic timestamped backup of `<profile_dir>/config.toml` inside `spec.backups_dir`.
 pub fn backup_config(spec: &ChannelSpec, label: &str) -> Result<PathBuf, CoreError> {
+    reject_symlink(&spec.config_file)?;
     if !spec.config_file.exists() {
         return Err(CoreError::RollbackUnavailable(format!(
             "cannot back up missing config '{}'",
             spec.config_file.display()
         )));
     }
+    reject_symlink(&spec.backups_dir)?;
     fs::create_dir_all(&spec.backups_dir)?;
     set_permissions_mode(&spec.backups_dir, DIR_MODE_PRIVATE)?;
     let safe_label = sanitize_identifier(label, "backup");
@@ -321,12 +332,11 @@ pub fn backup_config(spec: &ChannelSpec, label: &str) -> Result<PathBuf, CoreErr
     let backup_path = spec
         .backups_dir
         .join(format!("config-{ts}-{safe_label}.toml"));
-    let contents = fs::read_to_string(&spec.config_file)?;
+    let contents = read_regular_config_bounded(&spec.config_file)?;
     write_private_file(&backup_path, &contents)?;
     Ok(backup_path)
 }
 
-/// Lists sorted valid `config-*.toml` backup filenames under `spec.backups_dir`.
 pub fn list_config_backups(spec: &ChannelSpec) -> Vec<String> {
     let Ok(rd) = fs::read_dir(&spec.backups_dir) else {
         return Vec::new();
@@ -340,7 +350,6 @@ pub fn list_config_backups(spec: &ChannelSpec) -> Vec<String> {
     names
 }
 
-/// Atomically restores `<profile_dir>/config.toml` from the newest valid backup in `backups_dir`.
 pub fn rollback_latest_config(spec: &ChannelSpec) -> Result<PathBuf, CoreError> {
     if !spec.backups_dir.exists() {
         return Err(CoreError::RollbackUnavailable(format!(
@@ -368,8 +377,6 @@ pub fn rollback_latest_config(spec: &ChannelSpec) -> Result<PathBuf, CoreError> 
     restore_config_from_backup_path(spec, &latest)
 }
 
-/// Atomically restores `<profile_dir>/config.toml` from a named `config-*.toml` snapshot under
-/// `spec.backups_dir` (blocking path traversal and cross-channel snapshots).
 pub fn rollback_config_by_name(
     spec: &ChannelSpec,
     backup_name: &str,
@@ -387,6 +394,7 @@ pub fn rollback_config_by_name(
         )));
     }
     let backup_path = spec.backups_dir.join(trimmed);
+    reject_symlink(&backup_path)?;
     if !backup_path.exists() {
         return Err(CoreError::RollbackUnavailable(format!(
             "config backup '{}' not found under '{}'",
@@ -401,7 +409,7 @@ fn restore_config_from_backup_path(
     spec: &ChannelSpec,
     backup_path: &Path,
 ) -> Result<PathBuf, CoreError> {
-    let raw = fs::read_to_string(backup_path)?;
+    let raw = read_regular_config_bounded(backup_path)?;
     let parsed = ProfileConfig::parse_toml(&raw)?;
     if parsed.channel.mode != spec.channel {
         return Err(CoreError::Protocol(ProtocolError::CrossChannelViolation {
@@ -410,56 +418,47 @@ fn restore_config_from_backup_path(
         }));
     }
 
+    reject_symlink(&spec.config_file)?;
     write_private_file(&spec.config_file, &raw)?;
     Ok(backup_path.to_path_buf())
 }
 
-/// Returns `<profile_dir>/secrets`.
 pub fn secrets_dir_for(spec: &ChannelSpec) -> PathBuf {
     spec.profile_dir.join("secrets")
 }
 
-/// Returns `<profile_dir>/secrets/vault.toml`.
 pub fn vault_file_for(spec: &ChannelSpec) -> PathBuf {
     secrets_dir_for(spec).join("vault.toml")
 }
 
-/// Returns `<profile_dir>/evolution`.
 pub fn evolution_dir_for(spec: &ChannelSpec) -> PathBuf {
     spec.profile_dir.join("evolution")
 }
 
-/// Returns `<profile_dir>/memory`.
 pub fn memory_dir_for(spec: &ChannelSpec) -> PathBuf {
     spec.profile_dir.join("memory")
 }
 
-/// Returns `<profile_dir>/artifacts`.
 pub fn artifacts_dir_for(spec: &ChannelSpec) -> PathBuf {
     spec.profile_dir.join("artifacts")
 }
 
-/// Returns `<profile_dir>/noema`.
 pub fn noema_dir_for(spec: &ChannelSpec) -> PathBuf {
     spec.profile_dir.join("noema")
 }
 
-/// Returns `<profile_dir>/noema/root-identity.json`.
 pub fn noema_root_identity_file_for(spec: &ChannelSpec) -> PathBuf {
     noema_dir_for(spec).join("root-identity.json")
 }
 
-/// Returns `<profile_dir>/trusted_dirs.json`.
 pub fn trusted_dirs_file_for(spec: &ChannelSpec) -> PathBuf {
     spec.profile_dir.join("trusted_dirs.json")
 }
 
-/// Returns `<profile_dir>/mcp_servers.toml`.
 pub fn mcp_servers_file_for(spec: &ChannelSpec) -> PathBuf {
     spec.profile_dir.join("mcp_servers.toml")
 }
 
-/// Helper for inspecting the active environment variable names cleanly.
 pub fn channel_env_snapshot() -> (Option<String>, Option<String>) {
     (
         std::env::var(ENV_ANIMUS_CHANNEL).ok(),
@@ -468,7 +467,7 @@ pub fn channel_env_snapshot() -> (Option<String>, Option<String>) {
 }
 
 fn audit_single_path(path: PathBuf, expected_mode: u32) -> PermissionAuditEntry {
-    if !path.exists() {
+    let Ok(meta) = fs::symlink_metadata(&path) else {
         return PermissionAuditEntry {
             path,
             exists: false,
@@ -476,29 +475,27 @@ fn audit_single_path(path: PathBuf, expected_mode: u32) -> PermissionAuditEntry 
             actual_mode: None,
             ok: false,
         };
-    }
-    match read_permissions_mode(&path) {
-        Ok(Some(actual)) => PermissionAuditEntry {
-            path,
-            exists: true,
-            expected_mode,
-            actual_mode: Some(actual),
-            ok: actual == expected_mode,
-        },
-        Ok(None) => PermissionAuditEntry {
-            path,
-            exists: true,
-            expected_mode,
-            actual_mode: None,
-            ok: true,
-        },
-        Err(_) => PermissionAuditEntry {
+    };
+    if meta.file_type().is_symlink() {
+        return PermissionAuditEntry {
             path,
             exists: true,
             expected_mode,
             actual_mode: None,
             ok: false,
-        },
+        };
+    }
+    let (actual_mode, ok) = match read_permissions_mode(&path) {
+        Ok(Some(actual)) => (Some(actual), actual == expected_mode),
+        Ok(None) => (None, true),
+        Err(_) => (None, false),
+    };
+    PermissionAuditEntry {
+        path,
+        exists: true,
+        expected_mode,
+        actual_mode,
+        ok,
     }
 }
 
@@ -533,7 +530,6 @@ mod tests {
         assert_eq!(dev.profile_dir, home.join(".animus-dev"));
         assert_eq!(dev.http_port, 17421);
 
-        // Cross-channel violation must be rejected.
         let err = resolve_channel_spec_with_env(
             home,
             Some(Channel::Dev),
@@ -591,7 +587,6 @@ mod tests {
         assert_eq!(loaded.config.channel.mode, Channel::Dev);
         assert_eq!(loaded.config.daemon.bind_addr, "127.0.0.1:17421");
 
-        // Mutate config after creating backup, then roll back cleanly.
         let backup = backup_config(&spec, "before-edit").expect("backup");
         assert!(backup.exists());
 
@@ -615,7 +610,6 @@ mod tests {
         let dev_spec = Channel::Dev.spec(home);
         init_profile(&dev_spec, false).unwrap();
 
-        // Tamper config.toml to declare stable mode inside .animus-dev.
         let stable_cfg = default_config_for_channel(Channel::Stable);
         write_private_file(
             &dev_spec.config_file,
@@ -659,5 +653,73 @@ mod tests {
 
         let restored = rollback_config_by_name(&dev_spec, &backup_name).unwrap();
         assert_eq!(restored, backup);
+    }
+
+    #[test]
+    fn rejects_oversized_config_in_load_and_backup() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path();
+        let dev_spec = Channel::Dev.spec(home);
+        init_profile(&dev_spec, false).unwrap();
+
+        let mut oversized = render_profile_toml(&default_config_for_channel(Channel::Dev)).unwrap();
+        oversized.push('\n');
+        oversized.push_str(&"#".repeat(MAX_PROFILE_CONFIG_BYTES + 1));
+        write_private_file(&dev_spec.config_file, &oversized).unwrap();
+
+        let load_err = load_profile(&dev_spec).expect_err("oversized config must fail to load");
+        assert!(matches!(
+            load_err,
+            CoreError::Io(ref err) if err.kind() == std::io::ErrorKind::InvalidData
+        ));
+
+        let backup_err =
+            backup_config(&dev_spec, "oversized").expect_err("oversized config must fail backup");
+        assert!(matches!(
+            backup_err,
+            CoreError::Io(ref err) if err.kind() == std::io::ErrorKind::InvalidData
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_config_backup_and_flags_permission_audit() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path();
+        let dev_spec = Channel::Dev.spec(home);
+        init_profile(&dev_spec, false).unwrap();
+
+        let external_cfg = home.join("external-config.toml");
+        write_private_file(
+            &external_cfg,
+            &render_profile_toml(&default_config_for_channel(Channel::Dev)).unwrap(),
+        )
+        .unwrap();
+
+        let symlink_name = "config-20260101T000000.000000Z-linked.toml";
+        symlink(&external_cfg, dev_spec.backups_dir.join(symlink_name)).unwrap();
+        let rb_err = rollback_config_by_name(&dev_spec, symlink_name)
+            .expect_err("symlinked backup must be rejected");
+        assert!(matches!(
+            rb_err,
+            CoreError::Io(ref err) if err.kind() == std::io::ErrorKind::InvalidData
+        ));
+
+        fs::remove_file(&dev_spec.config_file).unwrap();
+        symlink(&external_cfg, &dev_spec.config_file).unwrap();
+        let load_err = load_profile(&dev_spec).expect_err("symlinked config must be rejected");
+        assert!(matches!(
+            load_err,
+            CoreError::Io(ref err) if err.kind() == std::io::ErrorKind::InvalidData
+        ));
+
+        let audit = verify_profile_permissions(&dev_spec);
+        let entry = audit
+            .iter()
+            .find(|e| e.path == dev_spec.config_file)
+            .expect("config audit entry");
+        assert!(entry.exists && entry.actual_mode.is_none() && !entry.ok);
     }
 }
