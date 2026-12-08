@@ -201,7 +201,8 @@ export async function deployTarget({
   skipSmoke = false,
   env = process.env,
 }) {
-  const targetDir = resolve(REPO_ROOT, target === "docs" ? "web/docs" : "web/app");
+  const targetDir = resolve(REPO_ROOT, target === "docs" ? "web/docs" : "archive/cf-relay-worker");
+  const buildDir = resolve(REPO_ROOT, target === "docs" ? "web/docs" : "web/app");
   const basePath = resolve(targetDir, "wrangler.jsonc");
   const tempDeployConfigPath = resolve(targetDir, ".wrangler.deploy.jsonc");
 
@@ -211,8 +212,8 @@ export async function deployTarget({
 
   if (!skipBuild) {
     console.log(`[deploy-cf] building web/${target}...`);
-    execFileSync(process.execPath, [resolve(targetDir, "scripts/build.mjs")], {
-      cwd: targetDir,
+    execFileSync(process.execPath, [resolve(buildDir, "scripts/build.mjs")], {
+      cwd: buildDir,
       stdio: "inherit",
     });
   }
