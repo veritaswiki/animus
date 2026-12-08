@@ -4,13 +4,16 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use animus_core::profile::load_profile_or_default;
-use animus_protocol::ChannelSpec;
+use animus_protocol::{ChannelSpec, DaemonStreamEvent};
 use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use tokio::sync::mpsc;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DAEMON_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SSE_LINE_BYTES: usize = 256 * 1024;
+const SSE_CHANNEL_CAPACITY: usize = 256;
 
 #[derive(Clone)]
 pub struct DaemonControlClient {
@@ -119,6 +122,200 @@ impl DaemonControlClient {
             .await?;
         serde_json::from_slice(&bytes)
             .with_context(|| format!("invalid JSON response from HTTP POST {path}"))
+    }
+
+    pub async fn subscribe_events_sse(
+        &self,
+        path: &str,
+    ) -> Result<mpsc::Receiver<DaemonStreamEvent>> {
+        #[cfg(unix)]
+        if self.uds_path.exists() {
+            if let Ok(rx) = self.subscribe_events_sse_uds(path).await {
+                return Ok(rx);
+            }
+        }
+        self.subscribe_events_sse_http(path).await
+    }
+
+    async fn subscribe_events_sse_http(
+        &self,
+        path: &str,
+    ) -> Result<mpsc::Receiver<DaemonStreamEvent>> {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .context("failed to build loopback SSE HTTP client")?;
+        let url = format!("http://{}{}", self.bind_addr, path);
+        let mut req = client.get(&url).header("Accept", "text/event-stream");
+        if let Some(ref token) = self.bearer_token {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        let mut resp = tokio::time::timeout(REQUEST_TIMEOUT, req.send())
+            .await
+            .context("timed out connecting to daemon SSE endpoint")?
+            .with_context(|| format!("failed to connect to daemon SSE at {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let bytes = read_bounded_http_body(resp, 64 * 1024)
+                .await
+                .unwrap_or_default();
+            bail!(
+                "daemon SSE HTTP {status} on GET {path}: {}",
+                extract_error_detail(&bytes)
+            );
+        }
+
+        let (tx, rx) = mpsc::channel(SSE_CHANNEL_CAPACITY);
+        tokio::spawn(async move {
+            let mut line_buf = Vec::new();
+            loop {
+                let chunk_opt = tokio::select! {
+                    biased;
+                    _ = tx.closed() => break,
+                    res = resp.chunk() => match res {
+                        Ok(Some(c)) => Some(c),
+                        _ => None,
+                    }
+                };
+                let Some(chunk) = chunk_opt else {
+                    break;
+                };
+                for &b in chunk.as_ref() {
+                    if b == b'\n' {
+                        let line = String::from_utf8_lossy(&line_buf);
+                        if let Some(ev) = parse_sse_event_line(&line) {
+                            if tx.send(ev).await.is_err() {
+                                return;
+                            }
+                        }
+                        line_buf.clear();
+                    } else if line_buf.len() < MAX_SSE_LINE_BYTES {
+                        line_buf.push(b);
+                    }
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    #[cfg(unix)]
+    async fn subscribe_events_sse_uds(
+        &self,
+        path: &str,
+    ) -> Result<mpsc::Receiver<DaemonStreamEvent>> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixStream;
+
+        validate_uds_request_line("GET", path)?;
+        if let Some(ref token) = self.bearer_token {
+            if token
+                .chars()
+                .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control())
+            {
+                bail!("invalid daemon bearer token: contains forbidden control characters");
+            }
+        }
+
+        let mut stream = tokio::time::timeout(REQUEST_TIMEOUT, UnixStream::connect(&self.uds_path))
+            .await
+            .context("timed out connecting to daemon UDS for SSE")??;
+        let mut head = format!(
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\n"
+        );
+        if let Some(ref token) = self.bearer_token {
+            head.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes()).await?;
+        stream.flush().await?;
+
+        let mut reader = BufReader::new(stream);
+        let mut status_line = String::new();
+        tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut status_line)).await??;
+        let status_code = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u16>().ok())
+            .context("invalid HTTP status line on UDS SSE")?;
+        let mut is_chunked = false;
+        loop {
+            let mut hdr = String::new();
+            let n = tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut hdr)).await??;
+            if n == 0 || hdr == "\r\n" || hdr == "\n" {
+                break;
+            }
+            let lower = hdr.to_ascii_lowercase();
+            if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+                is_chunked = true;
+            }
+        }
+        if !(200..300).contains(&status_code) {
+            bail!("daemon UDS SSE HTTP {status_code} on GET {path}");
+        }
+
+        let (tx, rx) = mpsc::channel(SSE_CHANNEL_CAPACITY);
+        tokio::spawn(async move {
+            let mut line_buf = Vec::new();
+            loop {
+                if is_chunked {
+                    let mut size_line = String::new();
+                    let ok = tokio::select! {
+                        biased;
+                        _ = tx.closed() => false,
+                        res = reader.read_line(&mut size_line) => matches!(res, Ok(n) if n > 0),
+                    };
+                    if !ok {
+                        break;
+                    }
+                    let size_hex = size_line.trim().split(';').next().unwrap_or("").trim();
+                    let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
+                        break;
+                    };
+                    if chunk_len == 0 {
+                        break;
+                    }
+                    let capped = chunk_len.min(MAX_DAEMON_RESPONSE_BYTES);
+                    let mut chunk = vec![0u8; capped];
+                    if reader.read_exact(&mut chunk).await.is_err() {
+                        break;
+                    }
+                    let mut crlf = [0u8; 2];
+                    let _ = reader.read_exact(&mut crlf).await;
+                    for b in chunk {
+                        if b == b'\n' {
+                            let line = String::from_utf8_lossy(&line_buf);
+                            if let Some(ev) = parse_sse_event_line(&line) {
+                                if tx.send(ev).await.is_err() {
+                                    return;
+                                }
+                            }
+                            line_buf.clear();
+                        } else if line_buf.len() < MAX_SSE_LINE_BYTES {
+                            line_buf.push(b);
+                        }
+                    }
+                } else {
+                    let mut raw_line = String::new();
+                    let ok = tokio::select! {
+                        biased;
+                        _ = tx.closed() => false,
+                        res = reader.read_line(&mut raw_line) => matches!(res, Ok(n) if n > 0),
+                    };
+                    if !ok {
+                        break;
+                    }
+                    if raw_line.len() <= MAX_SSE_LINE_BYTES {
+                        if let Some(ev) = parse_sse_event_line(&raw_line) {
+                            if tx.send(ev).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        Ok(rx)
     }
 
     async fn request_http(&self, method: &str, path: &str, body: Option<&[u8]>) -> Result<Vec<u8>> {
@@ -270,6 +467,18 @@ impl DaemonControlClient {
         }
         Ok(body_bytes)
     }
+}
+
+pub fn parse_sse_event_line(line: &str) -> Option<DaemonStreamEvent> {
+    let trimmed = line.trim_end_matches('\r').trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') {
+        return None;
+    }
+    let data = trimmed.strip_prefix("data:")?.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return None;
+    }
+    serde_json::from_str::<DaemonStreamEvent>(data).ok()
 }
 
 async fn read_bounded_http_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
@@ -496,6 +705,50 @@ mod tests {
             .await
             .expect_err("HTTP redirect must not be followed");
         assert!(redirect_err.to_string().contains("302"));
+    }
+
+    #[tokio::test]
+    async fn subscribe_events_sse_streams_daemon_events_over_http() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer sse-tok-1"));
+                let ev1 = serde_json::to_string(&DaemonStreamEvent::TextDelta {
+                    session_id: "s1".to_string(),
+                    turn: 1,
+                    delta: "hi".to_string(),
+                })
+                .unwrap();
+                let payload = format!("data: {ev1}\n\n");
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{payload}\r\n0\r\n\r\n",
+                    payload.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = DaemonControlClient {
+            uds_path: PathBuf::from("/nonexistent/daemon.sock"),
+            bind_addr: addr.to_string(),
+            bearer_token: Some("sse-tok-1".to_string()),
+        };
+        let mut rx = client.subscribe_events_sse("/api/v1/events").await.unwrap();
+        let ev = rx.recv().await.unwrap();
+        assert_eq!(
+            ev,
+            DaemonStreamEvent::TextDelta {
+                session_id: "s1".to_string(),
+                turn: 1,
+                delta: "hi".to_string(),
+            }
+        );
     }
 
     #[cfg(unix)]

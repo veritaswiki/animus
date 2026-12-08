@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use cmd::acp::AcpCommand;
+use cmd::chat::ChatArgs;
 use cmd::context::ContextCommand;
 use cmd::evolve::EvolveCommand;
 use cmd::goal::GoalArgs;
@@ -24,118 +25,97 @@ use cmd::noema::NoemaCommand;
 #[command(
     name = "animus",
     version,
-    about = "Animus CLI: dual-channel profile governance, zero-schema-tax MCP data-plane, self-evolution, context rollover & rollback"
+    subcommand_precedence_over_arg = true,
+    about = "Animus CLI: interactive REPL, oneshot execution, dual-channel governance, zero-schema-tax MCP, evolution & rollback"
 )]
 struct Cli {
-    /// Explicit channel ("dev" or "stable"). Falls back to ANIMUS_CHANNEL or "stable".
     #[arg(long, global = true)]
     channel: Option<String>,
 
-    /// Explicit out-of-repo profile directory override (overrides ANIMUS_PROFILE_DIR).
     #[arg(long, global = true)]
     profile_dir: Option<PathBuf>,
 
-    /// Emit machine-readable JSON output.
     #[arg(long, global = true)]
     json: bool,
 
+    #[command(flatten)]
+    chat: ChatArgs,
+
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Run the persistent Animus core daemon (Route A Multicall entrypoint; equivalent to `animus-daemon`).
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Daemon {
-        /// Arguments forwarded directly to `animus-daemon` (e.g. `--channel`, `--profile-dir`, `--bind-addr`, `--print-spec`, `--help`).
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
 
-    /// Audit dual-channel isolation, profile 0700/0600 permissions, `agy`, `mygo`, daemon health, and `--agent` guardrail.
     Doctor {
-        /// Treat warnings (e.g. offline daemon or missing optional binary) as non-zero exit failures.
         #[arg(long)]
         strict: bool,
     },
 
-    /// Official Antigravity ACP login & isolated channel status (`login|status`).
     Acp {
         #[command(subcommand)]
         action: AcpCommand,
     },
 
-    /// Execute an autonomous multi-turn ACP engineering goal with optional verification loop.
     Goal(GoalArgs),
 
-    /// Display deterministic isolation paths, ports, sockets, service units, and macOS bundle identifiers.
     #[command(visible_alias = "channel-spec")]
     Channel,
 
-    /// Initialize an isolated out-of-repo profile directory (`~/.animus-dev/` or `~/.animus/`) with 0700/0600 permissions.
     InitProfile {
-        /// Back up and regenerate `config.toml` if it already exists.
         #[arg(long)]
         force: bool,
     },
 
-    /// Zero-schema-tax Data-Plane MCP CLI over `0600` UDS (`animus mcp list|tools|call|serve`).
     Mcp {
         #[command(subcommand)]
         action: McpCommand,
     },
 
-    /// Local Harness² dual-speed self-evolution governance (`list|approve|reject|prune|rollback|self-improve|runs`).
     Evolve {
         #[command(subcommand)]
         action: EvolveCommand,
     },
 
-    /// AI-native 4-layer cognitive memory fabric (`frame|graph|recall|decay|skills`).
     Memory {
         #[command(subcommand)]
         action: MemoryCommand,
     },
 
-    /// Cross-host multi-ACP Agent Mesh discovery and dispatch (`hosts|agents|dispatch`).
     Mesh {
         #[command(subcommand)]
         action: MeshCommand,
     },
 
-    /// Animus Polycentric Field governance, Living Mitosis upgrades, and Sovereign Cipher self-test.
     #[command(visible_alias = "field")]
     Noema {
         #[command(subcommand)]
         action: NoemaCommand,
     },
 
-    /// Trigger zero-downtime daemon hot reload for config, Harness² genes, and memory indexes.
     HotReload(HotReloadArgs),
 
-    /// FreeHand four-track context commands (`rollover|meter|inspect`).
     Context {
         #[command(subcommand)]
         action: ContextCommand,
     },
 
-    /// One-click atomic rollback for Harness² CAS gene store and/or profile `config.toml`.
     Rollback {
-        /// Optional explicit SHA-256 CAS gene tree hash to restore (defaults to HEAD parent).
         #[arg(long)]
         target: Option<String>,
-        /// Roll back only `config.toml` from `<profile_dir>/backups/`.
         #[arg(long, conflicts_with = "genes_only")]
         config_only: bool,
-        /// Roll back only the Harness² CAS gene store.
         #[arg(long, conflicts_with = "config_only")]
         genes_only: bool,
     },
 }
 
-/// Returns `true` when `argv[0]` basename indicates Route A Multicall daemon invocation
-/// (e.g. `animus-daemon`, `animus-daemon-dev`, `/usr/local/bin/animus-daemon`, or `.exe`).
 fn is_daemon_argv0(argv0: Option<&OsStr>) -> bool {
     let Some(raw) = argv0 else {
         return false;
@@ -147,9 +127,6 @@ fn is_daemon_argv0(argv0: Option<&OsStr>) -> bool {
     matches!(normalized, "animus-daemon" | "animus-daemon-dev")
 }
 
-/// Extracts direct `animus daemon [args...]` invocation into `["animus-daemon", args...]`
-/// before `Cli::parse()`, preventing global CLI flag conflicts with daemon flags such as
-/// `--help`, `--version`, `--channel`, or `--profile-dir`.
 fn extract_direct_daemon_subcommand_args(raw_args: &[OsString]) -> Option<Vec<OsString>> {
     if raw_args.get(1).and_then(|s| s.to_str()) != Some("daemon") {
         return None;
@@ -160,8 +137,6 @@ fn extract_direct_daemon_subcommand_args(raw_args: &[OsString]) -> Option<Vec<Os
     Some(forwarded)
 }
 
-/// Rebuilds `animus-daemon` argv when global flags were passed before the `daemon` subcommand
-/// (e.g. `animus --channel dev --profile-dir /tmp/p daemon --print-spec`).
 fn build_daemon_args_from_cli(
     channel: Option<&str>,
     profile_dir: Option<&Path>,
@@ -203,16 +178,16 @@ async fn main() -> Result<()> {
     }
 
     let cli = Cli::parse_from(raw_args);
-    if let Commands::Daemon { args } = cli.command {
+    if let Some(Commands::Daemon { args }) = cli.command {
         let daemon_args =
             build_daemon_args_from_cli(cli.channel.as_deref(), cli.profile_dir.as_deref(), args);
         return animus_daemon::run_daemon_cli_args(daemon_args).await;
     }
     if matches!(
         cli.command,
-        Commands::Noema {
+        Some(Commands::Noema {
             action: NoemaCommand::CipherSelftest
-        }
+        })
     ) {
         return cmd::noema::run_local_cipher_selftest();
     }
@@ -234,30 +209,79 @@ async fn main() -> Result<()> {
     let spec = resolve_channel_spec(&home, &opts)?;
 
     match cli.command {
-        Commands::Daemon { .. } => Ok(()),
-        Commands::Acp { action } => cmd::acp::run(&spec, action, cli.json),
-        Commands::Goal(args) => cmd::goal::run(&spec, args, cli.json).await,
-        Commands::Channel => cmd::channel::run(&spec, cli.json),
-        Commands::InitProfile { force } => cmd::profile::run_init_profile(&spec, force, cli.json),
-        Commands::Doctor { strict } => cmd::doctor::run(&spec, strict, cli.json).await,
-        Commands::Mcp { action } => cmd::mcp::run(&spec, action, cli.json).await,
-        Commands::Evolve { action } => cmd::evolve::run(&spec, action, cli.json).await,
-        Commands::Memory { action } => cmd::memory::run(&spec, action, cli.json),
-        Commands::Mesh { action } => cmd::mesh::run(&spec, action, cli.json).await,
-        Commands::Noema { action } => cmd::noema::run(&spec, action, cli.json).await,
-        Commands::HotReload(args) => cmd::hot_reload::run(&spec, args, cli.json).await,
-        Commands::Context { action } => cmd::context::run(&spec, action, cli.json),
-        Commands::Rollback {
+        None => cmd::chat::run(&spec, cli.chat, cli.json).await,
+        Some(Commands::Daemon { .. }) => Ok(()),
+        Some(Commands::Acp { action }) => cmd::acp::run(&spec, action, cli.json),
+        Some(Commands::Goal(args)) => cmd::goal::run(&spec, args, cli.json).await,
+        Some(Commands::Channel) => cmd::channel::run(&spec, cli.json),
+        Some(Commands::InitProfile { force }) => {
+            cmd::profile::run_init_profile(&spec, force, cli.json)
+        }
+        Some(Commands::Doctor { strict }) => cmd::doctor::run(&spec, strict, cli.json).await,
+        Some(Commands::Mcp { action }) => cmd::mcp::run(&spec, action, cli.json).await,
+        Some(Commands::Evolve { action }) => cmd::evolve::run(&spec, action, cli.json).await,
+        Some(Commands::Memory { action }) => cmd::memory::run(&spec, action, cli.json),
+        Some(Commands::Mesh { action }) => cmd::mesh::run(&spec, action, cli.json).await,
+        Some(Commands::Noema { action }) => cmd::noema::run(&spec, action, cli.json).await,
+        Some(Commands::HotReload(args)) => cmd::hot_reload::run(&spec, args, cli.json).await,
+        Some(Commands::Context { action }) => cmd::context::run(&spec, action, cli.json),
+        Some(Commands::Rollback {
             target,
             config_only,
             genes_only,
-        } => cmd::rollback::run(&spec, target.as_deref(), config_only, genes_only, cli.json),
+        }) => cmd::rollback::run(&spec, target.as_deref(), config_only, genes_only, cli.json),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_repl_and_oneshot_chat_cli_args() {
+        let repl = Cli::try_parse_from(["animus"]).unwrap();
+        assert!(repl.command.is_none());
+        assert!(repl.chat.resolved_prompt().is_none());
+
+        let oneshot = Cli::try_parse_from([
+            "animus",
+            "-p",
+            "summarize @README.md",
+            "--continue",
+            "--host",
+            "peer-01",
+            "--mode",
+            "json",
+            "--tier",
+            "deep",
+            "--thinking",
+            "high",
+            "--provider",
+            "openai-compat",
+            "--policy",
+            "approval-required",
+        ])
+        .unwrap();
+        assert!(oneshot.command.is_none());
+        assert_eq!(
+            oneshot.chat.resolved_prompt().as_deref(),
+            Some("summarize @README.md")
+        );
+        assert!(oneshot.chat.continue_session);
+        assert_eq!(oneshot.chat.host.as_deref(), Some("peer-01"));
+        assert_eq!(oneshot.chat.mode, "json");
+        assert_eq!(oneshot.chat.tier.as_deref(), Some("deep"));
+        assert_eq!(oneshot.chat.thinking.as_deref(), Some("high"));
+        assert_eq!(oneshot.chat.provider.as_deref(), Some("openai-compat"));
+        assert_eq!(oneshot.chat.policy.as_deref(), Some("approval-required"));
+
+        let pos = Cli::try_parse_from(["animus", "explain", "ops.rs"]).unwrap();
+        assert!(pos.command.is_none());
+        assert_eq!(
+            pos.chat.resolved_prompt().as_deref(),
+            Some("explain ops.rs")
+        );
+    }
 
     #[test]
     fn parses_v02_memory_evolve_mesh_and_hot_reload_cli_args() {
@@ -277,12 +301,12 @@ mod tests {
         assert!(mem_frame.json);
         assert!(matches!(
             mem_frame.command,
-            Commands::Memory {
+            Some(Commands::Memory {
                 action: MemoryCommand::Frame {
                     max_bytes: 2048,
                     ..
                 }
-            }
+            })
         ));
 
         let mem_decay = Cli::try_parse_from([
@@ -296,18 +320,18 @@ mod tests {
         .unwrap();
         assert!(matches!(
             mem_decay.command,
-            Commands::Memory {
+            Some(Commands::Memory {
                 action: MemoryCommand::Decay { dry_run: true, .. }
-            }
+            })
         ));
 
         let mem_skills =
             Cli::try_parse_from(["animus", "memory", "skills", "--query", "openapi"]).unwrap();
         assert!(matches!(
             mem_skills.command,
-            Commands::Memory {
+            Some(Commands::Memory {
                 action: MemoryCommand::Skills { query: Some(_), .. }
-            }
+            })
         ));
 
         let evo_si = Cli::try_parse_from([
@@ -323,17 +347,17 @@ mod tests {
         .unwrap();
         assert!(matches!(
             evo_si.command,
-            Commands::Evolve {
+            Some(Commands::Evolve {
                 action: EvolveCommand::SelfImprove(_)
-            }
+            })
         ));
 
         let evo_runs = Cli::try_parse_from(["animus", "evolve", "runs"]).unwrap();
         assert!(matches!(
             evo_runs.command,
-            Commands::Evolve {
+            Some(Commands::Evolve {
                 action: EvolveCommand::Runs
-            }
+            })
         ));
 
         let mesh_dispatch = Cli::try_parse_from([
@@ -354,27 +378,27 @@ mod tests {
         .unwrap();
         assert!(matches!(
             mesh_dispatch.command,
-            Commands::Mesh {
+            Some(Commands::Mesh {
                 action: MeshCommand::Dispatch(_)
-            }
+            })
         ));
 
         let hr =
             Cli::try_parse_from(["animus", "hot-reload", "--reason", "apply c8 hook"]).unwrap();
-        assert!(matches!(hr.command, Commands::HotReload(_)));
+        assert!(matches!(hr.command, Some(Commands::HotReload(_))));
 
         let daemon_cmd =
             Cli::try_parse_from(["animus", "--channel", "dev", "daemon", "--print-spec"]).unwrap();
         assert_eq!(daemon_cmd.channel.as_deref(), Some("dev"));
-        assert!(matches!(daemon_cmd.command, Commands::Daemon { .. }));
+        assert!(matches!(daemon_cmd.command, Some(Commands::Daemon { .. })));
 
         let noema_topo = Cli::try_parse_from(["animus", "--json", "noema", "topology"]).unwrap();
         assert!(noema_topo.json);
         assert!(matches!(
             noema_topo.command,
-            Commands::Noema {
+            Some(Commands::Noema {
                 action: NoemaCommand::Topology
-            }
+            })
         ));
 
         let noema_spawn = Cli::try_parse_from([
@@ -392,9 +416,9 @@ mod tests {
         .unwrap();
         assert!(matches!(
             noema_spawn.command,
-            Commands::Noema {
+            Some(Commands::Noema {
                 action: NoemaCommand::Spawn(ref args)
-            } if args.count == 8
+            }) if args.count == 8
                 && args.role == "shadow"
                 && args.host.as_deref() == Some("shadow-01.example.com")
                 && args.os_process
@@ -411,21 +435,21 @@ mod tests {
         .unwrap();
         assert!(matches!(
             noema_promote.command,
-            Commands::Noema {
+            Some(Commands::Noema {
                 action: NoemaCommand::Promote {
                     ref locus_id,
                     ref reason,
                 }
-            } if locus_id == "locus-shadow-01" && reason.as_deref() == Some("Planned failover")
+            }) if locus_id == "locus-shadow-01" && reason.as_deref() == Some("Planned failover")
         ));
 
         let noema_retire =
             Cli::try_parse_from(["animus", "noema", "retire", "locus-fork-01"]).unwrap();
         assert!(matches!(
             noema_retire.command,
-            Commands::Noema {
+            Some(Commands::Noema {
                 action: NoemaCommand::Retire { ref locus_id, .. }
-            } if locus_id == "locus-fork-01"
+            }) if locus_id == "locus-fork-01"
         ));
 
         let noema_mitosis = Cli::try_parse_from([
@@ -439,58 +463,57 @@ mod tests {
         .unwrap();
         assert!(matches!(
             noema_mitosis.command,
-            Commands::Noema {
+            Some(Commands::Noema {
                 action: NoemaCommand::Mitosis(ref args)
-            } if args.target_version.as_deref() == Some("0.3.0") && args.simulate_failure
+            }) if args.target_version.as_deref() == Some("0.3.0") && args.simulate_failure
         ));
 
         let noema_selftest = Cli::try_parse_from(["animus", "noema", "cipher-selftest"]).unwrap();
         assert!(matches!(
             noema_selftest.command,
-            Commands::Noema {
+            Some(Commands::Noema {
                 action: NoemaCommand::CipherSelftest
-            }
+            })
         ));
 
-        // Verify `animus field ...` visible alias parity across every subcommand.
         let field_topo = Cli::try_parse_from(["animus", "--json", "field", "topology"]).unwrap();
         assert!(field_topo.json);
         assert!(matches!(
             field_topo.command,
-            Commands::Noema {
+            Some(Commands::Noema {
                 action: NoemaCommand::Topology
-            }
+            })
         ));
         let field_spawn =
             Cli::try_parse_from(["animus", "field", "spawn", "--count", "4", "--role", "fork"])
                 .unwrap();
         assert!(matches!(
             field_spawn.command,
-            Commands::Noema {
+            Some(Commands::Noema {
                 action: NoemaCommand::Spawn(ref args)
-            } if args.count == 4 && args.role == "fork"
+            }) if args.count == 4 && args.role == "fork"
         ));
         let field_promote =
             Cli::try_parse_from(["animus", "field", "promote", "locus-shadow-01"]).unwrap();
         assert!(matches!(
             field_promote.command,
-            Commands::Noema {
+            Some(Commands::Noema {
                 action: NoemaCommand::Promote { ref locus_id, .. }
-            } if locus_id == "locus-shadow-01"
+            }) if locus_id == "locus-shadow-01"
         ));
         let field_mitosis = Cli::try_parse_from(["animus", "field", "mitosis"]).unwrap();
         assert!(matches!(
             field_mitosis.command,
-            Commands::Noema {
+            Some(Commands::Noema {
                 action: NoemaCommand::Mitosis(_)
-            }
+            })
         ));
         let field_selftest = Cli::try_parse_from(["animus", "field", "cipher-selftest"]).unwrap();
         assert!(matches!(
             field_selftest.command,
-            Commands::Noema {
+            Some(Commands::Noema {
                 action: NoemaCommand::CipherSelftest
-            }
+            })
         ));
     }
 
