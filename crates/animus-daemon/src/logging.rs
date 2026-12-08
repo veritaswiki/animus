@@ -489,10 +489,7 @@ fn redact_kv_secrets(input: &str) -> String {
                 } else {
                     while let Some(b) = bytes.get(val_end) {
                         if b.is_ascii_whitespace()
-                            || matches!(
-                                *b,
-                                b'&' | b';' | b',' | b'}' | b']' | b')' | b'"' | b'\''
-                            )
+                            || matches!(*b, b'&' | b';' | b',' | b'}' | b']' | b')' | b'"' | b'\'')
                         {
                             break;
                         }
@@ -520,14 +517,7 @@ fn redact_kv_secrets(input: &str) -> String {
 
 fn redact_prefixed_tokens(input: &str) -> String {
     const PREFIXES: [&[u8]; 8] = [
-        b"sk-",
-        b"ghp_",
-        b"gho_",
-        b"ghu_",
-        b"ghs_",
-        b"AIza",
-        b"xoxb-",
-        b"xoxp-",
+        b"sk-", b"ghp_", b"gho_", b"ghu_", b"ghs_", b"AIza", b"xoxb-", b"xoxp-",
     ];
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
