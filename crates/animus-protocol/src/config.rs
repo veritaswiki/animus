@@ -92,6 +92,8 @@ pub struct ProfileConfig {
     pub memory: MemoryConfig,
     pub evolution: EvolutionConfig,
     pub security: SecurityConfig,
+    #[serde(default)]
+    pub peers: Vec<StaticPeerConfig>,
 }
 
 impl ProfileConfig {
@@ -104,6 +106,10 @@ impl ProfileConfig {
 
     /// Enforces protocol-level architectural and safety invariants.
     pub fn validate(&self) -> Result<(), ProtocolError> {
+        if let Some(ref peer_bind_addr) = self.daemon.peer_bind_addr {
+            validate_peer_bind_addr(peer_bind_addr)?;
+        }
+        validate_static_peers(&self.peers)?;
         if !self.acp.forbid_custom_agent_flag {
             return Err(ProtocolError::ConfigValidation(
                 "acp.forbid_custom_agent_flag must remain true to prevent custom --agent quota traps"
@@ -182,6 +188,8 @@ pub struct ChannelConfig {
 #[serde(default)]
 pub struct DaemonConfig {
     pub bind_addr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_bind_addr: Option<String>,
     pub log_level: String,
 }
 
@@ -189,6 +197,7 @@ impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
             bind_addr: Channel::Stable.http_bind_addr().to_string(),
+            peer_bind_addr: None,
             log_level: "info".to_string(),
         }
     }
@@ -308,7 +317,8 @@ pub use crate::config_openai::{
     MAX_OPENAI_COMPAT_TOOL_STEPS, MIN_OPENAI_COMPAT_RESPONSE_BYTES,
 };
 pub use crate::config_security::{
-    A2aRelayConfig, SecurityConfig, VarlockProxyConfig, VarlockRoute,
+    decode_ed25519_pubkey_b64, validate_peer_bind_addr, validate_static_peers, A2aRelayConfig,
+    SecurityConfig, StaticPeerConfig, VarlockProxyConfig, VarlockRoute, ALLOWED_PEER_CAPABILITIES,
 };
 
 /// `[memory]` configuration for compiled prompt budgets and external out-of-repo providers.
@@ -384,6 +394,9 @@ impl Default for EvolutionConfig {
 
 #[cfg(test)]
 mod tests {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+
     use super::*;
 
     #[test]
@@ -393,6 +406,8 @@ mod tests {
             ProfileConfig::parse_toml(raw).expect("config.example.toml must parse & validate");
         assert_eq!(cfg.channel.mode, Channel::Stable);
         assert_eq!(cfg.daemon.bind_addr, "127.0.0.1:17420");
+        assert_eq!(cfg.daemon.peer_bind_addr, None);
+        assert!(cfg.peers.is_empty());
         assert!(cfg.acp.process_per_session);
         assert!(cfg.acp.forbid_custom_agent_flag);
         assert_eq!(cfg.acp.default_provider, AcpProviderKind::Antigravity);
@@ -412,6 +427,48 @@ mod tests {
             .security
             .varlock
             .is_placeholder(&cfg.a2a.relay_auth_token));
+    }
+
+    #[test]
+    fn parses_peer_bind_addr_and_static_peers_toml() {
+        let pubkey = URL_SAFE_NO_PAD.encode([42u8; 32]);
+        let raw = format!(
+            r#"
+[daemon]
+bind_addr = "127.0.0.1:17420"
+peer_bind_addr = "192.168.10.5:17421"
+
+[[peers]]
+id = "workstation-1"
+endpoint = "http://192.168.10.6:17421"
+pubkey_b64 = "{pubkey}"
+capabilities = ["mesh", "noema", "approve"]
+"#
+        );
+        let cfg = ProfileConfig::parse_toml(&raw).expect("peer config must parse");
+        assert_eq!(
+            cfg.daemon.peer_bind_addr.as_deref(),
+            Some("192.168.10.5:17421")
+        );
+        assert_eq!(cfg.peers.len(), 1);
+        assert_eq!(cfg.peers[0].id, "workstation-1");
+        assert_eq!(cfg.peers[0].capabilities, vec!["mesh", "noema", "approve"]);
+
+        let bad_bind = r#"
+[daemon]
+peer_bind_addr = "0.0.0.0:17421"
+"#;
+        assert!(ProfileConfig::parse_toml(bad_bind).is_err());
+
+        let bad_peer = format!(
+            r#"
+[[peers]]
+id = "cloud-meta"
+endpoint = "http://169.254.169.254/latest/meta-data"
+pubkey_b64 = "{pubkey}"
+"#
+        );
+        assert!(ProfileConfig::parse_toml(&bad_peer).is_err());
     }
 
     #[test]
