@@ -13,7 +13,7 @@
 #       App:      /Applications/Animus.app (wiki.veritas.animus)
 #       Profile:  $HOME/.animus/
 #       Binaries: $HOME/.local/bin/{animus,animus-daemon,animus-hook}
-#   - Atomically preserves /Applications/Animus.prev.app,
+#   - Atomically preserves $HOME/.animus/backups/Animus.prev.app.bak,
 #     $HOME/.animus/backups/bin-<prev-ver>/, and
 #     $HOME/.animus/backups/config-<prev-ver>-<stamp>/ before upgrading.
 #   - Supports `--rollback` for instant atomic recovery of App + CLI/Daemon/Hook + config.
@@ -27,9 +27,10 @@ ROLLBACK=false
 DRY_RUN=false
 
 APP_TARGET="/Applications/Animus.app"
-APP_PREV="/Applications/Animus.prev.app"
+LEGACY_APP_PREV="/Applications/Animus.prev.app"
 PROFILE_DIR="${HOME}/.animus"
 BACKUP_ROOT="${PROFILE_DIR}/backups"
+APP_PREV="${BACKUP_ROOT}/Animus.prev.app.bak"
 VERSION_FILE="${PROFILE_DIR}/stable-version.txt"
 PREV_VERSION_FILE="${BACKUP_ROOT}/prev-version.txt"
 BIN_DIR="${HOME}/.local/bin"
@@ -46,7 +47,7 @@ Options:
   vX.Y.Z             Positional SemVer release tag (equivalent to --version vX.Y.Z)
   --version vX.Y.Z   Install a specific SemVer release tag (default: latest stable Release)
   --repo owner/name  GitHub repository (default: veritaswiki/animus)
-  --rollback         Atomically restore /Applications/Animus.prev.app, CLI/Daemon/Hook binaries & latest config backup
+  --rollback         Atomically restore previous Animus.app backup, CLI/Daemon/Hook binaries & latest config backup
   --dry-run          Print planned operations without modifying disk
 EOF
 }
@@ -253,7 +254,12 @@ reload_launch_agent() {
 }
 
 do_rollback() {
-  local tmp_swap="/Applications/Animus.rollback-tmp.app"
+  local tmp_swap="/Applications/.Animus.rollback-tmp.$$.app"
+  local rollback_stage="/Applications/.Animus.rollback-stage.$$.app"
+  local backup_app_src="${APP_PREV}"
+  if [[ ! -d "${backup_app_src}" && -d "${LEGACY_APP_PREV}" ]]; then
+    backup_app_src="${LEGACY_APP_PREV}"
+  fi
   local latest_bin_backup=""
   latest_bin_backup="$(resolve_rollback_bin_backup)"
   local latest_config_backup=""
@@ -263,11 +269,11 @@ do_rollback() {
 
   if [[ "${DRY_RUN}" == "true" ]]; then
     local app_status="missing"
-    [[ -d "${APP_PREV}" ]] && app_status="present"
+    [[ -d "${backup_app_src}" ]] && app_status="present"
     cat <<EOF
 [dry-run] Channel:       stable (ANIMUS_CHANNEL=stable)
-[dry-run] App rollback:  ${APP_TARGET} <- ${APP_PREV} (${app_status})
-                         mv ${APP_TARGET} -> ${tmp_swap}; mv ${APP_PREV} -> ${APP_TARGET}; rm -rf ${tmp_swap}
+[dry-run] App rollback:  ${APP_TARGET} <- ${backup_app_src} (${app_status})
+                         cp -pR ${backup_app_src} -> ${rollback_stage}; mv ${APP_TARGET} -> ${tmp_swap}; mv ${rollback_stage} -> ${APP_TARGET}; rm -rf ${tmp_swap}
 [dry-run] Bin rollback:  ${BIN_DIR}/{animus,animus-daemon,animus-hook} <- ${latest_bin_backup:-${BACKUP_ROOT}/bin-<prev-ver>}
 [dry-run] Config restore: ${PROFILE_DIR}/config.toml <- ${latest_config_backup:-${BACKUP_ROOT}/config-<prev-ver>-<stamp>}/config.toml
 [dry-run] Version file:  ${VERSION_FILE} <- ${PREV_VERSION_FILE}
@@ -276,18 +282,22 @@ EOF
     return 0
   fi
 
-  if [[ ! -d "${APP_PREV}" ]]; then
-    echo "[install-stable] ERROR: no previous backup app found at ${APP_PREV}." >&2
+  if [[ ! -d "${backup_app_src}" ]]; then
+    echo "[install-stable] ERROR: no previous backup app found at ${APP_PREV} (or legacy ${LEGACY_APP_PREV})." >&2
     exit 1
   fi
 
-  echo "[install-stable] Rolling back ${APP_TARGET} <- ${APP_PREV}"
-  rm -rf "${tmp_swap}"
+  echo "[install-stable] Rolling back ${APP_TARGET} <- ${backup_app_src}"
+  rm -rf "${tmp_swap}" "${rollback_stage}"
+  cp -pR "${backup_app_src}" "${rollback_stage}"
   if [[ -d "${APP_TARGET}" ]]; then
     mv "${APP_TARGET}" "${tmp_swap}"
   fi
-  mv "${APP_PREV}" "${APP_TARGET}"
+  mv "${rollback_stage}" "${APP_TARGET}"
   rm -rf "${tmp_swap}"
+  if [[ "${backup_app_src}" == "${LEGACY_APP_PREV}" ]]; then
+    rm -rf "${LEGACY_APP_PREV}"
+  fi
 
   if [[ -n "${latest_bin_backup}" && -d "${latest_bin_backup}" ]]; then
     mkdir -p "${BIN_DIR}"
@@ -394,7 +404,9 @@ EOF
 fi
 
 WORKDIR="$(mktemp -d)"
-trap 'rm -rf "${WORKDIR}"' EXIT
+STAGE_APP="/Applications/.Animus.staging.$$.app"
+APP_PREV_STAGE=""
+trap 'rm -rf "${WORKDIR}" "${STAGE_APP}"; [[ -n "${APP_PREV_STAGE}" ]] && rm -rf "${APP_PREV_STAGE}" || true' EXIT
 
 echo "[install-stable] Downloading ${VERSION} checksums from ${REPO}..."
 curl -fsSL "${BASE_URL}/${SUMS_FILE}" -o "${WORKDIR}/${SUMS_FILE}"
@@ -418,7 +430,7 @@ echo "[install-stable] Verifying SHA256SUMS..."
 )
 
 mkdir -p "${PROFILE_DIR}" "${PROFILE_DIR}/run" "${PROFILE_DIR}/gemini" "${BACKUP_ROOT}" "${BIN_DIR}"
-chmod 700 "${PROFILE_DIR}/run"
+chmod 700 "${PROFILE_DIR}/run" "${BACKUP_ROOT}"
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_DIR="${BACKUP_ROOT}/config-${PREV_VER}-${STAMP}"
@@ -468,16 +480,22 @@ if ! codesign --verify --deep --strict "${WORKDIR}/app/Animus.app"; then
   exit 1
 fi
 
-# Atomic swap preserving Animus.prev.app for --rollback
-STAGE_APP="/Applications/Animus.staging.app"
 rm -rf "${STAGE_APP}"
 cp -pR "${WORKDIR}/app/Animus.app" "${STAGE_APP}"
 
 if [[ -d "${APP_TARGET}" ]]; then
+  APP_PREV_STAGE="${BACKUP_ROOT}/.Animus.prev.$$.staging"
+  rm -rf "${APP_PREV_STAGE}"
+  cp -pR "${APP_TARGET}" "${APP_PREV_STAGE}"
   rm -rf "${APP_PREV}"
-  mv "${APP_TARGET}" "${APP_PREV}"
+  mv "${APP_PREV_STAGE}" "${APP_PREV}"
+  rm -rf "${APP_TARGET}"
 fi
 mv "${STAGE_APP}" "${APP_TARGET}"
+if [[ -d "${LEGACY_APP_PREV}" ]]; then
+  rm -rf "${LEGACY_APP_PREV}"
+  echo "[install-stable] Removed legacy ${LEGACY_APP_PREV} (backup now stored under ${APP_PREV})."
+fi
 
 # Install Route A Multicall (`animus` + symlink `animus-daemon -> animus` + standalone `animus-hook`)
 # or legacy dual-binary layout transparently so LaunchAgent `wiki.veritas.animus.daemon` always works.

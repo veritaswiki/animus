@@ -11,7 +11,7 @@ import {
 import type { Channel } from "./a2a/constants.ts";
 import type { AgentCard, AgentSkill } from "./a2a/types.ts";
 
-export const ANIMUS_VERSION = "0.7.0";
+export const ANIMUS_VERSION = "0.7.1";
 
 export * from "./a2a/constants.ts";
 export * from "./a2a/types.ts";

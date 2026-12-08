@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-08
+
+### Fixed
+- **macOS GPUI Blank Text Rendering (`animus-ui-gpui`)**: Enabled `gpui`'s `font-kit` feature unconditionally on `target_os = "macos"` so `MacPlatform` initializes `MacTextSystem` (CoreText) instead of falling back to `NoopTextSystem`, and added a fail-closed `CoreText.framework` linkage check to `scripts/bundle-gpui-macos-app.sh` and `.github/workflows/release.yml`.
+- **macOS Upgrade Backup Pollution (`scripts/install-stable-macos.sh`)**: Moved the atomic rollback app backup out of `/Applications/Animus.prev.app` into `~/.animus/backups/Animus.prev.app.bak` (chmod `0700`) with hidden staging paths and automatic cleanup of legacy `/Applications/Animus.prev.app`, eliminating duplicate `Animus` / `Animus.prev` entries in Finder, Launchpad, and Spotlight while preserving `--rollback`.
+
 ## [0.7.0] - 2026-12-08
 
 ### Added

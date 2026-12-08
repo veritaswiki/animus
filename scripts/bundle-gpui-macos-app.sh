@@ -32,6 +32,13 @@ mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/animus-desktop"
 chmod 0755 "${APP_DIR}/Contents/MacOS/animus-desktop"
 
+if command -v otool >/dev/null 2>&1; then
+  if ! otool -L "${APP_DIR}/Contents/MacOS/animus-desktop" | grep -q 'CoreText\.framework'; then
+    echo "[bundle-gpui] ERROR: binary missing CoreText.framework linkage (gpui font-kit disabled; text will not render)" >&2
+    exit 1
+  fi
+fi
+
 # Generate AppIcon.icns from PNG on macOS using sips + iconutil
 if [[ -f "${ICON_SRC}" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
   ICONSET_TMP="$(mktemp -d)/AppIcon.iconset"

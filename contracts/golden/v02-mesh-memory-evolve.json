@@ -324,7 +324,7 @@
           "primary",
           "genui"
         ],
-        "version": "0.7.0"
+        "version": "0.7.1"
       },
       {
         "activeSessions": 1,
@@ -423,7 +423,7 @@
           "primary",
           "genui"
         ],
-        "version": "0.7.0"
+        "version": "0.7.1"
       },
       {
         "activeSessions": 1,
@@ -456,7 +456,7 @@
     "online": true,
     "os": "linux",
     "transport": "relay_ws",
-    "version": "0.7.0"
+    "version": "0.7.1"
   },
   "meshHostsResponse": {
     "hosts": [
@@ -483,7 +483,7 @@
               "primary",
               "genui"
             ],
-            "version": "0.7.0"
+            "version": "0.7.1"
           },
           {
             "activeSessions": 1,
@@ -516,7 +516,7 @@
         "online": true,
         "os": "linux",
         "transport": "relay_ws",
-        "version": "0.7.0"
+        "version": "0.7.1"
       }
     ],
     "localHostId": "host-01",
