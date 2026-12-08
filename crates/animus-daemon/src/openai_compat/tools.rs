@@ -13,6 +13,7 @@ use tokio::sync::watch;
 use crate::acp_permission_parse::is_safe_auto_accept_shell_command;
 
 const MAX_READ_FILE_BYTES: usize = 256 * 1024;
+const MAX_TOOL_READ_BYTES: usize = 8 * 1024 * 1024;
 const MAX_COMMAND_OUTPUT_BYTES: usize = 64 * 1024;
 const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 60;
 const MAX_COMMAND_TIMEOUT_SECS: u64 = 120;
@@ -115,6 +116,25 @@ pub async fn resolve_workspace_path(
         canon_cwd.join(input)
     };
 
+    if let Ok(meta) = tokio::fs::symlink_metadata(&candidate).await {
+        if meta.file_type().is_symlink() {
+            return Err(format!("path '{trimmed}' must not be a symbolic link"));
+        }
+    }
+    if let Ok(rel) = candidate.strip_prefix(&canon_cwd) {
+        let mut walk = canon_cwd.clone();
+        for comp in rel.components() {
+            if let Component::Normal(part) = comp {
+                walk.push(part);
+                if let Ok(meta) = tokio::fs::symlink_metadata(&walk).await {
+                    if meta.file_type().is_symlink() {
+                        return Err(format!("path '{trimmed}' traverses a symbolic link"));
+                    }
+                }
+            }
+        }
+    }
+
     if tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
         let resolved = tokio::fs::canonicalize(&candidate)
             .await
@@ -179,6 +199,65 @@ pub async fn resolve_workspace_path(
         return Err(format!("path '{trimmed}' escapes workspace boundary"));
     }
     Ok(final_path)
+}
+
+async fn read_bounded_regular_file(path: &Path, display_path: &str) -> Result<Vec<u8>, String> {
+    let pre_meta = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(|err| format!("failed to inspect '{display_path}': {err}"))?;
+    if pre_meta.file_type().is_symlink() {
+        return Err(format!("refusing to read symbolic link '{display_path}'"));
+    }
+    if !pre_meta.is_file() {
+        return Err(format!(
+            "refusing to read non-regular file '{display_path}'"
+        ));
+    }
+    if pre_meta.len() > MAX_TOOL_READ_BYTES as u64 {
+        return Err(format!(
+            "file exceeds read limit ({MAX_TOOL_READ_BYTES} bytes): '{display_path}'"
+        ));
+    }
+
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|err| format!("failed to open '{display_path}': {err}"))?;
+    let handle_meta = file
+        .metadata()
+        .await
+        .map_err(|err| format!("failed to stat open handle for '{display_path}': {err}"))?;
+    if !handle_meta.is_file() {
+        return Err(format!(
+            "refusing to read non-regular file '{display_path}'"
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if pre_meta.dev() != handle_meta.dev() || pre_meta.ino() != handle_meta.ino() {
+            return Err(format!(
+                "file identity changed during open for '{display_path}'"
+            ));
+        }
+    }
+    if handle_meta.len() > MAX_TOOL_READ_BYTES as u64 {
+        return Err(format!(
+            "file exceeds read limit ({MAX_TOOL_READ_BYTES} bytes): '{display_path}'"
+        ));
+    }
+
+    let mut buf = Vec::new();
+    let mut limited = file.take(MAX_TOOL_READ_BYTES as u64 + 1);
+    limited
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|err| format!("failed to read '{display_path}': {err}"))?;
+    if buf.len() > MAX_TOOL_READ_BYTES {
+        return Err(format!(
+            "file exceeds read limit ({MAX_TOOL_READ_BYTES} bytes): '{display_path}'"
+        ));
+    }
+    Ok(buf)
 }
 
 pub fn check_tool_permission(
@@ -279,12 +358,12 @@ async fn execute_read_file(
             };
         }
     };
-    let bytes = match tokio::fs::read(&resolved).await {
+    let bytes = match read_bounded_regular_file(&resolved, &args.path).await {
         Ok(b) => b,
         Err(err) => {
             return ToolExecutionOutput {
                 ok: false,
-                content: format!("error: failed to read '{}': {err}", args.path),
+                content: format!("error: {err}"),
                 summary: format!("read_file failed: {}", args.path),
             };
         }
@@ -388,7 +467,17 @@ async fn execute_edit_file(
             };
         }
     };
-    let original = match tokio::fs::read_to_string(&resolved).await {
+    let bytes = match read_bounded_regular_file(&resolved, &args.path).await {
+        Ok(b) => b,
+        Err(err) => {
+            return ToolExecutionOutput {
+                ok: false,
+                content: format!("error: {err}"),
+                summary: format!("edit_file failed: {}", args.path),
+            };
+        }
+    };
+    let original = match String::from_utf8(bytes) {
         Ok(s) => s,
         Err(err) => {
             return ToolExecutionOutput {
