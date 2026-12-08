@@ -1,10 +1,8 @@
-//! Desktop / Web Control API routes (`/api/v1/...`).
-
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use animus_acp::TranscriptReader;
+use animus_acp::{TranscriptReader, TranscriptSummary};
 use animus_core::context::{JournalAuthor, JournalEntryKind};
 use animus_protocol::daemon_api::{
     ApprovalDecideRequest, HealthResponse, OpsActionRequest, OpsActionResponse, OpsStatusResponse,
@@ -41,19 +39,37 @@ use crate::ops::{build_ops_status, execute_ops_action};
 pub use crate::preferences::{get_preferences, patch_preferences_handler as patch_preferences};
 use crate::state::{DaemonState, SessionMessage};
 
-/// Strict Content-Security-Policy applied when serving Tier 2 HTML artifacts over `/api/v1/artifacts/{id}`.
 pub const TIER2_ARTIFACT_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-ancestors 'none';";
 
-/// `GET /healthz` — lightweight liveness probe (exempt from local TCP Bearer auth).
+const MAX_HOOK_TRANSCRIPT_BYTES: u64 = 8 * 1024 * 1024;
+
+async fn read_transcript_summary_bounded(path: String) -> Option<TranscriptSummary> {
+    tokio::task::spawn_blocking(move || {
+        let meta = std::fs::symlink_metadata(&path).ok()?; // ASYNC-SYNC-OK:
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return None;
+        }
+        if meta.len() > MAX_HOOK_TRANSCRIPT_BYTES {
+            return None;
+        }
+        TranscriptReader::read_file(&path).ok()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub async fn get_healthz() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok" }))
 }
 
-/// `GET /readyz` — readiness probe verifying profile directory accessibility and runtime state.
 pub async fn get_readyz(
     State(state): State<Arc<DaemonState>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let profile_ok = state.spec.profile_dir.is_dir();
+    let profile_ok = tokio::fs::metadata(&state.spec.profile_dir)
+        .await
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
     let status_code = if profile_ok {
         StatusCode::OK
     } else {
@@ -68,7 +84,6 @@ pub async fn get_readyz(
     )
 }
 
-/// `GET /api/v1/metrics` — structured runtime metrics snapshot for observability & anomaly detection.
 pub async fn get_metrics(State(state): State<Arc<DaemonState>>) -> Json<serde_json::Value> {
     let ops = build_ops_status(&state).await;
     let relay_reconnect_attempts = state.relay_status.read().await.reconnect_attempts;
@@ -101,7 +116,6 @@ pub async fn get_metrics(State(state): State<Arc<DaemonState>>) -> Json<serde_js
     }))
 }
 
-/// `GET /api/v1/health`
 pub async fn get_health(State(state): State<Arc<DaemonState>>) -> Json<HealthResponse> {
     let ops = build_ops_status(&state).await;
     Json(HealthResponse {
@@ -140,14 +154,12 @@ pub struct CreateSessionRequest {
     pub model: Option<String>,
 }
 
-/// `GET /api/v1/sessions`
 pub async fn list_sessions(State(state): State<Arc<DaemonState>>) -> Json<serde_json::Value> {
     let mut sessions: Vec<_> = state.sessions.read().await.values().cloned().collect();
     sessions.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     Json(serde_json::json!({ "sessions": sessions }))
 }
 
-/// `POST /api/v1/sessions`
 pub async fn create_session(
     State(state): State<Arc<DaemonState>>,
     body: Option<Json<CreateSessionRequest>>,
@@ -193,7 +205,6 @@ pub async fn create_session(
     (StatusCode::CREATED, Json(serde_json::json!(sess)))
 }
 
-/// `GET /api/v1/sessions/{id}`
 pub async fn get_session(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
@@ -208,7 +219,6 @@ pub async fn get_session(
     Ok(Json(serde_json::json!(sess)))
 }
 
-/// `DELETE /api/v1/sessions/{id}` — deletes a session and gracefully closes its ACP subprocess.
 pub async fn delete_session(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
@@ -236,7 +246,6 @@ pub struct SessionPromptRequest {
     pub reasoning_effort: Option<String>,
 }
 
-/// `POST /api/v1/sessions/{id}/prompt`
 pub async fn prompt_session(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
@@ -340,8 +349,6 @@ pub async fn prompt_session(
     })))
 }
 
-/// `POST /api/v1/sessions/{id}/cancel` — cancels an active ACP turn, autonomous goal, or
-/// running external CLI provider subprocess for `id`.
 pub async fn cancel_session(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
@@ -376,14 +383,12 @@ pub async fn cancel_session(
     })))
 }
 
-/// Request payload for switching `GenUiMode` on an active session.
 #[derive(Debug, Deserialize)]
 pub struct SetGenUiModeRequest {
     #[serde(alias = "genui_mode", alias = "genuiMode")]
     pub mode: GenUiMode,
 }
 
-/// `PATCH /api/v1/sessions/{id}/genui-mode` (and `POST` alias)
 pub async fn set_session_genui_mode(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
@@ -401,7 +406,6 @@ pub async fn set_session_genui_mode(
     })))
 }
 
-/// `POST /api/v1/sessions/{id}/rollover`
 pub async fn rollover_session(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
@@ -420,7 +424,6 @@ pub async fn rollover_session(
     }))
 }
 
-/// `GET /api/v1/events` — real-time Server-Sent Events stream of [`DaemonStreamEvent`].
 pub async fn stream_events(
     State(state): State<Arc<DaemonState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
@@ -446,7 +449,6 @@ pub async fn stream_events(
     )
 }
 
-/// `GET /api/v1/artifacts/{id}` — serves out-of-band Tier 2 HTML / JSON artifacts with strict security CSP.
 pub async fn get_artifact(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
@@ -479,7 +481,6 @@ pub async fn get_artifact(
     Ok((StatusCode::OK, headers, bytes).into_response())
 }
 
-/// `POST /api/v1/artifacts/{id}/action` — accepts host-validated interactive widget actions.
 pub async fn post_artifact_action(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
@@ -498,7 +499,6 @@ pub async fn post_artifact_action(
     }))
 }
 
-/// Request payload for `POST /api/v1/approvals`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateApprovalRequest {
@@ -512,13 +512,11 @@ pub struct CreateApprovalRequest {
     pub ttl_secs: Option<i64>,
 }
 
-/// `GET /api/v1/approvals`
 pub async fn list_approvals(State(state): State<Arc<DaemonState>>) -> Json<serde_json::Value> {
     let items: Vec<_> = state.approvals.read().await.values().cloned().collect();
     Json(serde_json::json!({ "approvals": items }))
 }
 
-/// `POST /api/v1/approvals`
 pub async fn create_approval(
     State(state): State<Arc<DaemonState>>,
     Json(req): Json<CreateApprovalRequest>,
@@ -536,7 +534,6 @@ pub async fn create_approval(
     Ok((StatusCode::CREATED, Json(serde_json::json!(rec))))
 }
 
-/// `POST /api/v1/approvals/{id}/decide` (and `POST /api/v1/approvals/{id}` alias)
 pub async fn decide_approval(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
@@ -559,7 +556,6 @@ pub async fn decide_approval(
     Ok(Json(serde_json::json!(rec)))
 }
 
-/// `POST /api/v1/hooks/{event}` — handles all 6 Antigravity synchronous lifecycle hooks.
 pub async fn handle_hook(
     State(state): State<Arc<DaemonState>>,
     Path(raw_event): Path<String>,
@@ -619,6 +615,10 @@ pub async fn handle_hook(
         }
         HookEvent::PreInvocation => {
             let _ = state.ensure_session(&conv_id).await;
+            let transcript_summary = match payload.transcript_path.as_ref() {
+                Some(path) => read_transcript_summary_bounded(path.clone()).await,
+                None => None,
+            };
             let meter = {
                 let mut sessions = state.sessions.write().await;
                 let sess = sessions.get_mut(&conv_id).ok_or_else(|| {
@@ -628,14 +628,12 @@ pub async fn handle_hook(
                     sess.provider = p;
                 }
 
-                if let Some(transcript_path) = &payload.transcript_path {
-                    if let Ok(summary) = TranscriptReader::read_file(transcript_path) {
-                        sess.meter = summary.to_context_meter(
-                            &sess.session_id,
-                            sess.meter.context_window_tokens,
-                            live_cfg.memory.rollover_fallback_tokens,
-                        );
-                    }
+                if let Some(summary) = transcript_summary {
+                    sess.meter = summary.to_context_meter(
+                        &sess.session_id,
+                        sess.meter.context_window_tokens,
+                        live_cfg.memory.rollover_fallback_tokens,
+                    );
                 }
                 if let Some(inv_num) = payload.invocation_num {
                     sess.meter.turn = inv_num;
@@ -665,7 +663,6 @@ pub async fn handle_hook(
         }
         HookEvent::PreToolUse => evaluate_pre_tool_use(&payload).to_json_value(),
         HookEvent::PostToolUse => {
-            // Strictly obey `hooks.md` empirical boundary: stdin has NO raw tool output.
             if let Some(tc) = &payload.tool_call {
                 if is_render_ui_tool(&tc.name) && payload.error.is_none() {
                     let _ = state.ensure_session(&conv_id).await;
@@ -675,18 +672,21 @@ pub async fn handle_hook(
             evaluate_post_tool_use(&payload).to_json_value()
         }
         HookEvent::PostInvocation => {
-            if let Some(transcript_path) = &payload.transcript_path {
-                if let Ok(summary) = TranscriptReader::read_file(transcript_path) {
-                    let mut sessions = state.sessions.write().await;
-                    if let Some(sess) = sessions.get_mut(&conv_id) {
-                        sess.meter = summary.to_context_meter(
-                            &sess.session_id,
-                            sess.meter.context_window_tokens,
-                            live_cfg.memory.rollover_fallback_tokens,
-                        );
-                        state.emit_event(DaemonStreamEvent::ContextMeterUpdated {
-                            meter: sess.meter.clone(),
-                        });
+            if let Some(transcript_path) = payload.transcript_path.clone() {
+                if let Some(summary) = read_transcript_summary_bounded(transcript_path).await {
+                    let meter = {
+                        let mut sessions = state.sessions.write().await;
+                        sessions.get_mut(&conv_id).map(|sess| {
+                            sess.meter = summary.to_context_meter(
+                                &sess.session_id,
+                                sess.meter.context_window_tokens,
+                                live_cfg.memory.rollover_fallback_tokens,
+                            );
+                            sess.meter.clone()
+                        })
+                    };
+                    if let Some(meter) = meter {
+                        state.emit_event(DaemonStreamEvent::ContextMeterUpdated { meter });
                     }
                 }
             }
@@ -704,7 +704,6 @@ pub async fn handle_hook(
                 &payload,
             );
 
-            // Reset `ui_emitted` once the turn is allowed to conclude cleanly.
             if decision.decision != Some(HookDecision::Continue) {
                 if let Some(s) = state.sessions.write().await.get_mut(&conv_id) {
                     s.ui_emitted = false;
@@ -717,16 +716,72 @@ pub async fn handle_hook(
     Ok(Json(response))
 }
 
-/// `GET /api/v1/ops/status`
 pub async fn get_ops_status(State(state): State<Arc<DaemonState>>) -> Json<OpsStatusResponse> {
     Json(build_ops_status(&state).await)
 }
 
-/// `POST /api/v1/ops/action`
 pub async fn post_ops_action(
     State(state): State<Arc<DaemonState>>,
     Json(req): Json<OpsActionRequest>,
 ) -> Result<Json<OpsActionResponse>, DaemonError> {
     let resp = execute_ops_action(&state, req).await?;
     Ok(Json(resp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_transcript_summary_bounded, MAX_HOOK_TRANSCRIPT_BYTES};
+
+    #[tokio::test]
+    async fn read_transcript_summary_bounded_reads_valid_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("transcript.jsonl");
+        let content = r#"{"type":"PLANNER_RESPONSE","input_tokens":1200,"cache_read_tokens":800,"output_tokens":150}"#;
+        std::fs::write(&path, format!("{content}\n")).expect("write transcript");
+
+        let summary = read_transcript_summary_bounded(path.to_string_lossy().into_owned())
+            .await
+            .expect("valid transcript should parse");
+        assert_eq!(summary.total_input_tokens, 1200);
+        assert_eq!(summary.total_cache_read_tokens, 800);
+        assert_eq!(summary.total_output_tokens, 150);
+    }
+
+    #[tokio::test]
+    async fn read_transcript_summary_bounded_rejects_oversized_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("oversized.jsonl");
+        let file = std::fs::File::create(&path).expect("create oversized file");
+        file.set_len(MAX_HOOK_TRANSCRIPT_BYTES + 1)
+            .expect("set oversized len");
+
+        let summary = read_transcript_summary_bounded(path.to_string_lossy().into_owned()).await;
+        assert!(summary.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_transcript_summary_bounded_rejects_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("real.jsonl");
+        let link = dir.path().join("link.jsonl");
+        std::fs::write(
+            &target,
+            "{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":500,\"cache_read_tokens\":100,\"output_tokens\":50}\n",
+        )
+        .expect("write target");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+
+        let summary = read_transcript_summary_bounded(link.to_string_lossy().into_owned()).await;
+        assert!(summary.is_none());
+    }
+
+    #[tokio::test]
+    async fn read_transcript_summary_bounded_returns_none_for_missing_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("does-not-exist.jsonl");
+
+        let summary = read_transcript_summary_bounded(missing.to_string_lossy().into_owned()).await;
+        assert!(summary.is_none());
+    }
 }
