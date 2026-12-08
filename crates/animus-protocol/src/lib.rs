@@ -1,27 +1,5 @@
-//! Shared protocol contracts and canonical stateless primitives for the Animus ecosystem.
 #![forbid(unsafe_code)]
-//!
-//! All Rust crates, Go desktop clients, and Web/Cloudflare Relay components
-//! align against the schemas and deterministic golden vectors rooted in this crate:
-//! - [`channel`]: Deterministic `dev` / `stable` isolation paths, ports, bundle IDs, and services.
-//! - [`config`]: Out-of-repo profile, external memory provider, A2A relay, and Varlock proxy config.
-//! - [`genui`]: Tier 1 declarative `CardSchema`, Tier 2 `Tier2Widget`, and trajectory-safe `UiArtifactRef`.
-//! - [`a2a`]: Google A2A v1.0.1 (`A2A-Version: 1.0`, ProtoJSON) Agent Card, Task/Message/Part/Artifact,
-//!   StreamResponse, JSON-RPC 2.0, `HubApprovalAttestation`, and outbound `RelayEnvelope`/`RelayFrame`.
-//! - [`harness`]: Harness² `c1..c8` gene evolution, approval lanes, 5-field rework, 3-field learning edge,
-//!   FreeHand `ContextMeter`, and streaming `DaemonStreamEvent`.
-//! - [`hook`]: Antigravity synchronous lifecycle hook DTOs and stateless security gates.
-//! - [`daemon_api`]: Unified cross-client `/api/v1/*` daemon Control API DTOs.
-//! - [`mesh`]: Multi-ACP provider descriptors, cross-host Agent Mesh dispatch, and hot-reload DTOs.
-//! - [`noema`]: Animus Polycentric Autonomous Intelligence Field, Living Mitosis zero-downtime
-//!   hot-upgrade, and Animus Sovereign Cipher (`noema-cipher/v1` / NSRP) relay-blind encryption contracts.
-//! - [`ai_memory`]: AI-native 4-layer cognitive memory fabric (`AiMemoryFrame`, `CausalMemoryEdge`,
-//!   `SkillIndexEntry`, and decay reports).
-//! - [`self_improve`]: Autonomous self-critique, 4-layer verification gates, and self-PR contracts.
-//! - [`security`]: `sha256_hex`, UTF-8-safe byte truncation, unified `SCRUB_ENV`, `--agent` guardrail,
-//!   and RFC 8785 JCS canonicalization.
 
-/// Canonical Animus workspace release version (SSOT from root `Cargo.toml`).
 pub const ANIMUS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod a2a;
@@ -33,7 +11,6 @@ mod config_security;
 pub mod daemon_api;
 mod daemon_api_sensitive;
 pub mod error;
-pub mod feature_flags;
 pub mod genui;
 pub mod harness;
 pub mod hook;
@@ -85,7 +62,6 @@ pub use daemon_api::{
     UiThemeMode, WidgetActionRequest, WidgetActionResponse, DEFAULT_GOAL_MAX_TURNS,
 };
 pub use error::ProtocolError;
-pub use feature_flags::{FeatureEvalContext, FeatureEvaluator, FeatureFlagRule, FeatureKey};
 pub use genui::{
     validate_tier2_html, ActionButton, ActionStyle, CardBlock, CardSchema, DagNodeView,
     DiffFileSummary, GenUiCard, GenUiMode, KpiItem, KpiTone, RenderUiPayload, Severity,

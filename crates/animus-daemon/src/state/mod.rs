@@ -1,14 +1,3 @@
-//! Daemon runtime state ownership, bounded in-memory registries, and persistent [`CoreRuntime`]
-//! engine handles.
-//!
-//! Decomposed by orthogonal domain responsibility:
-//! - [`artifacts`]: Channel-isolated out-of-band `0600` Tier 2 [`ArtifactStore`].
-//! - [`sessions`]: Session lifecycle, bounded history, append-only `journal.jsonl`, and persistent
-//!   `context_rollover` handoffs.
-//! - [`approvals`]: Guarded / Closed approval challenge state machine, bounded FIFO anti-replay
-//!   [`BoundedNonceSet`], fail-closed Hub Ed25519 attestation verification, and [`EvolutionEngine`]
-//!   synchronization.
-
 mod approvals;
 mod artifacts;
 mod sessions;
@@ -26,15 +15,12 @@ use animus_core::evolution::EvolutionEngine;
 use animus_core::fs_util::{ensure_private_dir, write_private_file};
 use animus_core::gene_store::GeneStore;
 use animus_core::profile::list_config_backups;
-use animus_core::resilience::{
-    AdaptiveLimiter, AdmissionController, AuditHashChain, IdempotencyStore, LatencyHistogram,
-    DEFAULT_IDEMPOTENCY_CAPACITY, DEFAULT_IDEMPOTENCY_TTL,
-};
+use animus_core::resilience::{AdaptiveLimiter, AuditHashChain, LatencyHistogram};
 use animus_core::self_improve::SelfImproveOrchestrator;
 use animus_core::CoreRuntime;
 use animus_protocol::{
-    AcpPermissionPolicy, Channel, ChannelSpec, DaemonStreamEvent, FeatureEvaluator, ProfileConfig,
-    RedactionPipeline, StreamResponse, Task, TaskPushNotificationConfig, TaskState,
+    AcpPermissionPolicy, Channel, ChannelSpec, DaemonStreamEvent, ProfileConfig, RedactionPipeline,
+    StreamResponse, Task, TaskPushNotificationConfig, TaskState,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -56,7 +42,6 @@ pub use stream::{
     TurnStreamTracker, MAX_THINKING_SUMMARY_BYTES,
 };
 
-/// Hard upper bounds preventing unbounded memory growth in 7x24h daemon processes.
 pub const MAX_IN_MEMORY_SESSIONS: usize = 256;
 pub const MAX_MESSAGES_PER_SESSION: usize = 500;
 pub const MAX_IN_MEMORY_APPROVALS: usize = 512;
@@ -66,10 +51,6 @@ pub const MAX_OPS_AUDIT_ENTRIES: usize = 500;
 pub const MAX_MCP_SESSIONS: usize = 256;
 pub const MCP_SESSION_TTL_SECS: i64 = 3600;
 
-/// Resolves the effective HTTP bind address for `spec` and `config`.
-///
-/// Respects `config.daemon.bind_addr` whenever the config's declared channel matches `spec.channel`
-/// and is non-empty, otherwise falls back to `spec.http_bind_addr`.
 pub fn resolve_effective_bind_addr(spec: &ChannelSpec, config: &ProfileConfig) -> String {
     let configured = config.daemon.bind_addr.trim();
     if config.channel.mode == spec.channel && !configured.is_empty() {
@@ -79,7 +60,6 @@ pub fn resolve_effective_bind_addr(spec: &ChannelSpec, config: &ProfileConfig) -
     }
 }
 
-/// Stored A2A v1.0.1 task with live streaming channel & replay buffer.
 pub struct StoredA2aTask {
     pub task: Task,
     pub events: Vec<StreamResponse>,
@@ -88,7 +68,6 @@ pub struct StoredA2aTask {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Current status of the Cloudflare Outbound Relay WebSocket connector.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayRuntimeStatus {
@@ -108,7 +87,6 @@ pub struct RelayRuntimeStatus {
     pub last_error: Option<String>,
 }
 
-/// Operational audit log entry for `/api/v1/ops/action`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsAuditEntry {
@@ -119,20 +97,14 @@ pub struct OpsAuditEntry {
     pub detail: String,
 }
 
-/// Zero-copy cached signed A2A `AgentCard` response payload + precomputed ETag.
 #[derive(Debug, Clone)]
 pub struct CachedAgentCard {
     pub body: axum::body::Bytes,
     pub etag: String,
 }
 
-/// Maximum number of distinct `(base_url, extended)` entries cached for signed `AgentCard`s.
 pub const MAX_AGENT_CARD_CACHE_ENTRIES: usize = 32;
 
-/// Shared state for all `animus-daemon` HTTP, UDS, MCP, A2A, and Relay handlers.
-///
-/// Mounts [`CoreRuntime`] and its persistent engines (`OutOfBandTraceStore`, `EvolutionEngine`,
-/// `GeneStore`) as the single domain authority while bounding all in-memory caches.
 pub struct DaemonState {
     pub core: CoreRuntime,
     pub spec: ChannelSpec,
@@ -174,17 +146,13 @@ pub struct DaemonState {
     pub acp_permission_wait_timeout_ms: AtomicU64,
     pub ops_audit: RwLock<VecDeque<OpsAuditEntry>>,
     pub ops_audit_chain: std::sync::Mutex<AuditHashChain>, // ASYNC-SYNC-OK: short lock, no .await
-    pub admission: AdmissionController,
     pub adaptive_limiter: Arc<AdaptiveLimiter>,
     pub latency_histogram: Arc<LatencyHistogram>,
-    pub feature_flags: StdRwLock<FeatureEvaluator>,
-    pub idempotency: std::sync::Mutex<IdempotencyStore>, // ASYNC-SYNC-OK: short lock, no .await
     pub mcp_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
     pub agent_card_cache: RwLock<HashMap<(String, bool), CachedAgentCard>>,
 }
 
 impl DaemonState {
-    /// Initializes an isolated [`DaemonState`] anchored at `spec.profile_dir` via [`CoreRuntime`].
     pub fn new(
         spec: ChannelSpec,
         config: ProfileConfig,
@@ -194,8 +162,6 @@ impl DaemonState {
         Self::from_runtime(core, acp_pool, None)
     }
 
-    /// Constructs a [`DaemonState`] directly from a validated [`CoreRuntime`], mounting its
-    /// persistent trace, evolution, and CAS gene engines and respecting `config.daemon.bind_addr`.
     pub fn from_runtime(
         core: CoreRuntime,
         acp_pool: Option<Arc<AcpWarmPool>>,
@@ -292,20 +258,12 @@ impl DaemonState {
             acp_permission_wait_timeout_ms: AtomicU64::new(DEFAULT_ACP_PERMISSION_WAIT_SECS * 1000),
             ops_audit: RwLock::new(VecDeque::new()),
             ops_audit_chain: std::sync::Mutex::new(AuditHashChain::new()), // ASYNC-SYNC-OK: sync
-            admission: AdmissionController::with_defaults(),
             adaptive_limiter: AdaptiveLimiter::with_defaults(),
             latency_histogram: Arc::new(LatencyHistogram::new()),
-            feature_flags: StdRwLock::new(FeatureEvaluator::with_defaults()),
-            idempotency: {
-                let store =
-                    IdempotencyStore::new(DEFAULT_IDEMPOTENCY_CAPACITY, DEFAULT_IDEMPOTENCY_TTL);
-                std::sync::Mutex::new(store) // ASYNC-SYNC-OK: short lock, no .await
-            },
             mcp_sessions: RwLock::new(HashMap::new()),
             agent_card_cache: RwLock::new(HashMap::new()),
         });
 
-        // Wire the live async ACP permission handler into the warm pool (weak reference prevents cycles).
         if let Some(pool) = &state.acp_pool {
             pool.set_permission_handler(Some(build_daemon_permission_handler(Arc::downgrade(
                 &state,
@@ -315,7 +273,6 @@ impl DaemonState {
         Ok(state)
     }
 
-    /// Returns a snapshot of the live (hot-reloadable) [`ProfileConfig`].
     pub fn current_config(&self) -> ProfileConfig {
         self.live_config
             .read()
@@ -323,8 +280,6 @@ impl DaemonState {
             .clone()
     }
 
-    /// Returns a live [`CoreRuntime`] view anchored on this daemon's isolated [`ChannelSpec`]
-    /// and current hot-reloaded [`ProfileConfig`].
     pub fn live_core_runtime(&self) -> CoreRuntime {
         CoreRuntime {
             spec: self.spec.clone(),
@@ -332,8 +287,6 @@ impl DaemonState {
         }
     }
 
-    /// Returns the active [`SelfImproveOrchestrator`] (production [`CoreRuntime`] orchestrator
-    /// by default, or an injected test orchestrator when configured).
     pub fn self_improve_orchestrator(&self) -> Arc<SelfImproveOrchestrator> {
         if let Some(custom) = self
             .self_improve_override
@@ -346,8 +299,6 @@ impl DaemonState {
         Arc::new(self.live_core_runtime().open_self_improve_orchestrator())
     }
 
-    /// Installs or clears a custom [`SelfImproveOrchestrator`] (primarily for deterministic
-    /// end-to-end testing of worktree patching, 4-layer gates, and fail-closed UI visual audits).
     pub fn set_self_improve_orchestrator(
         &self,
         orchestrator: Option<Arc<SelfImproveOrchestrator>>,
@@ -358,27 +309,22 @@ impl DaemonState {
             .unwrap_or_else(|e| e.into_inner()) = orchestrator;
     }
 
-    /// Atomically swaps the live [`ProfileConfig`] during zero-restart hot reload.
     pub fn replace_live_config(&self, next: ProfileConfig) {
         *self.live_config.write().unwrap_or_else(|e| e.into_inner()) = next;
     }
 
-    /// Returns the monotonic hot-reload generation counter (`0` on initial boot).
     pub fn hot_reload_generation(&self) -> u64 {
         self.hot_reload_generation.load(Ordering::SeqCst)
     }
 
-    /// Returns `true` when TCP HTTP requests require the per-boot local Bearer token.
     pub fn is_local_auth_required(&self) -> bool {
         self.local_auth_required.load(Ordering::SeqCst)
     }
 
-    /// Updates whether TCP HTTP requests require the per-boot local Bearer token.
     pub fn set_local_auth_required(&self, required: bool) {
         self.local_auth_required.store(required, Ordering::SeqCst);
     }
 
-    /// Computes the rolling revert rate (`0.0..=1.0`) from the persistent [`EvolutionEngine`].
     pub fn current_revert_rate(&self) -> f64 {
         match self.evolution.revert_telemetry_report(20) {
             Ok(report) => report.revert_rate,
@@ -389,7 +335,6 @@ impl DaemonState {
         }
     }
 
-    /// Inserts or updates a stored A2A task while enforcing [`MAX_IN_MEMORY_A2A_TASKS`].
     pub async fn insert_a2a_task(&self, task_id: String, stored: StoredA2aTask) {
         let mut tasks = self.a2a_tasks.write().await;
         tasks.insert(task_id.clone(), stored);
@@ -417,10 +362,6 @@ impl DaemonState {
         }
     }
 
-    /// Appends an operational audit entry while enforcing [`MAX_OPS_AUDIT_ENTRIES`],
-    /// redacting PII/secrets via [`RedactionPipeline`], and persisting a true recursive
-    /// SHA-384 hash-chained record (monotonic `seq`, `prevHash -> entryHash`) to
-    /// `<profile>/audit/ops-audit.jsonl`.
     pub async fn record_ops_audit(&self, mut entry: OpsAuditEntry) {
         let (redacted_detail, _) = RedactionPipeline::redact_text(&entry.detail);
         entry.detail = redacted_detail;
@@ -458,7 +399,6 @@ impl DaemonState {
         .await;
     }
 
-    /// Registers an MCP session ID, pruning expired sessions and enforcing [`MAX_MCP_SESSIONS`].
     pub async fn register_mcp_session(&self, sid: String) {
         let now = Utc::now();
         let cutoff = now - Duration::seconds(MCP_SESSION_TTL_SECS);
@@ -480,17 +420,14 @@ impl DaemonState {
         }
     }
 
-    /// Broadcasts a real-time [`DaemonStreamEvent`] to all connected SSE subscribers.
     pub fn emit_event(&self, event: DaemonStreamEvent) {
         let _ = self.event_tx.send(event);
     }
 
-    /// Lists valid `config-*.toml` rollback backups under `spec.backups_dir`.
     pub fn rollback_backups(&self) -> Vec<String> {
         list_config_backups(&self.spec)
     }
 
-    /// Sets or clears a session-scoped [`AcpPermissionPolicy`] override and returns the previous override.
     pub async fn replace_session_permission_policy(
         &self,
         session_id: &str,
@@ -503,7 +440,6 @@ impl DaemonState {
         }
     }
 
-    /// Resolves the effective [`AcpPermissionPolicy`] for `session_id` (session override -> global config).
     pub async fn resolve_session_permission_policy(
         &self,
         session_id: Option<&str>,
@@ -522,7 +458,6 @@ impl DaemonState {
         self.current_config().acp.permission_policy
     }
 
-    /// Returns the maximum wall-clock wait duration for HITL ACP permission approvals.
     pub fn acp_permission_wait_timeout(&self) -> std::time::Duration {
         std::time::Duration::from_millis(
             self.acp_permission_wait_timeout_ms
@@ -531,7 +466,6 @@ impl DaemonState {
         )
     }
 
-    /// Overrides the HITL ACP permission wait timeout (useful for deterministic timeout tests).
     pub fn set_acp_permission_wait_timeout(&self, timeout: std::time::Duration) {
         let ms = u64::try_from(timeout.as_millis())
             .unwrap_or(u64::MAX)
@@ -540,12 +474,10 @@ impl DaemonState {
             .store(ms, Ordering::SeqCst);
     }
 
-    /// Returns `true` when `acp_pool` is backed by an injected test/mock transport factory.
     pub fn has_mock_acp_pool(&self) -> bool {
         self.acp_pool.as_ref().is_some_and(|p| !p.uses_real_stdio())
     }
 
-    /// Triggers the cancellation token for any active autonomous `GoalLoop` running on `session_id`.
     pub async fn cancel_active_goal(&self, session_id: &str) -> bool {
         let maybe_tx = self
             .active_goal_cancels
@@ -561,7 +493,6 @@ impl DaemonState {
         }
     }
 
-    /// Triggers cancellation for any active external provider CLI subprocess running on `session_id`.
     pub async fn cancel_active_external_process(&self, session_id: &str) -> bool {
         let maybe_tx = self
             .active_external_cancels
@@ -577,7 +508,6 @@ impl DaemonState {
         }
     }
 
-    /// Gracefully closes and unbinds any persistent [`SessionAcpBinding`] associated with `session_id`.
     pub async fn close_session_acp_binding(&self, session_id: &str) {
         let removed = self.acp_bindings.write().await.remove(session_id);
         if let Some(binding) = removed {
@@ -589,8 +519,6 @@ impl DaemonState {
         }
     }
 
-    /// Gracefully closes every active persistent [`SessionAcpBinding`] and cancels active goals
-    /// and external CLI provider subprocesses.
     pub async fn shutdown_all_acp_bindings(&self) {
         let cancels: Vec<watch::Sender<bool>> = self
             .active_goal_cancels
@@ -628,7 +556,6 @@ impl DaemonState {
     }
 }
 
-/// Generates a cryptographically secure 32-byte (64-hex-char) per-boot local Bearer token.
 pub fn generate_per_boot_bearer_token() -> Result<String, DaemonError> {
     let mut raw = [0u8; 32];
     getrandom::getrandom(&mut raw)
