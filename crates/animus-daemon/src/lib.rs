@@ -18,6 +18,7 @@ pub mod crypto;
 pub mod error;
 pub mod goal_loop;
 pub mod hot_reload;
+pub mod logging;
 pub mod mcp;
 pub mod mesh;
 mod mesh_dispatch;
@@ -37,6 +38,7 @@ pub mod workspace_changes;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 pub use animus_acp::{inspect_gemini_auth_state, resolve_provider_binary};
 use animus_acp::{AcpProcessConfig, AcpWarmPool};
@@ -46,7 +48,6 @@ use animus_protocol::Channel;
 use anyhow::Context;
 use clap::Parser;
 use tokio::sync::watch;
-use tracing_subscriber::EnvFilter;
 
 pub use a2a::{build_agent_card, dispatch_a2a_operation, validate_a2a_version};
 pub use a2a_client::A2aClient;
@@ -62,6 +63,11 @@ pub use crypto::{
 pub use error::DaemonError;
 pub use goal_loop::{execute_autonomous_goal, post_session_goal, MAX_GOAL_TURNS};
 pub use hot_reload::{execute_hot_reload, rebuild_agent_card_cache};
+pub use logging::{
+    emit_structured_event, format_structured_event_json, init_daemon_logging, parse_log_format,
+    redact_log_text, LogOutputFormat, RedactingStderrWriter, StructuredLogEvent,
+    ENV_ANIMUS_LOG_FORMAT,
+};
 pub use mcp::{
     control_plane_tools, estimate_schema_tokens, ControlPlaneToolDescriptor,
     MAX_CONTROL_PLANE_SCHEMA_TOKENS,
@@ -118,6 +124,15 @@ struct DaemonCliArgs {
     print_spec: bool,
 }
 
+fn emit_daemon_failure(event: &str, error_code: &str, started: Instant) {
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    logging::emit_structured_event(
+        &StructuredLogEvent::new("ERROR", event)
+            .with_latency_ms(latency_ms)
+            .with_error_code(error_code),
+    );
+}
+
 /// Route A Multicall library entrypoint allowing both standalone `animus-daemon` and a unified
 /// `animus daemon ...` multicall binary to invoke the full daemon lifecycle directly.
 pub async fn run_daemon_cli_args<I, T>(args: I) -> anyhow::Result<()>
@@ -152,28 +167,73 @@ where
     };
     let runtime = CoreRuntime::load_with_config_path(&home, &opts, parsed.config.as_deref())?;
 
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new(runtime.config.daemon.log_level.clone())),
-        )
-        .try_init();
+    logging::init_daemon_logging(&runtime.config.daemon.log_level);
 
     if parsed.print_spec {
         println!("{}", serde_json::to_string_pretty(&runtime.spec)?);
         return Ok(());
     }
 
-    let acp_cfg = AcpProcessConfig::from_channel_spec(&runtime.spec, &runtime.config.acp)?;
-    let acp_pool = Arc::new(AcpWarmPool::new(acp_cfg)?);
+    let startup_started = Instant::now();
 
-    let state = DaemonState::from_runtime(runtime, Some(Arc::clone(&acp_pool)), parsed.bind_addr)?;
-    let running = start_dual_server(Arc::clone(&state), &state.bind_addr).await?;
+    let acp_cfg = match AcpProcessConfig::from_channel_spec(&runtime.spec, &runtime.config.acp) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            emit_daemon_failure(
+                "daemon.startup_failed",
+                "DAEMON_ACP_CONFIG_INIT_FAILED",
+                startup_started,
+            );
+            return Err(err.into());
+        }
+    };
+    let acp_pool = match AcpWarmPool::new(acp_cfg) {
+        Ok(pool) => Arc::new(pool),
+        Err(err) => {
+            emit_daemon_failure(
+                "daemon.startup_failed",
+                "DAEMON_ACP_POOL_INIT_FAILED",
+                startup_started,
+            );
+            return Err(err.into());
+        }
+    };
+
+    let state =
+        match DaemonState::from_runtime(runtime, Some(Arc::clone(&acp_pool)), parsed.bind_addr) {
+            Ok(state) => state,
+            Err(err) => {
+                emit_daemon_failure(
+                    "daemon.startup_failed",
+                    "DAEMON_STATE_INIT_FAILED",
+                    startup_started,
+                );
+                return Err(err.into());
+            }
+        };
+    let running = match start_dual_server(Arc::clone(&state), &state.bind_addr).await {
+        Ok(running) => running,
+        Err(err) => {
+            emit_daemon_failure(
+                "daemon.startup_failed",
+                "DAEMON_SERVER_BIND_FAILED",
+                startup_started,
+            );
+            return Err(err.into());
+        }
+    };
 
     let (relay_shutdown_tx, relay_shutdown_rx) = watch::channel(false);
     let live_cfg = state.current_config();
     let relay_task = if live_cfg.a2a.enabled {
-        validate_relay_url(&live_cfg.a2a.relay_url)?;
+        if let Err(err) = validate_relay_url(&live_cfg.a2a.relay_url) {
+            emit_daemon_failure(
+                "daemon.startup_failed",
+                "DAEMON_RELAY_URL_INVALID",
+                startup_started,
+            );
+            return Err(err.into());
+        }
         let relay_cfg = RelayConnectorConfig::from_state(&state);
         let connector = RelayConnector::new(Arc::clone(&state), relay_cfg);
         Some(tokio::spawn(async move {
@@ -182,6 +242,11 @@ where
     } else {
         None
     };
+
+    let startup_ms = u64::try_from(startup_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    logging::emit_structured_event(
+        &StructuredLogEvent::new("INFO", "daemon.started").with_latency_ms(startup_ms),
+    );
 
     tracing::info!(
         channel = %state.spec.channel,
@@ -193,8 +258,19 @@ where
         "animus-daemon started"
     );
 
-    let signal_name = wait_for_shutdown_signal().await?;
+    let signal_name = match wait_for_shutdown_signal().await {
+        Ok(signal_name) => signal_name,
+        Err(err) => {
+            emit_daemon_failure(
+                "daemon.shutdown_signal_failed",
+                "DAEMON_SIGNAL_HANDLER_FAILED",
+                startup_started,
+            );
+            return Err(err);
+        }
+    };
 
+    let shutdown_started = Instant::now();
     tracing::info!(signal = signal_name, "shutting down animus-daemon");
     let _ = relay_shutdown_tx.send(true);
     if let Some(task) = relay_task {
@@ -204,6 +280,10 @@ where
     state.noema.shutdown_all().await;
     acp_pool.shutdown().await;
     running.shutdown().await;
+    let shutdown_ms = u64::try_from(shutdown_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    logging::emit_structured_event(
+        &StructuredLogEvent::new("INFO", "daemon.shutdown").with_latency_ms(shutdown_ms),
+    );
     Ok(())
 }
 
