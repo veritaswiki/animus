@@ -1,6 +1,3 @@
-//! Structured semantic streaming helpers (`ThinkingDelta`, `ThinkingSummary`, and
-//! `ToolActivityGroup`) emitted over `/api/v1/events` SSE alongside legacy turn events.
-
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -9,11 +6,13 @@ use animus_protocol::{DaemonStreamEvent, ToolActivityStep};
 
 use super::DaemonState;
 
-/// Maximum byte length for synthesized one-line Layer-1 thinking summaries.
 pub const MAX_THINKING_SUMMARY_BYTES: usize = 160;
 
+pub const MAX_THINKING_BUFFER_BYTES: usize = MAX_THINKING_SUMMARY_BYTES * 4;
+
+pub const MAX_TURN_TOOL_STEPS: usize = 256;
+
 impl DaemonState {
-    /// Broadcasts a structured [`DaemonStreamEvent::ThinkingDelta`] event to SSE subscribers.
     pub fn emit_thinking_delta(
         &self,
         session_id: impl Into<String>,
@@ -31,7 +30,6 @@ impl DaemonState {
         });
     }
 
-    /// Broadcasts a structured [`DaemonStreamEvent::ThinkingSummary`] event to SSE subscribers.
     pub fn emit_thinking_summary(
         &self,
         session_id: impl Into<String>,
@@ -49,7 +47,6 @@ impl DaemonState {
         });
     }
 
-    /// Broadcasts a structured [`DaemonStreamEvent::ToolActivityGroup`] event to SSE subscribers.
     #[allow(clippy::too_many_arguments)]
     pub fn emit_tool_activity_group(
         &self,
@@ -77,8 +74,6 @@ impl DaemonState {
     }
 }
 
-/// Maps a raw ACP / MCP tool name onto canonical [`ToolActivityStep::category`] buckets
-/// (`read` | `edit` | `exec` | `test` | `search` | `mesh`).
 pub fn classify_tool_category(tool_name: &str) -> &'static str {
     let lower = tool_name.trim().to_ascii_lowercase();
     if lower.contains("mesh")
@@ -127,8 +122,6 @@ pub fn classify_tool_category(tool_name: &str) -> &'static str {
     }
 }
 
-/// Normalizes an ACP tool status string into canonical [`ToolActivityStep::status`] values
-/// (`running` | `completed` | `failed` | `awaiting_approval`).
 pub fn normalize_tool_status(raw: Option<&str>) -> &'static str {
     let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return "running";
@@ -149,8 +142,6 @@ pub fn normalize_tool_status(raw: Option<&str>) -> &'static str {
     }
 }
 
-/// Compresses accumulated reasoning text into a single-line UTF-8-safe summary for Layer-1 UI cards
-/// without allocating an intermediate `Vec<&str>` over large reasoning buffers.
 pub fn summarize_thinking_text(raw: &str) -> String {
     let mut out = String::with_capacity(MAX_THINKING_SUMMARY_BYTES + 4);
     let mut truncated = false;
@@ -183,7 +174,6 @@ pub fn summarize_thinking_text(raw: &str) -> String {
     out
 }
 
-/// Builds a concise semantic summary label describing a grouped set of tool steps.
 pub fn build_tool_group_label(steps: &[ToolActivityStep]) -> String {
     if steps.is_empty() {
         return "No tool steps".to_string();
@@ -295,8 +285,6 @@ fn summarize_diff_value(diff: Option<&serde_json::Value>) -> Option<String> {
     None
 }
 
-/// Stateful per-turn semantic stream aggregator converting raw ACP updates into
-/// `ThinkingDelta`, `ThinkingSummary`, and `ToolActivityGroup` stream events.
 pub struct TurnStreamTracker {
     session_id: String,
     turn: u32,
@@ -304,6 +292,7 @@ pub struct TurnStreamTracker {
     group_id: String,
     thinking_started_at: Option<Instant>,
     thinking_buf: String,
+    thinking_total_bytes: usize,
     thinking_summary_emitted: bool,
     tool_group_started_at: Option<Instant>,
     steps: Vec<ToolActivityStep>,
@@ -311,7 +300,6 @@ pub struct TurnStreamTracker {
 }
 
 impl TurnStreamTracker {
-    /// Creates a new semantic stream tracker bound to `(session_id, turn)`.
     pub fn new(session_id: impl Into<String>, turn: u32) -> Self {
         let session_id = session_id.into();
         let turn_id = format!("{session_id}:turn-{turn}");
@@ -323,6 +311,7 @@ impl TurnStreamTracker {
             group_id,
             thinking_started_at: None,
             thinking_buf: String::new(),
+            thinking_total_bytes: 0,
             thinking_summary_emitted: false,
             tool_group_started_at: None,
             steps: Vec::new(),
@@ -330,12 +319,10 @@ impl TurnStreamTracker {
         }
     }
 
-    /// Returns the deterministic turn identifier (`<session_id>:turn-<turn>`).
     pub fn turn_id(&self) -> &str {
         &self.turn_id
     }
 
-    /// Records an incremental thought/reasoning chunk and broadcasts [`DaemonStreamEvent::ThinkingDelta`].
     pub fn on_thinking_chunk(
         &mut self,
         state: &DaemonState,
@@ -347,7 +334,14 @@ impl TurnStreamTracker {
         }
         let started = *self.thinking_started_at.get_or_insert_with(Instant::now);
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.thinking_buf.push_str(&delta);
+        self.thinking_total_bytes = self.thinking_total_bytes.saturating_add(delta.len());
+        if self.thinking_buf.len() < MAX_THINKING_BUFFER_BYTES {
+            let remaining = MAX_THINKING_BUFFER_BYTES.saturating_sub(self.thinking_buf.len());
+            let prefix = truncate_utf8_bytes(&delta, remaining);
+            if !prefix.is_empty() {
+                self.thinking_buf.push_str(prefix);
+            }
+        }
         self.thinking_summary_emitted = false;
         state.emit_thinking_delta(
             self.session_id.clone(),
@@ -358,9 +352,8 @@ impl TurnStreamTracker {
         );
     }
 
-    /// Emits [`DaemonStreamEvent::ThinkingSummary`] if reasoning text was collected and not yet summarized.
     pub fn flush_thinking_summary(&mut self, state: &DaemonState) {
-        if self.thinking_summary_emitted || self.thinking_buf.is_empty() {
+        if self.thinking_summary_emitted || self.thinking_total_bytes == 0 {
             return;
         }
         let duration_ms = self
@@ -368,7 +361,7 @@ impl TurnStreamTracker {
             .map(|t| u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX))
             .unwrap_or(0);
         let summary = summarize_thinking_text(&self.thinking_buf);
-        let full_text_len = self.thinking_buf.len();
+        let full_text_len = self.thinking_total_bytes;
         self.thinking_summary_emitted = true;
         state.emit_thinking_summary(
             self.session_id.clone(),
@@ -379,7 +372,6 @@ impl TurnStreamTracker {
         );
     }
 
-    /// Records a started tool call, emitting both legacy `ToolCallStarted` and structured `ToolActivityGroup`.
     pub fn on_tool_call_started(
         &mut self,
         state: &DaemonState,
@@ -399,7 +391,6 @@ impl TurnStreamTracker {
 
         let now = Instant::now();
         self.tool_group_started_at.get_or_insert(now);
-        self.step_started_at.insert(tool_call_id.clone(), now);
 
         let normalized_status = normalize_tool_status(status.as_deref()).to_string();
         let step_title = title
@@ -418,15 +409,16 @@ impl TurnStreamTracker {
         };
 
         if let Some(existing) = self.steps.iter_mut().find(|s| s.step_id == tool_call_id) {
+            self.step_started_at.insert(tool_call_id, now);
             *existing = step;
-        } else {
+            self.emit_current_group(state);
+        } else if self.steps.len() < MAX_TURN_TOOL_STEPS {
+            self.step_started_at.insert(tool_call_id, now);
             self.steps.push(step);
+            self.emit_current_group(state);
         }
-        self.emit_current_group(state);
     }
 
-    /// Applies an incremental ACP tool-call update, emitting legacy `ToolCallCompleted` when terminal
-    /// and broadcasting the updated [`DaemonStreamEvent::ToolActivityGroup`].
     pub fn on_tool_call_updated(
         &mut self,
         state: &DaemonState,
@@ -446,6 +438,7 @@ impl TurnStreamTracker {
             .map(|started| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
             .unwrap_or(0);
 
+        let mut updated = false;
         if let Some(step) = self.steps.iter_mut().find(|s| s.step_id == tool_call_id) {
             step.status = normalized_status.to_string();
             if exit_code.is_some() {
@@ -455,7 +448,8 @@ impl TurnStreamTracker {
                 step.diff_summary = diff_summary.clone();
             }
             step.duration_ms = elapsed_ms;
-        } else {
+            updated = true;
+        } else if self.steps.len() < MAX_TURN_TOOL_STEPS {
             self.steps.push(ToolActivityStep {
                 step_id: tool_call_id.to_string(),
                 category: "exec".to_string(),
@@ -466,6 +460,7 @@ impl TurnStreamTracker {
                 diff_summary: diff_summary.clone(),
                 duration_ms: elapsed_ms,
             });
+            updated = true;
         }
 
         if matches!(normalized_status, "completed" | "failed") {
@@ -483,10 +478,11 @@ impl TurnStreamTracker {
                 summary,
             });
         }
-        self.emit_current_group(state);
+        if updated {
+            self.emit_current_group(state);
+        }
     }
 
-    /// Concludes the turn by flushing any pending thinking summary and marking still-running steps complete.
     pub fn finish(&mut self, state: &DaemonState) {
         self.flush_thinking_summary(state);
         let mut changed = false;
@@ -646,5 +642,72 @@ mod tests {
                 && steps[0].exit_code == Some(0)
                 && steps[0].diff_summary.as_deref() == Some("+1 -1")
         )));
+    }
+
+    #[test]
+    fn turn_tracker_bounds_thinking_buffer_and_tool_steps() {
+        let tmp = tempdir().unwrap();
+        let spec = ChannelSpec::from_profile_dir(Channel::Dev, tmp.path().join(".animus-dev"));
+        let state = DaemonState::new(spec, ProfileConfig::default(), None).unwrap();
+        let mut rx = state.event_tx.subscribe();
+
+        let mut tracker = TurnStreamTracker::new("sess-bounded", 1);
+        let chunk = "reasoning-word ".repeat(256);
+        let chunks_count = 32usize;
+        let expected_total_len = chunk.len() * chunks_count;
+        for _ in 0..chunks_count {
+            tracker.on_thinking_chunk(&state, None, chunk.clone());
+        }
+        assert!(tracker.thinking_buf.len() <= MAX_THINKING_BUFFER_BYTES);
+        assert_eq!(tracker.thinking_total_bytes, expected_total_len);
+
+        tracker.flush_thinking_summary(&state);
+
+        let mut found_summary = None;
+        while let Ok(ev) = rx.try_recv() {
+            if let DaemonStreamEvent::ThinkingSummary {
+                summary,
+                full_text_len,
+                ..
+            } = ev
+            {
+                found_summary = Some((summary, full_text_len));
+            }
+        }
+        let (summary, full_text_len) = found_summary.unwrap();
+        assert_eq!(full_text_len, expected_total_len);
+        assert!(summary.starts_with("reasoning-word "));
+        assert!(summary.ends_with("..."));
+
+        for idx in 0..(MAX_TURN_TOOL_STEPS + 40) {
+            tracker.on_tool_call_started(
+                &state,
+                format!("tc-{idx}"),
+                "read_file".to_string(),
+                None,
+                Some("running".to_string()),
+                None,
+            );
+        }
+        assert_eq!(tracker.steps.len(), MAX_TURN_TOOL_STEPS);
+        assert_eq!(tracker.step_started_at.len(), MAX_TURN_TOOL_STEPS);
+
+        tracker.on_tool_call_updated(
+            &state,
+            "tc-0",
+            Some("completed"),
+            Some(&serde_json::json!({ "exitCode": 0 })),
+            None,
+        );
+        assert_eq!(tracker.steps[0].status, "completed");
+
+        tracker.on_tool_call_updated(
+            &state,
+            "tc-untracked-over-cap",
+            Some("completed"),
+            None,
+            None,
+        );
+        assert_eq!(tracker.steps.len(), MAX_TURN_TOOL_STEPS);
     }
 }

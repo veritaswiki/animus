@@ -492,6 +492,8 @@ mod tests {
             acp_session_id: None,
             title: None,
             provider: AcpProviderKind::default(),
+            model: None,
+            model_tier: None,
             channel: Channel::Stable,
             cwd: cwd.display().to_string(),
             cwd_explicit,
