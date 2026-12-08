@@ -107,13 +107,13 @@ const HOME_PAGE = {
           <article class="card platform-card">
             <div class="platform-eyebrow">
               <span data-docs-i18n="plat.macos.kicker">macOS Apple Silicon</span>
-              <span class="platform-artifact" translate="no">Animus.app</span>
+              <span class="platform-artifact" translate="no">animus-daemon</span>
             </div>
-            <h3 data-docs-i18n="plat.macos.title">Native Metal GPU Desktop</h3>
-            <p data-docs-i18n="plat.macos.desc">Zero-CGO <strong>MyGo</strong> Metal GPU shell with native Tier 1 declarative cards, sandboxed <code>Untrusted</code> Tier 2 widgets, and strict <code>codesign --verify --deep --strict</code> signing.</p>
+            <h3 data-docs-i18n="plat.macos.title">Route A Daemon &amp; Embedded Web Console</h3>
+            <p data-docs-i18n="plat.macos.desc">Pure Rust <strong>Route A Multicall</strong> (<code>animus</code> + <code>animus-daemon -&gt; animus</code> + <code>animus-hook</code>) serving the strict-CSP unified Web Console over loopback HTTP with LaunchAgent auto-reload and <code>SHA256SUMS</code> verification.</p>
             <ul class="platform-specs">
               <li data-docs-i18n="plat.macos.s1">Dual channels: <code>wiki.veritas.animus</code> (stable) / <code>.dev</code></li>
-              <li data-docs-i18n="plat.macos.s2">Atomic <code>/Applications/Animus.prev.app</code> N-1 rollback</li>
+              <li data-docs-i18n="plat.macos.s2">Atomic <code>$HOME/.animus/backups/bin-*</code> N-1 rollback &amp; local Web Console at <code>http://127.0.0.1:17420/</code></li>
             </ul>
             <div class="platform-foot"><a href="/docs/releases/#macos-install" data-docs-i18n="plat.macos.link">Install macOS Stable</a></div>
           </article>
@@ -229,7 +229,7 @@ const HOME_PAGE = {
         <div class="grid-2">
           <div class="card">
             <h3 data-docs-i18n="qs.macos.title">macOS Stable &amp; Android APK Install</h3>
-            <p data-docs-i18n="qs.macos.desc">Verify <code>SHA256SUMS</code> on macOS Apple Silicon (<code>Animus.app</code> with atomic <code>--rollback</code>) or sideload the official universal <code>Animus.apk</code> onto Android 8.0+.</p>
+            <p data-docs-i18n="qs.macos.desc">Verify <code>SHA256SUMS</code> on macOS Apple Silicon (Route A CLI/Daemon with atomic <code>--rollback</code> and embedded Web Console) or sideload the official universal <code>Animus.apk</code> onto Android 8.0+.</p>
             ${codeBlock("bash (macOS stable & Android APK verify)", `REPO="https://raw.githubusercontent.com/veritaswiki/animus"
 curl -fsSL "$REPO/main/scripts/install-stable-macos.sh" \\
   -o install-stable-macos.sh

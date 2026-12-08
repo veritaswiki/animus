@@ -167,60 +167,6 @@ jobs:
             dist/animus-*.tar.gz
             dist/animus-*.tar.zst
 
-  build-desktop-macos:
-    name: Build GPUI Desktop Animus.app (darwin-arm64)
-    needs: [verify-release-gate]
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-          targets: aarch64-apple-darwin
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release-gpui-darwin-arm64
-
-      - name: Ensure zstd installed
-        run: command -v zstd >/dev/null 2>&1 || brew install zstd
-
-      - name: Build, verify & bundle GPUI Animus.app (darwin/arm64)
-        env:
-          TAG: ${{ needs.verify-release-gate.outputs.tag }}
-          VERSION: ${{ needs.verify-release-gate.outputs.version }}
-          ANIMUS_CHANNEL: stable
-          ANIMUS_VERSION: ${{ needs.verify-release-gate.outputs.version }}
-        run: |
-          set -euo pipefail
-          cargo build --release --locked --target aarch64-apple-darwin -p animus-ui-gpui
-          BIN_PATH="target/aarch64-apple-darwin/release/animus-ui-gpui"
-          test -x "${BIN_PATH}"
-          mkdir -p dist/gpui/darwin-arm64
-          bash scripts/bundle-gpui-macos-app.sh "${BIN_PATH}" dist/gpui/darwin-arm64 "${VERSION}" stable
-          APP_DIR="dist/gpui/darwin-arm64/Animus.app"
-          test -d "${APP_DIR}"
-          test -f "${APP_DIR}/Contents/Info.plist"
-          test -n "$(find "${APP_DIR}/Contents/Resources" -maxdepth 2 -name '*.icns')"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${APP_DIR}/Contents/Info.plist" | grep -qx "wiki.veritas.animus"
-          /usr/libexec/PlistBuddy -c "Print :AnimusChannel" "${APP_DIR}/Contents/Info.plist" | grep -qx "stable"
-          /usr/libexec/PlistBuddy -c "Print :AnimusUiEngine" "${APP_DIR}/Contents/Info.plist" | grep -qx "gpui"
-          otool -L "${APP_DIR}/Contents/MacOS/animus-desktop" | grep -q 'CoreText\.framework'
-          codesign --verify --deep --strict "${APP_DIR}"
-          COPYFILE_DISABLE=1 tar -C dist/gpui/darwin-arm64 -czf "dist/Animus-${TAG}-darwin-arm64.tar.gz" Animus.app
-          COPYFILE_DISABLE=1 tar -C dist/gpui/darwin-arm64 -cf - Animus.app | zstd -19 -T0 -o "dist/Animus-${TAG}-darwin-arm64.tar.zst"
-          ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "dist/Animus-${TAG}-darwin-arm64.zip"
-          ls -lh "dist/Animus-${TAG}-darwin-arm64.tar.gz" "dist/Animus-${TAG}-darwin-arm64.tar.zst" "dist/Animus-${TAG}-darwin-arm64.zip"
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: desktop-darwin-arm64
-          path: |
-            dist/Animus-*-darwin-arm64.tar.gz
-            dist/Animus-*-darwin-arm64.tar.zst
-            dist/Animus-*-darwin-arm64.zip
-
   build-android-apk:
     name: Build Android Native Animus.apk (universal)
     needs: [verify-release-gate]
@@ -303,7 +249,7 @@ jobs:
 
   publish-release:
     name: Generate CycloneDX SBOM, SHA256SUMS & Publish GitHub Release
-    needs: [verify-release-gate, build-rust, build-desktop-macos, build-android-apk]
+    needs: [verify-release-gate, build-rust, build-android-apk]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -315,7 +261,7 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
-      - name: Generate CycloneDX 1.5 JSON SBOM (Rust + Go + Web + Android)
+      - name: Generate CycloneDX 1.5 JSON SBOM (Rust + Web + Android)
         env:
           TAG: ${{ needs.verify-release-gate.outputs.tag }}
           VERSION: ${{ needs.verify-release-gate.outputs.version }}
@@ -345,37 +291,7 @@ jobs:
                           "purl": f"pkg:cargo/{n}@{v}",
                       })
 
-          # 2. Go Desktop components from desktop/go.mod
-          go_mod = Path("desktop/go.mod")
-          if go_mod.is_file():
-              in_req = False
-              for raw in go_mod.read_text(encoding="utf-8").splitlines():
-                  line = raw.split("//", 1)[0].strip()
-                  if not line:
-                      continue
-                  if line.startswith("require ("):
-                      in_req = True
-                      continue
-                  if in_req and line == ")":
-                      in_req = False
-                      continue
-                  if line.startswith("require "):
-                      parts = line[len("require "):].split()
-                  elif in_req:
-                      parts = line.split()
-                  else:
-                      continue
-                  if len(parts) >= 2:
-                      mod, ver = parts[0], parts[1]
-                      components.append({
-                          "type": "library",
-                          "group": "golang",
-                          "name": mod,
-                          "version": ver,
-                          "purl": f"pkg:golang/{mod}@{ver}",
-                      })
-
-          # 3. Web packages (web/app & web/docs)
+          # 2. Web packages (web/app & web/docs)
           for pkg_rel in ("web/app/package.json", "web/docs/package.json"):
               pkg_path = Path(pkg_rel)
               if not pkg_path.is_file():
@@ -399,7 +315,7 @@ jobs:
                           "purl": f"pkg:npm/{dep_name}@{clean_ver}",
                       })
 
-          # 4. Android Kotlin / Gradle packages from android/gradle/libs.versions.toml
+          # 3. Android Kotlin / Gradle packages from android/gradle/libs.versions.toml
           toml_path = Path("android/gradle/libs.versions.toml")
           if toml_path.is_file():
               components.append({
@@ -468,7 +384,7 @@ jobs:
         working-directory: release-artifacts
         run: |
           set -euo pipefail
-          sha256sum *.tar.gz *.tar.zst *.zip *.apk *.cdx.json > SHA256SUMS
+          sha256sum *.tar.gz *.tar.zst *.apk *.cdx.json > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish GitHub Release
@@ -482,4 +398,4 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --title "Animus ${TAG}" \
             --notes-file release-notes.md \
-            *.tar.gz *.tar.zst *.zip *.apk *.cdx.json SHA256SUMS
+            *.tar.gz *.tar.zst *.apk *.cdx.json SHA256SUMS

@@ -67,8 +67,8 @@
   <text x="530" y="276" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#34D399">Monotonic Fencing Epoch</text>
   <text x="530" y="296" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#A3ADA7">Prime/Shadow · LocusLineageCert</text>
   <rect x="804" y="230" width="272" height="80" rx="6" fill="#121614" stroke="#39433D" stroke-width="1" />
-  <text x="818" y="254" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#F0F2F1">Animus GPUI &amp; WebUI</text>
-  <text x="818" y="276" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#34D399">animus-ui-gpui · web/app</text>
+  <text x="818" y="254" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="13" font-weight="600" fill="#F0F2F1">Unified Web Console</text>
+  <text x="818" y="276" font-family='ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace' font-size="12" font-weight="500" fill="#34D399">daemon UI · web/app</text>
   <text x="818" y="296" font-family='-apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Inter", "Segoe UI", sans-serif' font-size="12" font-weight="400" fill="#A3ADA7">Tier 1 CardSchema + Tier 2 Sandbox</text>
 
   <!-- LAYER 03: Hot-Pluggable SPI (ArcSwap) -->

@@ -161,8 +161,6 @@ impl CausalMemoryEdge {
         matches!(self.attribution_verdict, AttributionVerdict::Attributed)
     }
 
-    /// Single source of truth for L2 decay-protection invariant predicate across `animus-core`
-    /// and `animus-ui-gpui` (short-circuits `prevented_failures >= 2` before any string checks).
     pub fn is_protected_invariant(&self) -> bool {
         if self.prevented_failures >= 2 {
             return true;

@@ -48,6 +48,7 @@ use crate::state::{DaemonState, OpsAuditEntry};
 use crate::v02_routes::{
     get_memory_frame, get_memory_graph, get_self_improve, post_memory_decay, post_self_improve,
 };
+use crate::web_ui::web_ui_router;
 use crate::workspace_changes::get_workspace_changes;
 
 pub const MAX_CONCURRENT_UDS_CONNECTIONS: usize = 128;
@@ -160,6 +161,7 @@ pub fn data_plane_router() -> Router<Arc<DaemonState>> {
 pub fn build_router(state: Arc<DaemonState>) -> Router {
     control_plane_router()
         .merge(data_plane_router())
+        .merge(web_ui_router())
         .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),

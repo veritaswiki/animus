@@ -26,7 +26,7 @@ cargo test --workspace                # when touching crates/
 ## Product & Runtime Red Lines
 
 - **`animus-hook` `<2ms` budget**: keep `crates/animus-hook` strictly synchronous and dependency-minimal (zero async runtime; enforced by Gate 1).
-- **No production `demo_snapshot` fallback**: `crates/animus-ui-gpui/src/demo_snapshot.rs` is for tests/fixtures only; production UI must never fall back to mock/demo snapshots.
+- **No production mock/demo fallback**: Web Console demo fixtures (`?demo=1`) require explicit user opt-in; production UI must never silently fall back to synthetic demo snapshots.
 - **Cross-language SSOT**: keep `Cargo.toml` version, `contracts/` schemas/golden fixtures, `web/` (TS), and `android/` (Kotlin) synchronized (Gates 5, 6, 9).
 - **Supply-chain pinning**: external GitHub Actions in `.github/workflows/*.yml` must pin 40-hex commit SHAs (Gate 10).
 

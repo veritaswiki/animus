@@ -1,42 +1,64 @@
+import { state } from "./store.js";
 export const A2A_CLIENT_CONSTANTS = Object.freeze({ WIRE_VERSION: "1.0", MEDIA_TYPE: "application/a2a+json", EXT_GENUI_V1: "https://animus.wiki/extensions/genui/v1", EXT_GUARDED_APPROVAL_V1: "https://animus.wiki/extensions/guarded-approval/v1", MEDIA_TYPE_CARD: "application/vnd.animus.card+json", MEDIA_TYPE_UI_TEMPLATE: "application/vnd.animus.ui-template+json", MEDIA_TYPE_HTML_WIDGET_REF: "application/vnd.animus.html-widget-ref+json" });
 const H = Object.freeze({ "content-type": "application/json" });
+const LOCAL_TOKEN_KEY = "animus.localAuthToken";
 const enc = encodeURIComponent, V1 = "/api/v1", isArr = Array.isArray;
+export function getLocalAuthToken() {
+try { return typeof sessionStorage !== "undefined" ? String(sessionStorage.getItem(LOCAL_TOKEN_KEY) || "").trim() : ""; } catch { return ""; }
+}
+export function setLocalAuthToken(token) {
+try {
+if (typeof sessionStorage === "undefined") return;
+const clean = String(token || "").trim();
+if (clean) sessionStorage.setItem(LOCAL_TOKEN_KEY, clean);
+else sessionStorage.removeItem(LOCAL_TOKEN_KEY);
+} catch {}
+}
+const withAuth = (init = {}) => {
+const tok = getLocalAuthToken();
+if (!tok) return init;
+const headers = new Headers(init.headers || undefined);
+if (!headers.has("authorization")) headers.set("Authorization", `Bearer ${tok}`);
+return { ...init, headers };
+};
+const apiFetch = (url, init = {}) => fetch(url, withAuth(init));
 const jInit = (m, b) => ({ method: m, headers: H, body: JSON.stringify(b) });
 const errText = (d, fb) => d.detail || d.error?.message || (typeof d.error === "string" ? d.error : "") || fb;
 const safe = async (fn, fb) => { try { return await fn(); } catch (e) { return typeof fb === "function" ? fb(e) : fb; } };
-const getJson = (u) => safe(async () => { const r = await fetch(u); return r.ok ? r.json().catch(() => null) : null; }, null);
+const getJson = (u) => safe(async () => { const r = await apiFetch(u); return r.ok ? r.json().catch(() => null) : null; }, null);
 export const LONG_TASK_TIMEOUT_MS = 300_000;
 export async function fetchWithTimeout(url, init = {}, ms = LONG_TASK_TIMEOUT_MS) {
 const ext = init.signal;
-if (typeof AbortController === "undefined") return fetch(url, init);
+if (typeof AbortController === "undefined") return apiFetch(url, init);
 const c = new AbortController();
 let to = false;
 const t = ms > 0 ? setTimeout(() => { to = true; c.abort(); }, ms) : null;
 const ab = () => c.abort();
 if (ext) ext.aborted ? ab() : ext.addEventListener("abort", ab, { once: true });
-try { return await fetch(url, { ...init, signal: c.signal }); }
+try { return await apiFetch(url, { ...init, signal: c.signal }); }
 catch (e) { if (to) { const x = new Error(`Request timed out after ${Math.round(ms / 1000)}s`); x.name = "TimeoutError"; throw x; } throw e; }
 finally { if (t !== null) clearTimeout(t); if (ext) ext.removeEventListener("abort", ab); }
 }
 async function postJson(url, p = {}, o = null) {
 const init = { ...jInit("POST", p), ...(o?.signal ? { signal: o.signal } : {}) };
-const r = o ? await fetchWithTimeout(url, init, o.timeoutMs ?? LONG_TASK_TIMEOUT_MS) : await fetch(url, init);
+const r = o ? await fetchWithTimeout(url, init, o.timeoutMs ?? LONG_TASK_TIMEOUT_MS) : await apiFetch(url, init);
 return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) };
 }
+export const postLocalAuthSession = () => safe(() => postJson(`${V1}/auth/session`, {}), { ok: false, status: 0, data: {} });
 export const fetchPreferences = () => getJson(`${V1}/preferences`);
-export const patchPreferences = (p) => safe(async () => { const r = await fetch(`${V1}/preferences`, jInit("PATCH", p)); return r.ok ? r.json() : null; }, null);
+export const patchPreferences = (p) => safe(async () => { const r = await apiFetch(`${V1}/preferences`, jInit("PATCH", p)); return r.ok ? r.json() : null; }, null);
 export async function fetchFleetAndAcl() {
-const [h, a] = await Promise.all([fetch(`${V1}/harnesses`), fetch(`${V1}/acl`)]);
+const [h, a] = await Promise.all([apiFetch(`${V1}/harnesses`), apiFetch(`${V1}/acl`)]);
 if (!h.ok) return { ok: false, status: h.status, error: errText(await h.json().catch(() => ({})), h.statusText || "Failed to load fleet") };
 return { ok: true, harnesses: (await h.json()).harnesses || [], aclRules: a.ok ? (await a.json()).rules || [] : [] };
 }
 export const fetchMeshHosts = () => safe(async () => {
-const r = await fetch(`${V1}/mesh/hosts`), d = await r.json().catch(() => ({}));
+const r = await apiFetch(`${V1}/mesh/hosts`), d = await r.json().catch(() => ({}));
 return r.ok ? { ok: true, status: r.status, hosts: isArr(d.hosts) ? d.hosts : [] } : { ok: false, status: r.status, hosts: [], error: errText(d, r.statusText || "Failed to load hosts") };
 }, (e) => ({ ok: false, status: 0, hosts: [], error: e instanceof Error ? e.message : "" }));
 export const fetchSessions = async () => { const d = await getJson(`${V1}/sessions`); return d ? { ok: true, status: 200, sessions: isArr(d.sessions) ? d.sessions : [] } : { ok: false, status: 0, sessions: [] }; };
 export const createRemoteSession = (p = {}) => safe(() => postJson(`${V1}/sessions`, p), (e) => ({ ok: false, status: 0, data: { detail: e instanceof Error ? e.message : "" } }));
-export const deleteRemoteSession = (id) => safe(async () => { const r = await fetch(`${V1}/sessions/${enc(id)}`, { method: "DELETE" }); return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) }; }, { ok: false, status: 0, data: {} });
+export const deleteRemoteSession = (id) => safe(async () => { const r = await apiFetch(`${V1}/sessions/${enc(id)}`, { method: "DELETE" }); return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) }; }, { ok: false, status: 0, data: {} });
 export const postSessionPrompt = (id, p, o = {}) => postJson(`${V1}/sessions/${enc(id)}/prompt`, p, o);
 export const postSessionCancel = (id) => safe(() => postJson(`${V1}/sessions/${enc(id)}/cancel`, {}), { ok: false, status: 0, data: {} });
 export const postSessionRollover = (id, p = {}) => postJson(`${V1}/sessions/${enc(id)}/rollover`, p);
@@ -54,23 +76,24 @@ export const fetchDaemonApprovals = async () => { const d = await getJson(`${V1}
 export const postDaemonApprovalDecision = (id, decision, reason, diffSha256) => postJson(`${V1}/approvals/${enc(id)}/decide`, { decision, reason: reason || undefined, diffSha256: diffSha256 || "" });
 export const fetchHarnessApprovals = async (h) => { const d = await getJson(`${V1}/harnesses/${enc(h)}/approvals`); return d ? d.approvals || [] : null; };
 export const postApprovalDecision = (h, id, decision, reason) => postJson(`${V1}/harnesses/${enc(h)}/approvals/${enc(id)}/decide`, { decision, reason: reason || undefined });
-export const postOpsControl = (h, p) => fetch(`${V1}/harnesses/${enc(h)}/ops`, jInit("POST", p));
-export const postA2aStreamingMessage = (h, text) => fetch(`/a2a/${enc(h)}/message:stream`, {
+export const postOpsControl = (h, p) => apiFetch(`${V1}/harnesses/${enc(h)}/ops`, jInit("POST", p));
+export const postA2aStreamingMessage = (h, text) => apiFetch(`/a2a/${enc(h)}/message:stream`, {
 method: "POST",
 headers: { "content-type": A2A_CLIENT_CONSTANTS.MEDIA_TYPE, "A2A-Version": A2A_CLIENT_CONSTANTS.WIRE_VERSION, "A2A-Extensions": `${A2A_CLIENT_CONSTANTS.EXT_GENUI_V1},${A2A_CLIENT_CONSTANTS.EXT_GUARDED_APPROVAL_V1}` },
 body: JSON.stringify({ tenant: h, message: { messageId: crypto.randomUUID(), role: "ROLE_USER", parts: [{ text, mediaType: "text/plain" }] } }),
 });
-export const postA2aFederate = (sourceHarnessId, targetHarnessId, prompt) => fetch(`${V1}/a2a/federate`, jInit("POST", { sourceHarnessId, targetHarnessId, prompt }));
+export const postA2aFederate = (sourceHarnessId, targetHarnessId, prompt) => apiFetch(`${V1}/a2a/federate`, jInit("POST", { sourceHarnessId, targetHarnessId, prompt }));
 export const postCreateEnrollment = (channel, suggestedId) => postJson(`${V1}/harnesses/enrollments`, { channel, suggestedId });
-export const fetchHostAgents = async (h) => { const d = await getJson(`/api/hosts/${enc(h)}/agents`); return d && isArr(d.agents) ? d.agents : null; };
-export const postMeshDispatch = (p, o = {}) => postJson("/api/mesh/dispatch", p, o);
-export const postMeshSessionAction = (h, id, a, p = {}, o = {}) => postJson(`/api/mesh/sessions/${enc(h)}/${enc(id)}/${enc(a)}`, p, o);
-export const postMeshHotReload = (h, p = {}) => postJson(`/api/mesh/hosts/${enc(h)}/hot-reload`, p);
-export const fetchNoemaTopology = async () => { const r = await fetch("/api/noema/topology"); return { ok: r.ok, status: r.status, data: await r.json().catch(() => null) }; };
-export const postNoemaSpawn = (p = {}) => postJson("/api/noema/loci/spawn", p);
-export const postNoemaPromote = (id, p = {}) => postJson(`/api/noema/loci/${enc(id)}/promote`, p);
-export const postNoemaRetire = (id, p = {}) => postJson(`/api/noema/loci/${enc(id)}/retire`, p);
-export const postNoemaMitosis = (p = {}) => postJson("/api/noema/mitosis", p);
+const ep = (d, h) => (state.apiMode === "daemon" ? d : h);
+export const fetchHostAgents = async (h) => { const d = await getJson(ep(`${V1}/mesh/hosts/${enc(h)}/agents`, `/api/hosts/${enc(h)}/agents`)); return d && isArr(d.agents) ? d.agents : null; };
+export const postMeshDispatch = (p, o = {}) => postJson(ep(`${V1}/mesh/dispatch`, "/api/mesh/dispatch"), p, o);
+export const postMeshSessionAction = (h, id, a, p = {}, o = {}) => postJson(ep(`${V1}/mesh/sessions/${enc(h)}/${enc(id)}/${enc(a)}`, `/api/mesh/sessions/${enc(h)}/${enc(id)}/${enc(a)}`), p, o);
+export const postMeshHotReload = (h, p = {}) => postJson(ep(`${V1}/hot-reload`, `/api/mesh/hosts/${enc(h)}/hot-reload`), p);
+export const fetchNoemaTopology = async () => { const r = await apiFetch(ep(`${V1}/noema/topology`, "/api/noema/topology")); return { ok: r.ok, status: r.status, data: await r.json().catch(() => null) }; };
+export const postNoemaSpawn = (p = {}) => postJson(ep(`${V1}/noema/loci/spawn`, "/api/noema/loci/spawn"), p);
+export const postNoemaPromote = (id, p = {}) => postJson(ep(`${V1}/noema/loci/${enc(id)}/promote`, `/api/noema/loci/${enc(id)}/promote`), p);
+export const postNoemaRetire = (id, p = {}) => postJson(ep(`${V1}/noema/loci/${enc(id)}/retire`, `/api/noema/loci/${enc(id)}/retire`), p);
+export const postNoemaMitosis = (p = {}) => postJson(ep(`${V1}/noema/mitosis`, "/api/noema/mitosis"), p);
 export function openDaemonEventsSse(cb = {}) {
 if (typeof EventSource === "undefined") return null;
 let closed = false;

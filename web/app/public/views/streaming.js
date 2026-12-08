@@ -1,9 +1,3 @@
-/**
- * Paced Semantic Streaming, Smart Sticky Scroll (anti-scroll-hijack),
- * and 3-Layer Progressive Disclosure (Layer 1 Thinking, Layer 2 Grouped Tool Timeline,
- * Layer 3 On-Demand Step Detail).
- */
-
 import { t } from "../i18n/index.js";
 import { el, state } from "../store.js";
 import { createIcon } from "./icons.js";
@@ -28,10 +22,6 @@ export function formatDurationSec(ms) {
   return `${(val / 1000).toFixed(1)}s`;
 }
 
-/**
- * Coalesces rapid streaming delta updates to one DOM render per animation frame.
- * Falls back synchronously in headless unit-test environments without requestAnimationFrame.
- */
 export function createPacedStreamer(onFlush) {
   let scheduled = false;
   return {
@@ -54,12 +44,6 @@ export function createPacedStreamer(onFlush) {
   };
 }
 
-/**
- * Smart Sticky Scroll controller:
- * - Follows incoming streaming output smoothly ONLY while anchored near bottom.
- * - Immediately yields the instant the user scrolls upward and never fights the user.
- * - Reveals the floating "Jump to latest" button with live streaming dot until re-pinned.
- */
 export function createSmartStickyScroll(container, jumpBtn, jumpDot) {
   let pinned = true;
 

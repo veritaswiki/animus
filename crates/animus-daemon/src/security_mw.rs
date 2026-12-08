@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use animus_core::resilience::RequestPriority;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
@@ -15,6 +15,7 @@ const HEADER_SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-sit
 const HEADER_PERMISSIONS_POLICY: HeaderName = HeaderName::from_static("permissions-policy");
 
 pub const ENV_ANIMUS_LOCAL_AUTH_REQUIRED: &str = "ANIMUS_LOCAL_AUTH_REQUIRED";
+pub const LOCAL_AUTH_COOKIE_NAME: &str = "animus_local_token";
 
 pub const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
 
@@ -34,6 +35,85 @@ pub fn is_local_auth_required_env() -> bool {
 
 pub fn is_local_auth_exempt_path(path: &str) -> bool {
     path == "/healthz" || path == "/.well-known/agent-card.json"
+}
+
+pub fn is_local_auth_exempt_request(method: &Method, path: &str) -> bool {
+    is_local_auth_exempt_path(path)
+        || ((method == Method::GET || method == Method::HEAD)
+            && crate::web_ui::is_embedded_asset_path(path))
+}
+
+pub fn verify_local_auth_cookie(headers: &HeaderMap, expected_token: &str) -> bool {
+    if expected_token.is_empty() {
+        return false;
+    }
+    for cookie_val in headers.get_all(header::COOKIE) {
+        let Ok(raw) = cookie_val.to_str() else {
+            continue;
+        };
+        for pair in raw.split(';') {
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
+            if name.trim() == LOCAL_AUTH_COOKIE_NAME
+                && constant_time_eq(value.trim().as_bytes(), expected_token.as_bytes())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn verify_local_auth_credentials(
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+    expected_token: &str,
+) -> bool {
+    if verify_bearer_token(headers, expected_token) {
+        return true;
+    }
+    if method == Method::GET && path == "/api/v1/events" && is_same_origin_cookie_request(headers) {
+        return verify_local_auth_cookie(headers, expected_token);
+    }
+    false
+}
+
+fn origin_matches_host(origin: &str, host: &str) -> bool {
+    let rest = match origin
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| origin.trim().strip_prefix("https://"))
+    {
+        Some(r) => r,
+        None => return false,
+    };
+    rest.eq_ignore_ascii_case(host.trim())
+}
+
+pub fn is_same_origin_cookie_request(headers: &HeaderMap) -> bool {
+    for sfs_val in headers.get_all(&HEADER_SEC_FETCH_SITE) {
+        let Ok(sfs) = sfs_val.to_str() else {
+            return false;
+        };
+        let norm = sfs.trim();
+        if !(norm.eq_ignore_ascii_case("same-origin") || norm.eq_ignore_ascii_case("none")) {
+            return false;
+        }
+    }
+    if let Some(origin_val) = headers.get(header::ORIGIN) {
+        let (Ok(origin), Some(Ok(host))) = (
+            origin_val.to_str(),
+            headers.get(header::HOST).map(|h| h.to_str()),
+        ) else {
+            return false;
+        };
+        if !origin_matches_host(origin, host) {
+            return false;
+        }
+    }
+    true
 }
 
 pub use animus_protocol::security::constant_time_eq;
@@ -341,8 +421,13 @@ pub async fn security_and_trace_middleware(
 
     if !is_uds
         && state.is_local_auth_required()
-        && !is_local_auth_exempt_path(req.uri().path())
-        && !verify_bearer_token(req.headers(), &state.local_auth_token)
+        && !is_local_auth_exempt_request(req.method(), req.uri().path())
+        && !verify_local_auth_credentials(
+            req.method(),
+            req.uri().path(),
+            req.headers(),
+            &state.local_auth_token,
+        )
     {
         return unauthorized_problem(
             "missing or invalid per-boot Bearer token (read from <profile>/run/daemon.token)",
@@ -573,5 +658,99 @@ mod tests {
             classify_request_priority("/api/v1/sessions/s-1/prompt"),
             RequestPriority::Interactive
         );
+    }
+
+    #[test]
+    fn local_auth_cookie_and_embedded_asset_exemption_stay_fail_closed() {
+        assert!(is_local_auth_exempt_request(&Method::GET, "/"));
+        assert!(is_local_auth_exempt_request(&Method::HEAD, "/index.html"));
+        assert!(is_local_auth_exempt_request(&Method::GET, "/app.js"));
+        assert!(!is_local_auth_exempt_request(&Method::POST, "/"));
+        assert!(!is_local_auth_exempt_request(
+            &Method::GET,
+            "/api/v1/sessions"
+        ));
+        assert!(!is_local_auth_exempt_request(
+            &Method::GET,
+            "/api/v1/events"
+        ));
+        assert!(!is_local_auth_exempt_request(
+            &Method::POST,
+            "/api/v1/auth/session"
+        ));
+
+        let secret = "tok-local-session-secret";
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:17420"));
+        assert!(!verify_local_auth_cookie(&headers, secret));
+        assert!(!verify_local_auth_credentials(
+            &Method::GET,
+            "/api/v1/events",
+            &headers,
+            secret
+        ));
+
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("other=1; animus_local_token=wrong"),
+        );
+        assert!(!verify_local_auth_cookie(&headers, secret));
+
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("other=1; animus_local_token=tok-local-session-secret"),
+        );
+        assert!(verify_local_auth_cookie(&headers, secret));
+        assert!(verify_local_auth_credentials(
+            &Method::GET,
+            "/api/v1/events",
+            &headers,
+            secret
+        ));
+        assert!(!verify_local_auth_credentials(
+            &Method::POST,
+            "/api/v1/sessions",
+            &headers,
+            secret
+        ));
+        assert!(!verify_local_auth_credentials(
+            &Method::GET,
+            "/api/v1/sessions",
+            &headers,
+            secret
+        ));
+
+        headers.insert(HEADER_SEC_FETCH_SITE, HeaderValue::from_static("same-site"));
+        assert!(!verify_local_auth_credentials(
+            &Method::GET,
+            "/api/v1/events",
+            &headers,
+            secret
+        ));
+        headers.insert(
+            HEADER_SEC_FETCH_SITE,
+            HeaderValue::from_static("same-origin"),
+        );
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:3000"),
+        );
+        assert!(!verify_local_auth_credentials(
+            &Method::GET,
+            "/api/v1/events",
+            &headers,
+            secret
+        ));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:17420"),
+        );
+        assert!(verify_local_auth_credentials(
+            &Method::GET,
+            "/api/v1/events",
+            &headers,
+            secret
+        ));
+        assert!(!verify_local_auth_cookie(&headers, ""));
     }
 }

@@ -32,7 +32,7 @@ const expectedPages = [
       "2.62 MiB",
       "74.94 KiB",
       "0 unsafe",
-      "Animus.app",
+      "animus-daemon",
       "Animus.apk",
       "/textbook/",
       "/textbook/ch01/",
