@@ -11,6 +11,9 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::acp_permission_parse::is_safe_auto_accept_shell_command;
+use crate::openai_compat::mcp_bridge::{
+    is_mcp_call_mutating, mcp_call_tool_definition, MCP_CALL_TOOL_NAME,
+};
 
 const MAX_READ_FILE_BYTES: usize = 256 * 1024;
 const MAX_TOOL_READ_BYTES: usize = 8 * 1024 * 1024;
@@ -89,7 +92,34 @@ pub fn workspace_tool_definitions() -> Vec<serde_json::Value> {
                 }
             }
         }),
+        mcp_call_tool_definition(),
     ]
+}
+
+pub fn tool_requires_approval(
+    policy: AcpPermissionPolicy,
+    tool_name: &str,
+    raw_arguments: &str,
+) -> bool {
+    match policy {
+        AcpPermissionPolicy::FullAccess => false,
+        AcpPermissionPolicy::ApprovalRequired => match tool_name {
+            "read_file" => false,
+            "write_file" | "edit_file" | "run_command" => true,
+            MCP_CALL_TOOL_NAME => is_mcp_call_mutating(raw_arguments),
+            _ => false,
+        },
+        AcpPermissionPolicy::AutoAcceptEdits => match tool_name {
+            "run_command" => serde_json::from_str::<RunCommandArgs>(raw_arguments)
+                .ok()
+                .map(|args| {
+                    let cmd = args.command.trim();
+                    !cmd.is_empty() && !is_safe_auto_accept_shell_command(cmd)
+                })
+                .unwrap_or(false),
+            _ => false,
+        },
+    }
 }
 
 pub async fn resolve_workspace_path(
@@ -274,7 +304,7 @@ pub fn check_tool_permission(
             )),
         },
         AcpPermissionPolicy::AutoAcceptEdits => match tool_name {
-            "read_file" | "write_file" | "edit_file" => Ok(()),
+            "read_file" | "write_file" | "edit_file" | MCP_CALL_TOOL_NAME => Ok(()),
             "run_command" => {
                 let cmd = command_text.unwrap_or("").trim();
                 if !cmd.is_empty() && is_safe_auto_accept_shell_command(cmd) {
