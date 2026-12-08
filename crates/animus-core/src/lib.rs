@@ -1,29 +1,10 @@
-//! Core runtime engines for Animus:
 #![forbid(unsafe_code)]
-//! - [`profile`]: Out-of-repo personal profile loader, `0700`/`0600` initializer, and rollback
-//! - [`gene_store`]: Harness² `c1..c8` SHA-256 CAS tree store, static validator, `autotrigger`,
-//!   `<= 3 KB` always-on hot compiler with one-in-one-out guard, and atomic rollback
-//! - [`evolution`]: Dual-speed self-evolution engine (fast traces, Guarded proposals with
-//!   `Kill Date`, causal attribution gate, `RevertTelemetry` step-down, `Polish & Prune`, `IMPOSSIBLE.md`)
-//! - [`context`]: FreeHand four-track context engine (`.animus/working_context.md`, isolated CAS
-//!   trace, append-only human `journal.jsonl`, trust gate, progressive skills, spill+truncate, meter)
-//! - [`dag`]: Heterogeneous DAG scheduler (`CodeNode` + `AgentNode`), 5-field single-unit rework
-//!   + 3-round circuit breaker, three-lane blast-radius policy, and 3-field `LearningEdge`
-//! - [`secret_proxy`]: Varlock `@secret:<name>` proxy, `SCRUB_ENV`, allowlist signing, response
-//!   redaction, and HITL escalation
-//! - [`mcp_gateway`]: FreeHand Data-Plane `0600` UDS zero-schema-tax MCP registry and gateway
-//! - [`memory`]: Pluggable `MemoryProvider` async trait, external HTTP adapter, and `NO_ENTRY` +
-//!   `LearningEdge` writeback gate
-//! - [`ai_memory`]: AI-native 4-layer cognitive memory fabric (Hot Working Attention Frame
-//!   compiler, Episodic Causal Graph, Progressive L0/L1/L2 Skill Index, Federated Gated Bridge)
-//! - [`self_improve`]: Autonomous self-critique scanner, isolated worktree patching, 4-layer
-//!   verification gates, self-PR publication, and post-reload watchdog auto-revert
-//! - [`noema`]: Animus Polycentric Field Root identity, offline recursive lineage delegation,
-//!   Animus Sovereign Cipher (`noema-cipher/v1` / NSRP) double-ratchet E2EE, and encrypted cognitive checkpoints
 
 pub mod ai_memory;
 pub mod context;
-pub mod dag;
+#[cfg(test)]
+#[allow(dead_code, unused_imports)]
+mod dag;
 pub mod error;
 pub mod evolution;
 pub mod fs_util;
@@ -48,7 +29,6 @@ use serde::{Deserialize, Serialize};
 
 pub use error::CoreError;
 
-/// Explicit scope for atomic rollbacks (eliminates invalid `(config_only=true, genes_only=true)` state).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RollbackScope {
@@ -58,7 +38,6 @@ pub enum RollbackScope {
 }
 
 impl RollbackScope {
-    /// Converts legacy boolean flags to an explicit [`RollbackScope`], rejecting contradictory flags.
     pub fn from_flags(config_only: bool, genes_only: bool) -> Result<Self, CoreError> {
         match (config_only, genes_only) {
             (false, false) => Ok(Self::All),
@@ -71,8 +50,6 @@ impl RollbackScope {
     }
 }
 
-/// Unified result returned by [`CoreRuntime::rollback_atomic`] across both `animus-daemon`
-/// (`ops.rollback`) and `animus` CLI (`animus rollback`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtomicRollbackReport {
     pub channel: Channel,
@@ -82,7 +59,6 @@ pub struct AtomicRollbackReport {
     pub config_skipped_reason: Option<String>,
 }
 
-/// Runtime bootstrap container holding validated configuration and isolated channel paths.
 #[derive(Debug, Clone)]
 pub struct CoreRuntime {
     pub spec: ChannelSpec,
@@ -90,7 +66,6 @@ pub struct CoreRuntime {
 }
 
 impl CoreRuntime {
-    /// Initializes a validated [`CoreRuntime`] for the given channel and home directory.
     pub fn bootstrap(
         channel: Channel,
         home_dir: impl AsRef<Path>,
@@ -101,16 +76,12 @@ impl CoreRuntime {
         Ok(Self { spec, config })
     }
 
-    /// Constructs a validated [`CoreRuntime`] from an explicit [`ChannelSpec`] and
-    /// [`ProfileConfig`], enforcing out-of-repo profile isolation.
     pub fn from_parts(spec: ChannelSpec, config: ProfileConfig) -> Result<Self, CoreError> {
         config.validate()?;
         profile::ensure_outside_repo(&spec.profile_dir, None)?;
         Ok(Self { spec, config })
     }
 
-    /// Loads an out-of-repo profile from disk (or channel-isolated defaults) using strict
-    /// cross-channel and out-of-repo boundaries.
     pub fn load_out_of_repo(
         home_dir: impl AsRef<Path>,
         opts: &profile::ProfileResolveOptions,
@@ -118,8 +89,6 @@ impl CoreRuntime {
         Self::load_with_config_path(home_dir, opts, None)
     }
 
-    /// Loads an out-of-repo profile using an optional explicit config file path, strictly enforcing
-    /// cross-channel isolation, out-of-repo boundaries, and `config.channel.mode == spec.channel`.
     pub fn load_with_config_path(
         home_dir: impl AsRef<Path>,
         opts: &profile::ProfileResolveOptions,
@@ -136,7 +105,6 @@ impl CoreRuntime {
         })
     }
 
-    /// Computes the rolling revert rate (`0.0..=1.0`) from this profile's [`evolution::EvolutionEngine`].
     pub fn revert_rate(&self, window_size: usize) -> Result<f64, CoreError> {
         let report = self
             .open_evolution_engine()?
@@ -144,11 +112,6 @@ impl CoreRuntime {
         Ok(report.revert_rate)
     }
 
-    /// Executes a Saga-compensated atomic channel-scoped rollback across the Harness² CAS
-    /// [`gene_store::GeneStore`] and/or `<profile_dir>/backups/config-*.toml` snapshots.
-    ///
-    /// If gene rollback succeeds and a required config rollback fails, compensates by restoring
-    /// the prior gene HEAD so the profile is never left split-brained.
     pub fn rollback_with_scope(
         &self,
         target_hash: Option<&str>,
@@ -186,7 +149,6 @@ impl CoreRuntime {
                 Ok(path) => config_restored_from = Some(path),
                 Err(err) => {
                     if scope == RollbackScope::ConfigOnly || config_backup.is_some() {
-                        // Saga compensation: restore previous gene HEAD if Step 1 mutated it.
                         if gene_rollback.is_some() {
                             if let (Ok(store), Some(prev_head)) =
                                 (self.open_gene_store(), previous_gene_head.as_deref())
@@ -219,7 +181,6 @@ impl CoreRuntime {
         })
     }
 
-    /// Backwards-compatible wrapper around [`Self::rollback_with_scope`].
     pub fn rollback_atomic(
         &self,
         target_hash: Option<&str>,
@@ -231,12 +192,10 @@ impl CoreRuntime {
         self.rollback_with_scope(target_hash, config_backup, scope)
     }
 
-    /// Opens this runtime's channel-isolated Harness² CAS [`gene_store::GeneStore`].
     pub fn open_gene_store(&self) -> Result<gene_store::GeneStore, CoreError> {
         gene_store::GeneStore::open(&self.spec.cas_dir)
     }
 
-    /// Opens this runtime's channel-isolated [`evolution::EvolutionEngine`].
     pub fn open_evolution_engine(&self) -> Result<evolution::EvolutionEngine, CoreError> {
         evolution::EvolutionEngine::open(
             profile::evolution_dir_for(&self.spec),
@@ -244,7 +203,6 @@ impl CoreRuntime {
         )
     }
 
-    /// Opens this runtime's physically out-of-workspace [`context::OutOfBandTraceStore`].
     pub fn open_trace_store(
         &self,
         workspace_root: Option<&Path>,
@@ -252,7 +210,6 @@ impl CoreRuntime {
         context::OutOfBandTraceStore::open_isolated(&self.spec.traces_dir, workspace_root)
     }
 
-    /// Loads this runtime's out-of-repo [`secret_proxy::SecretStore`].
     pub fn open_secret_store(
         &self,
         allow_env_fallback: bool,
@@ -263,7 +220,6 @@ impl CoreRuntime {
         )
     }
 
-    /// Builds Layer 1 identity slots from committed always-on [`gene_store::GeneStore`] blobs.
     fn collect_identity_slots(&self) -> Vec<animus_protocol::AttentionFrameSlot> {
         let mut identity_slots = Vec::new();
         if let Ok(store) = self.open_gene_store() {
@@ -300,7 +256,6 @@ impl CoreRuntime {
         identity_slots
     }
 
-    /// Scans committed Harness² `c6` progressive skills directly in memory (zero `skill-index.json`).
     pub fn list_gene_skills(&self) -> Result<Vec<SkillIndexEntry>, CoreError> {
         let store = self.open_gene_store()?;
         let Some(manifest) = store.head()? else {
@@ -343,8 +298,6 @@ impl CoreRuntime {
         Ok(skills)
     }
 
-    /// Opens a lock-free [`memory::MemoryRouter`] backed by a zero-dependency Layer 1
-    /// [`memory::SessionFrameProvider`] fallback and optional configured external provider.
     pub fn open_memory_router(
         &self,
         workspace_root: Option<std::path::PathBuf>,
@@ -362,8 +315,6 @@ impl CoreRuntime {
         )
     }
 
-    /// Compiles a KV-cache-stable Layer 1 [`AiMemoryFrame`] bounded strictly by `max_bytes`
-    /// (defaults to `config.memory.always_on_max_bytes`, i.e., `3072` bytes).
     pub fn compile_ai_memory_frame(
         &self,
         max_bytes: Option<usize>,
@@ -376,8 +327,6 @@ impl CoreRuntime {
         ai_memory::compile_session_frame(identity_slots, active_goal, &skills, Vec::new(), budget)
     }
 
-    /// Returns a zero-op [`MemoryDecayReport`] (local Layer 2 Ebbinghaus decay has been retired;
-    /// external [`memory::MemoryProvider`]s own long-term memory lifecycle).
     pub fn decay_ai_memory(
         &self,
         req: &MemoryDecayRequest,
@@ -393,13 +342,11 @@ impl CoreRuntime {
         })
     }
 
-    /// Returns the [`MemoryGraphResponse`] DTO (in-memory `c6` skills, zero local Layer 2/3 files).
     pub fn memory_graph_snapshot(&self) -> Result<MemoryGraphResponse, CoreError> {
         let skills = self.list_gene_skills()?;
         Ok(ai_memory::build_memory_graph_response(skills))
     }
 
-    /// Opens the production [`self_improve::SelfImproveOrchestrator`] for this profile.
     pub fn open_self_improve_orchestrator(&self) -> self_improve::SelfImproveOrchestrator {
         self_improve::SelfImproveOrchestrator::new(
             profile::evolution_dir_for(&self.spec),
@@ -408,8 +355,6 @@ impl CoreRuntime {
         )
     }
 
-    /// Scans transcripts, `RevertTelemetry`, `IMPOSSIBLE.md`, and optional `arch-check` output
-    /// for deduplicated, ranked [`SelfCritiqueDefect`] items.
     pub fn scan_self_critique_defects(
         &self,
         input: &self_improve::SelfCritiqueInput,
@@ -418,7 +363,6 @@ impl CoreRuntime {
         self_improve::SelfCritiqueScanner::scan(input, Some(&engine))
     }
 
-    /// Executes an autonomous self-improvement cycle (defaults to fail-safe `dry_run: true`).
     pub async fn run_self_improve(
         &self,
         req: &SelfImproveRequest,
@@ -428,13 +372,10 @@ impl CoreRuntime {
         orchestrator.execute(req, input).await
     }
 
-    /// Lists all persisted autonomous self-PR runs under `<profile>/evolution/self-pr-runs.json`.
     pub fn list_self_improve_runs(&self) -> Result<Vec<SelfPrRun>, CoreError> {
         self.open_self_improve_orchestrator().list_runs()
     }
 
-    /// Evaluates post-reload revert telemetry for `run_id`, automatically transitioning to
-    /// `SelfPrStage::AutoReverted` and generating rollback commands on regression spike.
     pub fn evaluate_self_improve_watchdog(
         &self,
         run_id: &str,
@@ -451,15 +392,10 @@ impl CoreRuntime {
             )
     }
 
-    /// Opens or initializes this profile's out-of-repo `0600` Animus Field Root keystore
-    /// (`<profile_dir>/noema/root-identity.json`, preserved path for v0.3.0 compatibility).
     pub fn noema_root_keystore(&self) -> Result<noema::FieldRootKeystore, CoreError> {
         noema::FieldRootKeystore::open_or_create(&self.spec.profile_dir)
     }
 
-    /// Exports a validated [`noema::NoemaCognitiveCheckpoint`] capturing this locus's compiled
-    /// [`AiMemoryFrame`], Layer 2 causal edges, Layer 3 skill index, autonomous [`SelfPrRun`]
-    /// history, `fencing_epoch`, and active session IDs for encrypted Living Mitosis transfer.
     pub fn export_cognitive_checkpoint(
         &self,
         source_locus_id: &str,
@@ -485,8 +421,6 @@ impl CoreRuntime {
         )
     }
 
-    /// Atomically verifies and imports a [`noema::NoemaCognitiveCheckpoint`] into this profile,
-    /// deduplicating causal edges while preserving higher `utility_score` entries.
     pub fn import_cognitive_checkpoint(
         &self,
         checkpoint: &noema::NoemaCognitiveCheckpoint,
