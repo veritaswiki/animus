@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
@@ -6,16 +7,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use animus_core::fs_util::{ensure_private_dir, set_file_mode_0600, write_private_file};
+use animus_protocol::config::decode_ed25519_pubkey_b64;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{get, patch, post};
-use axum::Router;
+use axum::{Extension, Router};
 use chrono::Utc;
+use ed25519_dalek::VerifyingKey;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as HyperAutoBuilder;
 use hyper_util::service::TowerToHyperService;
 use tokio::net::{TcpListener, UnixListener, UnixStream};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{watch, Mutex as AsyncMutex, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tower::ServiceExt;
 
@@ -29,6 +32,7 @@ use crate::api::{
     handle_hook, list_approvals, list_sessions, patch_preferences, post_artifact_action,
     post_ops_action, prompt_session, rollover_session, set_session_genui_mode, stream_events,
 };
+use crate::crypto::{BoundedJtiReplayCache, MAX_JWT_REPLAY_JTI_ENTRIES};
 use crate::error::DaemonError;
 use crate::goal_loop::post_session_goal;
 use crate::hot_reload::post_hot_reload;
@@ -42,7 +46,8 @@ use crate::noema::{
     post_noema_mitosis,
 };
 use crate::security_mw::{
-    security_and_trace_middleware, UdsTransportVerified, MAX_HTTP_BODY_BYTES,
+    security_and_trace_middleware, PeerDirectSecurityConfig, PeerListenerVerified,
+    UdsTransportVerified, MAX_HTTP_BODY_BYTES,
 };
 use crate::state::{DaemonState, OpsAuditEntry};
 use crate::v02_routes::{
@@ -147,6 +152,7 @@ pub fn data_plane_router() -> Router<Arc<DaemonState>> {
             get(get_self_improve).post(post_self_improve),
         )
         .route("/.well-known/agent-card.json", get(get_agent_card))
+        .route("/.well-known/agent.json", get(get_agent_card))
         .route("/a2a", post(post_a2a_jsonrpc))
         .route("/extendedAgentCard", get(get_extended_agent_card_http))
         .route("/message:send", post(post_message_send_http))
@@ -227,13 +233,42 @@ pub fn verify_uds_stream_peer_cred(stream: &UnixStream, expected_uid: u32) -> Re
     Ok(peer_uid)
 }
 
+fn build_peer_direct_security_config(
+    state: &DaemonState,
+    peer_addr: SocketAddr,
+) -> Arc<PeerDirectSecurityConfig> {
+    let live_cfg = state.current_config();
+    let mut trusted_peers = HashMap::new();
+    for peer in &live_cfg.peers {
+        let peer_id = peer.id.trim();
+        if peer_id.is_empty() {
+            continue;
+        }
+        if let Ok(raw_key) = decode_ed25519_pubkey_b64(&peer.pubkey_b64) {
+            if let Ok(vk) = VerifyingKey::from_bytes(&raw_key) {
+                trusted_peers.insert(peer_id.to_string(), vk);
+            }
+        }
+    }
+    Arc::new(PeerDirectSecurityConfig {
+        peer_bind_addr: Some(peer_addr.to_string()),
+        trusted_peers,
+        expected_audience: None,
+        replay_cache: Arc::new(AsyncMutex::new(BoundedJtiReplayCache::new(
+            MAX_JWT_REPLAY_JTI_ENTRIES,
+        ))),
+    })
+}
+
 pub struct RunningDaemonServer {
     pub http_addr: SocketAddr,
+    pub peer_http_addr: Option<SocketAddr>,
     pub uds_path: PathBuf,
     pub token_path: PathBuf,
     state: Arc<DaemonState>,
     shutdown_tx: watch::Sender<bool>,
     tcp_task: JoinHandle<()>,
+    peer_tcp_task: Option<JoinHandle<()>>,
     uds_task: JoinHandle<()>,
 }
 
@@ -244,10 +279,17 @@ impl RunningDaemonServer {
         let _ = self.shutdown_tx.send(true);
         let drain = Duration::from_secs(2);
         let mut tcp = self.tcp_task;
+        let mut peer_tcp = self.peer_tcp_task;
         let mut uds = self.uds_task;
         if tokio::time::timeout(drain, &mut tcp).await.is_err() {
             tcp.abort();
             tracing::debug!("TCP graceful shutdown drain elapsed (active SSE client); closing");
+        }
+        if let Some(mut handle) = peer_tcp.take() {
+            if tokio::time::timeout(drain, &mut handle).await.is_err() {
+                handle.abort();
+                tracing::debug!("peer TCP graceful shutdown drain elapsed; closing");
+            }
         }
         if tokio::time::timeout(drain, &mut uds).await.is_err() {
             uds.abort();
@@ -341,6 +383,36 @@ pub async fn start_dual_server(
         }
     });
 
+    let configured_peer_bind = state
+        .current_config()
+        .daemon
+        .peer_bind_addr
+        .clone()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let (peer_http_addr, peer_tcp_task) = if let Some(peer_bind) = configured_peer_bind {
+        let peer_listener = TcpListener::bind(&peer_bind).await?;
+        let peer_addr = peer_listener.local_addr()?;
+        let peer_policy = build_peer_direct_security_config(&state, peer_addr);
+        let peer_router = router
+            .clone()
+            .layer(Extension(PeerListenerVerified))
+            .layer(Extension(peer_policy));
+        let mut peer_shutdown = shutdown_rx.clone();
+        let handle = tokio::spawn(async move {
+            let server =
+                axum::serve(peer_listener, peer_router).with_graceful_shutdown(async move {
+                    let _ = peer_shutdown.wait_for(|v| *v).await;
+                });
+            if let Err(err) = server.await {
+                tracing::error!(error = %err, "peer TCP HTTP server terminated with error");
+            }
+        });
+        (Some(peer_addr), Some(handle))
+    } else {
+        (None, None)
+    };
+
     let uds_router = router;
     let uds_state = Arc::clone(&state);
     let mut uds_shutdown = shutdown_rx;
@@ -419,11 +491,13 @@ pub async fn start_dual_server(
 
     Ok(RunningDaemonServer {
         http_addr,
+        peer_http_addr,
         uds_path,
         token_path,
         state,
         shutdown_tx,
         tcp_task,
+        peer_tcp_task,
         uds_task,
     })
 }
@@ -440,5 +514,97 @@ mod tests {
         assert_eq!(parse_proc_status_effective_uid("Name:\tother\n"), None);
         assert!(verify_uds_peer_uid(1000, 1000));
         assert!(!verify_uds_peer_uid(1001, 1000));
+    }
+
+    #[tokio::test]
+    async fn peer_bind_addr_listener_enforces_ed25519_jwt_and_path_allowlist() {
+        use crate::crypto::DeviceIdentity;
+        use animus_core::profile::init_profile;
+        use animus_protocol::config::StaticPeerConfig;
+        use animus_protocol::{Channel, ProfileConfig};
+
+        let probe = TcpListener::bind("127.0.0.1:0").await.expect("probe port");
+        let peer_port = probe.local_addr().expect("probe addr").port();
+        drop(probe);
+
+        let dir = tempfile::Builder::new()
+            .prefix("animus-peer-srv-")
+            .tempdir_in("/tmp")
+            .expect("tempdir");
+        let spec = Channel::Dev.spec(dir.path());
+        init_profile(&spec, true).expect("init_profile");
+
+        let caller_identity = DeviceIdentity::ephemeral(Channel::Dev).expect("caller identity");
+        let mut cfg = ProfileConfig::default();
+        cfg.daemon.peer_bind_addr = Some(format!("127.0.0.1:{peer_port}"));
+        cfg.peers = vec![StaticPeerConfig {
+            id: "peer-caller".to_string(),
+            endpoint: "http://127.0.0.1:19999".to_string(),
+            pubkey_b64: caller_identity.public_key_b64url(),
+            capabilities: vec!["mesh".to_string(), "noema".to_string()],
+        }];
+
+        let state = DaemonState::new(spec, cfg, None).expect("state");
+        let running = start_dual_server(Arc::clone(&state), "127.0.0.1:0")
+            .await
+            .expect("start_dual_server");
+        let peer_addr = running
+            .peer_http_addr
+            .expect("peer_http_addr must be bound");
+        let base = format!("http://{peer_addr}");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("reqwest client");
+
+        let card_resp = client
+            .get(format!("{base}/.well-known/agent.json"))
+            .send()
+            .await
+            .expect("get agent.json");
+        assert_eq!(card_resp.status(), reqwest::StatusCode::OK);
+
+        let browser_resp = client
+            .get(format!("{base}/.well-known/agent.json"))
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .expect("browser origin");
+        assert_eq!(browser_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let forbidden_path = client
+            .get(format!("{base}/api/v1/sessions"))
+            .send()
+            .await
+            .expect("forbidden path");
+        assert_eq!(forbidden_path.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let unauth_mesh = client
+            .get(format!("{base}/api/v1/mesh/hosts"))
+            .send()
+            .await
+            .expect("unauth mesh");
+        assert_eq!(unauth_mesh.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let jwt = caller_identity
+            .sign_a2a_bearer_jwt("peer-caller", &base, b"", 60)
+            .expect("mint jwt");
+        let ok_mesh = client
+            .get(format!("{base}/api/v1/mesh/hosts"))
+            .header("Authorization", format!("Bearer {jwt}"))
+            .send()
+            .await
+            .expect("authed mesh");
+        assert_eq!(ok_mesh.status(), reqwest::StatusCode::OK);
+
+        let replay_mesh = client
+            .get(format!("{base}/api/v1/mesh/hosts"))
+            .header("Authorization", format!("Bearer {jwt}"))
+            .send()
+            .await
+            .expect("replay mesh");
+        assert_eq!(replay_mesh.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        running.shutdown().await;
     }
 }
