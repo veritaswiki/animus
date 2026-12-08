@@ -6,6 +6,7 @@ use animus_core::context::{
     WorkingContext,
 };
 use animus_core::fs_util::{canonical_or_lexical, sanitize_identifier};
+use animus_protocol::normalize_lexical_path;
 use animus_protocol::security::truncate_utf8_bytes;
 use animus_protocol::{
     AcpProviderKind, Channel, ContextMeter, DaemonStreamEvent, GenUiMode, RolloverReason,
@@ -53,11 +54,15 @@ pub struct SessionState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub channel: Channel,
+    #[serde(default)]
     pub cwd: String,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cwd_explicit: bool,
+    #[serde(default)]
     pub genui_mode: GenUiMode,
+    #[serde(default)]
     pub turn: u32,
+    #[serde(default)]
     pub ui_emitted: bool,
     pub meter: ContextMeter,
     #[serde(default)]
@@ -66,6 +71,7 @@ pub struct SessionState {
     pub rolled_over_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_summary: Option<String>,
+    #[serde(default)]
     pub messages: Vec<SessionMessage>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -131,6 +137,52 @@ impl DaemonState {
             let excess = sess.messages.len() - MAX_MESSAGES_PER_SESSION;
             sess.messages.drain(0..excess);
         }
+    }
+
+    async fn persist_session_snapshot(&self, snapshot: SessionState) -> Result<(), DaemonError> {
+        let store = self.session_store.clone();
+        tokio::task::spawn_blocking(move || store.save_sync(&snapshot))
+            .await
+            .map_err(|err| {
+                DaemonError::Internal(format!("session persist blocking task failed: {err}"))
+            })?
+    }
+
+    pub async fn persist_session(&self, session_id: &str) -> Result<(), DaemonError> {
+        let Some(snapshot) = self.sessions.read().await.get(session_id).cloned() else {
+            return Err(DaemonError::NotFound(format!(
+                "session '{session_id}' not found"
+            )));
+        };
+        self.persist_session_snapshot(snapshot).await
+    }
+
+    pub async fn remove_persisted_session(&self, session_id: &str) -> Result<(), DaemonError> {
+        let store = self.session_store.clone();
+        let id = session_id.to_string();
+        tokio::task::spawn_blocking(move || store.remove_sync(&id))
+            .await
+            .map_err(|err| {
+                DaemonError::Internal(format!("session remove blocking task failed: {err}"))
+            })?
+    }
+
+    pub async fn find_latest_session_by_cwd(&self, cwd: &str) -> Option<SessionState> {
+        let trimmed = cwd.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let target = normalize_lexical_path(Path::new(trimmed));
+        let sessions = self.sessions.read().await;
+        sessions
+            .values()
+            .filter(|sess| {
+                let sess_trimmed = sess.cwd.trim();
+                !sess_trimmed.is_empty()
+                    && normalize_lexical_path(Path::new(sess_trimmed)) == target
+            })
+            .max_by_key(|sess| (sess.updated_at, sess.created_at))
+            .cloned()
     }
 
     pub fn append_journal_entry(
@@ -257,6 +309,7 @@ impl DaemonState {
             updated_at: now,
         };
 
+        let mut evicted_keys = Vec::new();
         {
             let mut sessions = self.sessions.write().await;
             sessions.insert(id.clone(), state.clone());
@@ -269,9 +322,26 @@ impl DaemonState {
                 match evict_key {
                     Some(key) => {
                         sessions.remove(&key);
+                        evicted_keys.push(key);
                     }
                     None => break,
                 }
+            }
+        }
+        if let Err(err) = self.persist_session_snapshot(state.clone()).await {
+            tracing::warn!(
+                session_id = %id,
+                error = %err,
+                "failed to persist newly created session"
+            );
+        }
+        for evicted in evicted_keys {
+            if let Err(err) = self.remove_persisted_session(&evicted).await {
+                tracing::warn!(
+                    session_id = %evicted,
+                    error = %err,
+                    "failed to remove evicted session snapshot"
+                );
             }
         }
         self.emit_event(DaemonStreamEvent::SessionStarted {
@@ -438,6 +508,13 @@ impl DaemonState {
             .write()
             .await
             .remove(session_id);
+        if let Err(err) = self.remove_persisted_session(session_id).await {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %err,
+                "failed to remove persisted session snapshot"
+            );
+        }
         if !existed {
             return Err(DaemonError::NotFound(format!(
                 "session '{session_id}' not found"
@@ -447,28 +524,43 @@ impl DaemonState {
     }
 
     pub async fn mark_ui_emitted(&self, session_id: Option<&str>) -> Option<(String, u32)> {
-        let mut sessions = self.sessions.write().await;
-        let target_key = if let Some(id) = session_id {
-            if sessions.contains_key(id) {
-                Some(id.to_string())
+        let (result, snapshot) = {
+            let mut sessions = self.sessions.write().await;
+            let target_key = if let Some(id) = session_id {
+                if sessions.contains_key(id) {
+                    Some(id.to_string())
+                } else {
+                    None
+                }
             } else {
-                None
+                sessions
+                    .iter()
+                    .max_by_key(|(_, s)| s.updated_at)
+                    .map(|(k, _)| k.clone())
+            };
+
+            if let Some(key) = target_key {
+                if let Some(sess) = sessions.get_mut(&key) {
+                    sess.ui_emitted = true;
+                    sess.updated_at = Utc::now();
+                    (
+                        Some((sess.session_id.clone(), sess.turn)),
+                        Some(sess.clone()),
+                    )
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
             }
-        } else {
-            sessions
-                .iter()
-                .max_by_key(|(_, s)| s.updated_at)
-                .map(|(k, _)| k.clone())
         };
 
-        if let Some(key) = target_key {
-            if let Some(sess) = sessions.get_mut(&key) {
-                sess.ui_emitted = true;
-                sess.updated_at = Utc::now();
-                return Some((sess.session_id.clone(), sess.turn));
+        if let Some(snap) = snapshot {
+            if let Err(err) = self.persist_session_snapshot(snap).await {
+                tracing::warn!(error = %err, "failed to persist session after ui_emitted update");
             }
         }
-        None
+        result
     }
 }
 
@@ -680,5 +772,152 @@ mod tests {
         assert!(working_ctx_md.contains("ui-art-00"));
         assert!(working_ctx_md.contains("ui-art-31"));
         assert!(!working_ctx_md.contains("ui-art-32"));
+    }
+
+    #[tokio::test]
+    async fn session_persists_and_recovers_after_daemon_restart() {
+        let home = tempdir().expect("tempdir");
+        let workspace = home.path().join("alpha-project");
+        std::fs::create_dir_all(&workspace).expect("create workspace");
+
+        let state = test_daemon_state(home.path());
+        let created = state
+            .create_session_with_provider(
+                Some("sess-persist".to_string()),
+                Some(GenUiMode::Compact),
+                Some(workspace.display().to_string()),
+                None,
+                None,
+                Some(AcpProviderKind::ClaudeCode),
+            )
+            .await;
+
+        {
+            let mut sessions = state.sessions.write().await;
+            let sess = sessions
+                .get_mut(&created.session_id)
+                .expect("created session");
+            sess.turn = 4;
+            sess.meter.turn = 4;
+            sess.meter.input_tokens = 12345;
+            sess.meter.output_tokens = 678;
+            sess.meter.cache_read_tokens = 9000;
+            DaemonState::push_session_message(
+                sess,
+                SessionMessage {
+                    turn: 1,
+                    role: "user".to_string(),
+                    text: "persist this turn".to_string(),
+                    artifact_ref: None,
+                    timestamp: Utc::now(),
+                },
+            );
+        }
+        state
+            .persist_session(&created.session_id)
+            .await
+            .expect("persist session");
+        drop(state);
+
+        let restarted = test_daemon_state(home.path());
+        let recovered = restarted
+            .sessions
+            .read()
+            .await
+            .get("sess-persist")
+            .cloned()
+            .expect("session recovered on restart");
+        assert_eq!(recovered.cwd, workspace.display().to_string());
+        assert!(recovered.cwd_explicit);
+        assert_eq!(recovered.provider, AcpProviderKind::ClaudeCode);
+        assert_eq!(recovered.genui_mode, GenUiMode::Compact);
+        assert_eq!(recovered.meter.input_tokens, 12345);
+        assert_eq!(recovered.meter.output_tokens, 678);
+        assert_eq!(recovered.messages.len(), 1);
+        assert_eq!(recovered.messages[0].text, "persist this turn");
+
+        restarted
+            .delete_session("sess-persist")
+            .await
+            .expect("delete session");
+        drop(restarted);
+
+        let restarted_after_delete = test_daemon_state(home.path());
+        assert!(restarted_after_delete
+            .sessions
+            .read()
+            .await
+            .get("sess-persist")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn find_latest_session_by_cwd_hits_most_recent_matching_session() {
+        let home = tempdir().expect("tempdir");
+        let dir_a = home.path().join("repo-a");
+        let dir_b = home.path().join("repo-b");
+        std::fs::create_dir_all(&dir_a).expect("dir_a");
+        std::fs::create_dir_all(&dir_b).expect("dir_b");
+
+        let state = test_daemon_state(home.path());
+        let older = state
+            .create_session(
+                Some("sess-a-old".to_string()),
+                None,
+                Some(dir_a.display().to_string()),
+                None,
+                None,
+            )
+            .await;
+        let newer = state
+            .create_session(
+                Some("sess-a-new".to_string()),
+                None,
+                Some(dir_a.display().to_string()),
+                None,
+                None,
+            )
+            .await;
+        let other = state
+            .create_session(
+                Some("sess-b".to_string()),
+                None,
+                Some(dir_b.display().to_string()),
+                None,
+                None,
+            )
+            .await;
+
+        {
+            let mut sessions = state.sessions.write().await;
+            let now = Utc::now();
+            if let Some(s) = sessions.get_mut(&older.session_id) {
+                s.updated_at = now - chrono::Duration::seconds(60);
+            }
+            if let Some(s) = sessions.get_mut(&newer.session_id) {
+                s.updated_at = now;
+            }
+            if let Some(s) = sessions.get_mut(&other.session_id) {
+                s.updated_at = now + chrono::Duration::seconds(60);
+            }
+        }
+
+        let query_with_slash = format!("{}/.", dir_a.display());
+        let hit = state
+            .find_latest_session_by_cwd(&query_with_slash)
+            .await
+            .expect("must hit repo-a latest session");
+        assert_eq!(hit.session_id, "sess-a-new");
+
+        let hit_b = state
+            .find_latest_session_by_cwd(&dir_b.display().to_string())
+            .await
+            .expect("must hit repo-b session");
+        assert_eq!(hit_b.session_id, "sess-b");
+
+        assert!(state
+            .find_latest_session_by_cwd(&home.path().join("missing").display().to_string())
+            .await
+            .is_none());
     }
 }
