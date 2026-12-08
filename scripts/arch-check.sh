@@ -344,7 +344,6 @@ def gate_1_rust_dag() -> list[str]:
         "animus-hook": {"animus-protocol"},
         "animus-cli": {"animus-protocol", "animus-core", "animus-daemon"},
         "animus-daemon": {"animus-protocol", "animus-core", "animus-acp"},
-        "animus-ui-gpui": {"animus-protocol"},
     }
     forbidden_protocol_deps = {
         "tokio", "axum", "reqwest", "hyper", "rustls", "openssl", "ed25519-dalek",

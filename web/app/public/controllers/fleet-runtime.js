@@ -250,6 +250,7 @@ refreshComposer();
 refreshWorkbench();
 }
 async function bootLocalDaemonMode() {
+if (api.getLocalAuthToken()) await api.postLocalAuthSession();
 const meshRes = await api.fetchMeshHosts();
 if (!meshRes.ok) return meshRes;
 state.apiMode = "daemon";

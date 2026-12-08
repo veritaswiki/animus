@@ -26,7 +26,7 @@ export const zhHome = Object.freeze({
   "plat.macos.title": "原生 Metal GPU 桌面客户端",
   "plat.macos.desc": "零 CGO **MyGo** Metal GPU 桌面壳，内置 Tier 1 声明式卡片、`Untrusted` 隔离沙箱微应用，并经 `codesign --verify --deep --strict` 严格验签。",
   "plat.macos.s1": "双通道物理隔离：`wiki.veritas.animus`（stable）/ `.dev`",
-  "plat.macos.s2": "保留 `/Applications/Animus.prev.app` 秒级 N-1 原子回滚",
+  "plat.macos.s2": "保留 `$HOME/.animus/backups/bin-*` 秒级 N-1 原子回滚，直出本地 Web 控制台 `http://127.0.0.1:17420/`",
   "plat.macos.link": "安装 macOS 正式版",
 
   "plat.android.kicker": "Android 原生客户端",
@@ -106,7 +106,7 @@ export const zhHome = Object.freeze({
     "40 位 SHA 锁定工作流、Route A 多合一 + `zstd -19` + CycloneDX 1.5 SBOM、零 unsafe UDS `peer_cred()`，以及贯穿桌面、移动与服务端的 `dev`/`stable` 物理隔离。",
 
   "qs.macos.title": "macOS 稳定版与 Android APK 校验安装",
-  "qs.macos.desc": "在 Apple Silicon macOS 上校验 `SHA256SUMS` 安装 `Animus.app`（支持原子 `--rollback`），或在 Android 8.0+ 手机安装官方通用 `Animus.apk`。",
+  "qs.macos.desc": "在 Apple Silicon macOS 上校验 `SHA256SUMS` 安装 Route A CLI/Daemon（支持原子 `--rollback` 与内嵌 Web 控制台），或在 Android 8.0+ 手机安装官方通用 `Animus.apk`。",
   "qs.cf.title": "Cloudflare 自托管官网与边缘中继",
   "qs.cf.desc": "仓库零个人配置污染。通过 `scripts/deploy-cf.mjs` 在部署时动态绑定你的自定义域名与 Zero Trust 访问参数。",
 });

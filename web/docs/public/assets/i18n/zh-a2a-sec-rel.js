@@ -116,7 +116,7 @@ export const zhA2aSecRel = Object.freeze({
 
   "rel.h2.artifacts": "发行产物清单（macOS · Android · Linux · SBOM）",
   "rel.artifacts.p1":
-    "每个正式版本均提供精简 **Route A 多合一**归档包（`animus` + 相对符号链接 `animus-daemon -> animus` + 独立 `1.36 ms` 零异步 `animus-hook`，含 `zstd -19` 与 `.tar.gz` 双格式）、签名版 macOS `Animus.app`、通用 Android `Animus.apk` 以及 CycloneDX 1.5 SBOM——全部受 `SHA256SUMS` 校验覆盖。",
+    "每个正式版本均提供精简 **Route A 多合一**归档包（`animus` + 相对符号链接 `animus-daemon -> animus` 内嵌统一 Web 控制台 + 独立 `1.36 ms` 零异步 `animus-hook`，含 `zstd -19` 与 `.tar.gz` 双格式）、通用 Android `Animus.apk` 以及 CycloneDX 1.5 SBOM——全部受 `SHA256SUMS` 校验覆盖。",
   "rel.tbl.platform": "目标平台",
   "rel.tbl.archives": "发行产物",
   "rel.tbl.contents": "包含内容",
@@ -126,14 +126,14 @@ export const zhA2aSecRel = Object.freeze({
   "rel.plat.linux64": "Linux x86_64",
   "rel.plat.linuxArm": "Linux aarch64",
   "rel.plat.sbom": "SBOM 与校验清单",
-  "rel.cnt.macosApp": "MyGo 原生 Metal GPU `Animus.app`（`wiki.veritas.animus`，通过 `codesign --verify --deep --strict` 严格验签）",
+  "rel.cnt.macosApp": "纯 Rust Route A 多合一 `animus` + `animus-daemon`（直出本地 Web 控制台 `http://127.0.0.1:17420/`）+ 独立 `animus-hook`",
   "rel.cnt.android": "原生 Kotlin + Jetpack Compose Material 3 客户端（`wiki.veritas.animus`，支持 `stable`/`dev` 双通道）",
   "rel.cnt.cli": "Route A `animus`、`animus-daemon -> animus` 符号链接及独立 `animus-hook`",
   "rel.cnt.sbom": "CycloneDX 1.5 软件物料清单 + 覆盖所有发行产物的 SHA-256 摘要",
 
   "rel.h2.macos": "macOS Apple Silicon — 一键安装与原子回滚",
   "rel.macos.p1":
-    "`scripts/install-stable-macos.sh` 严格限定仅操作 `stable` 通道（`/Applications/Animus.app` 与 `$HOME/.animus/`）：本地存在 `zstd` 时优先下载 `.tar.zst`（否则无缝回退 `.tar.gz`），依次校验 `SHA256SUMS` 与 `codesign --verify --deep --strict`，原生支持 Route A 多合一符号链接（`animus-daemon -> animus`），自动备份 `config.toml` 与旧版二进制至 `$HOME/.animus/backups/`，并保留 `/Applications/Animus.prev.app` 实现秒级原子回滚，全程零干扰 `Animus Dev.app`。",
+    "`scripts/install-stable-macos.sh` 严格限定仅操作 `stable` 通道（`$HOME/.local/bin/` 与 `$HOME/.animus/`）：本地存在 `zstd` 时优先下载 `.tar.zst`（否则无缝回退 `.tar.gz`），校验 `SHA256SUMS`，原生支持 Route A 多合一符号链接（`animus-daemon -> animus`），自动备份 `config.toml` 与旧版二进制至 `$HOME/.animus/backups/` 实现秒级原子回滚，并直出本地统一 Web 控制台（`http://127.0.0.1:17420/`）。",
 
   "rel.h2.android": "Android（`API 26–35`）— 校验安装通用 APK",
   "rel.android.p1":

@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use animus_core::resilience::RequestPriority;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
@@ -15,6 +15,7 @@ const HEADER_SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-sit
 const HEADER_PERMISSIONS_POLICY: HeaderName = HeaderName::from_static("permissions-policy");
 
 pub const ENV_ANIMUS_LOCAL_AUTH_REQUIRED: &str = "ANIMUS_LOCAL_AUTH_REQUIRED";
+pub const LOCAL_AUTH_COOKIE_NAME: &str = "animus_local_token";
 
 pub const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
 
@@ -34,6 +35,39 @@ pub fn is_local_auth_required_env() -> bool {
 
 pub fn is_local_auth_exempt_path(path: &str) -> bool {
     path == "/healthz" || path == "/.well-known/agent-card.json"
+}
+
+pub fn is_local_auth_exempt_request(method: &Method, path: &str) -> bool {
+    is_local_auth_exempt_path(path)
+        || ((method == Method::GET || method == Method::HEAD)
+            && crate::web_ui::is_embedded_asset_path(path))
+}
+
+pub fn verify_local_auth_cookie(headers: &HeaderMap, expected_token: &str) -> bool {
+    if expected_token.is_empty() {
+        return false;
+    }
+    for cookie_val in headers.get_all(header::COOKIE) {
+        let Ok(raw) = cookie_val.to_str() else {
+            continue;
+        };
+        for pair in raw.split(';') {
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
+            if name.trim() == LOCAL_AUTH_COOKIE_NAME
+                && constant_time_eq(value.trim().as_bytes(), expected_token.as_bytes())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn verify_local_auth_credentials(headers: &HeaderMap, expected_token: &str) -> bool {
+    verify_bearer_token(headers, expected_token)
+        || verify_local_auth_cookie(headers, expected_token)
 }
 
 pub use animus_protocol::security::constant_time_eq;
@@ -341,8 +375,8 @@ pub async fn security_and_trace_middleware(
 
     if !is_uds
         && state.is_local_auth_required()
-        && !is_local_auth_exempt_path(req.uri().path())
-        && !verify_bearer_token(req.headers(), &state.local_auth_token)
+        && !is_local_auth_exempt_request(req.method(), req.uri().path())
+        && !verify_local_auth_credentials(req.headers(), &state.local_auth_token)
     {
         return unauthorized_problem(
             "missing or invalid per-boot Bearer token (read from <profile>/run/daemon.token)",
@@ -573,5 +607,44 @@ mod tests {
             classify_request_priority("/api/v1/sessions/s-1/prompt"),
             RequestPriority::Interactive
         );
+    }
+
+    #[test]
+    fn local_auth_cookie_and_embedded_asset_exemption_stay_fail_closed() {
+        assert!(is_local_auth_exempt_request(&Method::GET, "/"));
+        assert!(is_local_auth_exempt_request(&Method::HEAD, "/index.html"));
+        assert!(is_local_auth_exempt_request(&Method::GET, "/app.js"));
+        assert!(!is_local_auth_exempt_request(&Method::POST, "/"));
+        assert!(!is_local_auth_exempt_request(
+            &Method::GET,
+            "/api/v1/sessions"
+        ));
+        assert!(!is_local_auth_exempt_request(
+            &Method::GET,
+            "/api/v1/events"
+        ));
+        assert!(!is_local_auth_exempt_request(
+            &Method::POST,
+            "/api/v1/auth/session"
+        ));
+
+        let secret = "tok-local-session-secret";
+        let mut headers = HeaderMap::new();
+        assert!(!verify_local_auth_cookie(&headers, secret));
+        assert!(!verify_local_auth_credentials(&headers, secret));
+
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("other=1; animus_local_token=wrong"),
+        );
+        assert!(!verify_local_auth_cookie(&headers, secret));
+
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("other=1; animus_local_token=tok-local-session-secret"),
+        );
+        assert!(verify_local_auth_cookie(&headers, secret));
+        assert!(verify_local_auth_credentials(&headers, secret));
+        assert!(!verify_local_auth_cookie(&headers, ""));
     }
 }

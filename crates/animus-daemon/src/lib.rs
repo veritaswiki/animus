@@ -31,6 +31,7 @@ pub mod security_mw;
 pub mod server;
 pub mod state;
 pub mod v02_routes;
+pub mod web_ui;
 pub mod workspace_changes;
 
 use std::ffi::OsString;

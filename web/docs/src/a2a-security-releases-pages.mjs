@@ -220,7 +220,7 @@ export function createReleasesPage(codeBlock, releaseTag) {
     title: "Releases, Install (macOS, Android, Linux) & Atomic Rollback — Animus",
     titleI18nKey: "page.title.releases",
     description:
-      "Download verified GitHub Releases for macOS Apple Silicon (Animus.app), Android (Animus.apk), and Linux (x86_64 / aarch64), verify SHA256SUMS, and perform instant atomic rollback.",
+      "Download verified GitHub Releases for macOS Apple Silicon (Route A CLI/Daemon with embedded Web Console), Android (Animus.apk), and Linux (x86_64 / aarch64), verify SHA256SUMS, and perform instant atomic rollback.",
     activeHref: "/docs/releases/",
     isDocsPage: true,
     isTextbookPage: false,
@@ -235,7 +235,7 @@ export function createReleasesPage(codeBlock, releaseTag) {
       </div>
 
       <h2 id="release-artifacts" data-docs-i18n="rel.h2.artifacts">Published Release Artifacts (macOS · Android · Linux · SBOM)</h2>
-      <p data-docs-i18n="rel.artifacts.p1">Releases ship compact <strong>Route A Multicall</strong> archives (<code>animus</code> + relative symlink <code>animus-daemon -&gt; animus</code> + standalone <code>1.36 ms</code> zero-async <code>animus-hook</code>) in both <code>zstd -19</code> (<code>.tar.zst</code>) and <code>.tar.gz</code>, signed <code>Animus.app</code> for macOS, universal <code>Animus.apk</code> for Android, and CycloneDX 1.5 SBOM — all verified by <code>SHA256SUMS</code>.</p>
+      <p data-docs-i18n="rel.artifacts.p1">Releases ship compact <strong>Route A Multicall</strong> archives (<code>animus</code> + relative symlink <code>animus-daemon -&gt; animus</code> with embedded Web Console + standalone <code>1.36 ms</code> zero-async <code>animus-hook</code>) in both <code>zstd -19</code> (<code>.tar.zst</code>) and <code>.tar.gz</code>, universal <code>Animus.apk</code> for Android, and CycloneDX 1.5 SBOM — all verified by <code>SHA256SUMS</code>.</p>
       <div class="table-scroll">
         <table>
           <thead>
@@ -246,7 +246,7 @@ export function createReleasesPage(codeBlock, releaseTag) {
             </tr>
           </thead>
           <tbody>
-            <tr><td data-docs-i18n="rel.plat.macosApp">macOS Apple Silicon (<code>darwin/arm64</code>)</td><td><code>Animus-vX.Y.Z-darwin-arm64.tar.zst</code> / <code>.tar.gz</code></td><td data-docs-i18n="rel.cnt.macosApp">MyGo native Metal GPU <code>Animus.app</code> (<code>wiki.veritas.animus</code>, verified with <code>codesign --verify --deep --strict</code>)</td></tr>
+            <tr><td data-docs-i18n="rel.plat.macosApp">macOS Apple Silicon (<code>darwin/arm64</code>)</td><td><code>animus-vX.Y.Z-aarch64-apple-darwin.tar.zst</code> / <code>.tar.gz</code></td><td data-docs-i18n="rel.cnt.macosApp">Pure Rust Route A <code>animus</code> + <code>animus-daemon</code> (serving unified Web Console at <code>http://127.0.0.1:17420/</code>) + <code>animus-hook</code></td></tr>
             <tr><td data-docs-i18n="rel.plat.android">Android 8.0+ (<code>API 26–35</code>)</td><td><code>Animus-vX.Y.Z-android-universal.apk</code></td><td data-docs-i18n="rel.cnt.android">Native Kotlin + Jetpack Compose Material 3 client (<code>wiki.veritas.animus</code>; dual <code>stable</code>/<code>dev</code> flavors)</td></tr>
             <tr><td data-docs-i18n="rel.plat.macosCli">macOS Apple Silicon CLI/Daemon</td><td><code>animus-vX.Y.Z-aarch64-apple-darwin.tar.zst</code> / <code>.tar.gz</code></td><td data-docs-i18n="rel.cnt.cli">Route A <code>animus</code>, <code>animus-daemon -&gt; animus</code>, standalone <code>animus-hook</code></td></tr>
             <tr><td data-docs-i18n="rel.plat.linux64">Linux x86_64</td><td><code>animus-vX.Y.Z-x86_64-unknown-linux-gnu.tar.zst</code> / <code>.tar.gz</code></td><td data-docs-i18n="rel.cnt.cli">Route A <code>animus</code>, <code>animus-daemon -&gt; animus</code>, standalone <code>animus-hook</code></td></tr>
@@ -257,7 +257,7 @@ export function createReleasesPage(codeBlock, releaseTag) {
       </div>
 
       <h2 id="macos-install" data-docs-i18n="rel.h2.macos">macOS Apple Silicon — One-Command Install &amp; Rollback</h2>
-      <p data-docs-i18n="rel.macos.p1"><code>scripts/install-stable-macos.sh</code> targets strictly the <code>stable</code> channel (<code>/Applications/Animus.app</code> &amp; <code>$HOME/.animus/</code>), prefers <code>.tar.zst</code> when <code>zstd</code> is available (seamlessly falling back to <code>.tar.gz</code>), verifies <code>SHA256SUMS</code> and <code>codesign --verify --deep --strict</code>, supports Route A Multicall symlinks (<code>animus-daemon -&gt; animus</code>), backs up <code>config.toml</code> and previous binaries under <code>$HOME/.animus/backups/</code>, and preserves <code>/Applications/Animus.prev.app</code> for instant atomic recovery without touching <code>Animus Dev.app</code>.</p>
+      <p data-docs-i18n="rel.macos.p1"><code>scripts/install-stable-macos.sh</code> targets strictly the <code>stable</code> channel (<code>$HOME/.local/bin/</code> &amp; <code>$HOME/.animus/</code>), prefers <code>.tar.zst</code> when <code>zstd</code> is available (seamlessly falling back to <code>.tar.gz</code>), verifies <code>SHA256SUMS</code>, supports Route A Multicall symlinks (<code>animus-daemon -&gt; animus</code>), backs up <code>config.toml</code> and previous binaries under <code>$HOME/.animus/backups/</code> for instant atomic recovery, and serves the unified Web Console at <code>http://127.0.0.1:17420/</code>.</p>
       ${codeBlock("bash (macOS stable install)", `# Download installer from veritaswiki/animus
 REPO="https://raw.githubusercontent.com/veritaswiki/animus"
 curl -fsSL "$REPO/main/scripts/install-stable-macos.sh" \\
@@ -270,8 +270,8 @@ chmod +x install-stable-macos.sh
 # Install verified stable release
 ./install-stable-macos.sh --version ${releaseTag}`, "codebar.macosInstall")}
 
-      ${codeBlock("bash (macOS instant atomic rollback)", `# Atomically restore /Applications/Animus.prev.app,
-# CLI/Daemon/Hook binaries & latest config backup
+      ${codeBlock("bash (macOS instant atomic rollback)", `# Atomically restore previous CLI/Daemon/Hook binaries
+# & latest config backup from $HOME/.animus/backups/
 ./install-stable-macos.sh --rollback`, "codebar.macosRollback")}
 
       <h2 id="android-install" data-docs-i18n="rel.h2.android">Android (<code>API 26–35</code>) — Verified APK Install</h2>

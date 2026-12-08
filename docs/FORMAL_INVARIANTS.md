@@ -31,4 +31,4 @@ and fixed during adversarial falsification.
 ## 3. Codebase Shrinkage & Legacy Retirement Assessment
 
 - **Zero-Entropy Deduplication**: Consolidated duplicate `default_true()` helpers in `animus-protocol` and eliminated $O(N^2)$ / multi-pass boilerplate in `animus-core`.
-- **Safe Major Shrinkage Candidate (23,229 LOC — requires user sign-off)**: `desktop/` (legacy Go/MyGo macOS desktop shell, 23,229 LOC = ~15.8% of total repo) is now superseded by pure Rust GPUI (`crates/animus-ui-gpui`) as of `v0.6.0+`. Because `scripts/arch-check.sh` Gate 4 and `.github/workflows/ci.yml` (`desktop-go`) still enforce it, `desktop/` was intentionally preserved here to maintain 100% CI green status and can be retired cleanly in a dedicated follow-up PR upon approval.
+- **Retired Desktop Shells**: Legacy Go/MyGo `desktop/` and the Rust GPUI desktop crate have both been retired; Animus now converges onto the pure Rust microkernel (`animus`, `animus-daemon`, `animus-hook`) serving the unified strict-CSP Web Console (`web/app/`) directly over loopback HTTP alongside `app.animus.wiki`.

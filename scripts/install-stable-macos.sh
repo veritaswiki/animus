@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# ==============================================================================
-# Animus macOS Stable Channel Installer & Atomic Rollback Tool
-#
-# Strict guarantees:
-#   - Installs ONLY official GitHub Release artifacts (verifies SHA256SUMS & codesign).
-#   - Prefers ultra-compact `.tar.zst` archives when `zstd` is installed and listed
-#     in Release `SHA256SUMS`, seamlessly falling back to `.tar.gz`.
-#   - Supports Route A Multicall package layout (`animus`, standalone `<2ms` `animus-hook`,
-#     and symlink `animus-daemon -> animus` for 100% LaunchAgent & CLI compatibility)
-#     as well as legacy dual-binary releases.
-#   - Targets ONLY the `stable` channel:
-#       App:      /Applications/Animus.app (wiki.veritas.animus)
-#       Profile:  $HOME/.animus/
-#       Binaries: $HOME/.local/bin/{animus,animus-daemon,animus-hook}
-#   - Atomically preserves $HOME/.animus/backups/Animus.prev.app.bak,
-#     $HOME/.animus/backups/bin-<prev-ver>/, and
-#     $HOME/.animus/backups/config-<prev-ver>-<stamp>/ before upgrading.
-#   - Supports `--rollback` for instant atomic recovery of App + CLI/Daemon/Hook + config.
-#   - NEVER touches `Animus Dev.app` or `$HOME/.animus-dev/`.
-# ==============================================================================
 set -euo pipefail
 
 REPO="veritaswiki/animus"
@@ -26,18 +6,17 @@ VERSION=""
 ROLLBACK=false
 DRY_RUN=false
 
-APP_TARGET="/Applications/Animus.app"
-LEGACY_APP_PREV="/Applications/Animus.prev.app"
 PROFILE_DIR="${HOME}/.animus"
 BACKUP_ROOT="${PROFILE_DIR}/backups"
-APP_PREV="${BACKUP_ROOT}/Animus.prev.app.bak"
 VERSION_FILE="${PROFILE_DIR}/stable-version.txt"
 PREV_VERSION_FILE="${BACKUP_ROOT}/prev-version.txt"
 BIN_DIR="${HOME}/.local/bin"
 BINARIES=(animus animus-daemon animus-hook)
 LAUNCH_AGENT_LABEL="wiki.veritas.animus.daemon"
 LAUNCH_AGENT_PLIST="${HOME}/Library/LaunchAgents/${LAUNCH_AGENT_LABEL}.plist"
+DAEMON_WEB_URL="http://127.0.0.1:17420/"
 DAEMON_HEALTH_URL="http://127.0.0.1:17420/api/v1/health"
+LEGACY_APP_PATHS=("/Applications/Animus.app" "/Applications/Animus.prev.app")
 
 usage() {
   cat <<EOF
@@ -47,7 +26,7 @@ Options:
   vX.Y.Z             Positional SemVer release tag (equivalent to --version vX.Y.Z)
   --version vX.Y.Z   Install a specific SemVer release tag (default: latest stable Release)
   --repo owner/name  GitHub repository (default: veritaswiki/animus)
-  --rollback         Atomically restore previous Animus.app backup, CLI/Daemon/Hook binaries & latest config backup
+  --rollback         Atomically restore previous CLI/Daemon/Hook binaries & latest config backup
   --dry-run          Print planned operations without modifying disk
 EOF
 }
@@ -176,6 +155,21 @@ resolve_rollback_bin_backup() {
   fi
 }
 
+print_legacy_app_cleanup_hint() {
+  local found=()
+  for legacy_path in "${LEGACY_APP_PATHS[@]}"; do
+    if [[ -e "${legacy_path}" ]]; then
+      found+=("${legacy_path}")
+    fi
+  done
+  if [[ "${#found[@]}" -gt 0 ]]; then
+    echo "[install-stable] NOTE: Legacy retired desktop bundle(s) detected: ${found[*]}"
+    echo "[install-stable] NOTE: Animus now serves its unified Web Console directly from animus-daemon at ${DAEMON_WEB_URL}."
+    echo "[install-stable] NOTE: To remove the retired desktop app bundles manually, run:"
+    echo "  rm -rf ${found[*]}"
+  fi
+}
+
 probe_daemon_health_version() {
   local expected_raw="${1:-}"
   local expected_ver="${expected_raw#v}"
@@ -254,12 +248,6 @@ reload_launch_agent() {
 }
 
 do_rollback() {
-  local tmp_swap="/Applications/.Animus.rollback-tmp.$$.app"
-  local rollback_stage="/Applications/.Animus.rollback-stage.$$.app"
-  local backup_app_src="${APP_PREV}"
-  if [[ ! -d "${backup_app_src}" && -d "${LEGACY_APP_PREV}" ]]; then
-    backup_app_src="${LEGACY_APP_PREV}"
-  fi
   local latest_bin_backup=""
   latest_bin_backup="$(resolve_rollback_bin_backup)"
   local latest_config_backup=""
@@ -268,58 +256,40 @@ do_rollback() {
   fi
 
   if [[ "${DRY_RUN}" == "true" ]]; then
-    local app_status="missing"
-    [[ -d "${backup_app_src}" ]] && app_status="present"
     cat <<EOF
-[dry-run] Channel:       stable (ANIMUS_CHANNEL=stable)
-[dry-run] App rollback:  ${APP_TARGET} <- ${backup_app_src} (${app_status})
-                         cp -pR ${backup_app_src} -> ${rollback_stage}; mv ${APP_TARGET} -> ${tmp_swap}; mv ${rollback_stage} -> ${APP_TARGET}; rm -rf ${tmp_swap}
-[dry-run] Bin rollback:  ${BIN_DIR}/{animus,animus-daemon,animus-hook} <- ${latest_bin_backup:-${BACKUP_ROOT}/bin-<prev-ver>}
+[dry-run] Channel:        stable (ANIMUS_CHANNEL=stable)
+[dry-run] Bin rollback:   ${BIN_DIR}/{animus,animus-daemon,animus-hook} <- ${latest_bin_backup:-${BACKUP_ROOT}/bin-<prev-ver>}
 [dry-run] Config restore: ${PROFILE_DIR}/config.toml <- ${latest_config_backup:-${BACKUP_ROOT}/config-<prev-ver>-<stamp>}/config.toml
-[dry-run] Version file:  ${VERSION_FILE} <- ${PREV_VERSION_FILE}
-[dry-run] Daemon reload: launchctl kickstart -k gui/$(id -u)/${LAUNCH_AGENT_LABEL} (if loaded/present) + health probe ${DAEMON_HEALTH_URL}
+[dry-run] Version file:   ${VERSION_FILE} <- ${PREV_VERSION_FILE}
+[dry-run] Daemon reload:  launchctl kickstart -k gui/$(id -u)/${LAUNCH_AGENT_LABEL} (if loaded/present) + health probe ${DAEMON_HEALTH_URL}
+[dry-run] Web Console:    ${DAEMON_WEB_URL}
 EOF
     return 0
   fi
 
-  if [[ ! -d "${backup_app_src}" ]]; then
-    echo "[install-stable] ERROR: no previous backup app found at ${APP_PREV} (or legacy ${LEGACY_APP_PREV})." >&2
+  if [[ -z "${latest_bin_backup}" || ! -d "${latest_bin_backup}" ]]; then
+    echo "[install-stable] ERROR: no CLI/Daemon/Hook binary backup found under ${BACKUP_ROOT}/bin-*." >&2
     exit 1
   fi
 
-  echo "[install-stable] Rolling back ${APP_TARGET} <- ${backup_app_src}"
-  rm -rf "${tmp_swap}" "${rollback_stage}"
-  cp -pR "${backup_app_src}" "${rollback_stage}"
-  if [[ -d "${APP_TARGET}" ]]; then
-    mv "${APP_TARGET}" "${tmp_swap}"
-  fi
-  mv "${rollback_stage}" "${APP_TARGET}"
-  rm -rf "${tmp_swap}"
-  if [[ "${backup_app_src}" == "${LEGACY_APP_PREV}" ]]; then
-    rm -rf "${LEGACY_APP_PREV}"
-  fi
-
-  if [[ -n "${latest_bin_backup}" && -d "${latest_bin_backup}" ]]; then
-    mkdir -p "${BIN_DIR}"
-    local restored_count=0
-    for bin_name in "${BINARIES[@]}"; do
-      if [[ -L "${latest_bin_backup}/${bin_name}" ]]; then
-        local target_link
-        target_link="$(readlink "${latest_bin_backup}/${bin_name}")"
-        echo "[install-stable] Restoring symlink ${BIN_DIR}/${bin_name} -> ${target_link}"
-        atomic_install_symlink "${target_link}" "${BIN_DIR}/${bin_name}"
-        restored_count=$((restored_count + 1))
-      elif [[ -f "${latest_bin_backup}/${bin_name}" ]]; then
-        echo "[install-stable] Restoring binary ${BIN_DIR}/${bin_name} <- ${latest_bin_backup}/${bin_name}"
-        atomic_install_binary "${latest_bin_backup}/${bin_name}" "${BIN_DIR}/${bin_name}"
-        restored_count=$((restored_count + 1))
-      fi
-    done
-    if [[ "${restored_count}" -eq 0 ]]; then
-      echo "[install-stable] WARNING: backup directory ${latest_bin_backup} contained no binaries to restore." >&2
+  mkdir -p "${BIN_DIR}"
+  local restored_count=0
+  for bin_name in "${BINARIES[@]}"; do
+    if [[ -L "${latest_bin_backup}/${bin_name}" ]]; then
+      local target_link
+      target_link="$(readlink "${latest_bin_backup}/${bin_name}")"
+      echo "[install-stable] Restoring symlink ${BIN_DIR}/${bin_name} -> ${target_link}"
+      atomic_install_symlink "${target_link}" "${BIN_DIR}/${bin_name}"
+      restored_count=$((restored_count + 1))
+    elif [[ -f "${latest_bin_backup}/${bin_name}" ]]; then
+      echo "[install-stable] Restoring binary ${BIN_DIR}/${bin_name} <- ${latest_bin_backup}/${bin_name}"
+      atomic_install_binary "${latest_bin_backup}/${bin_name}" "${BIN_DIR}/${bin_name}"
+      restored_count=$((restored_count + 1))
     fi
-  else
-    echo "[install-stable] WARNING: no CLI/Daemon/Hook binary backup found under ${BACKUP_ROOT}/bin-*." >&2
+  done
+  if [[ "${restored_count}" -eq 0 ]]; then
+    echo "[install-stable] ERROR: backup directory ${latest_bin_backup} contained no binaries to restore." >&2
+    exit 1
   fi
 
   if [[ -n "${latest_config_backup}" && -f "${latest_config_backup}/config.toml" ]]; then
@@ -338,7 +308,8 @@ EOF
   fi
 
   reload_launch_agent "${restored_ver}"
-  echo "[install-stable] Rollback complete."
+  print_legacy_app_cleanup_hint
+  echo "[install-stable] Rollback complete. Local Web Console: ${DAEMON_WEB_URL}"
 }
 
 if [[ "${ROLLBACK}" == "true" ]]; then
@@ -372,7 +343,6 @@ if [[ "${ARCH}" != "arm64" && "${DRY_RUN}" != "true" ]]; then
 fi
 
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
-APP_BASE="Animus-${VERSION}-darwin-arm64"
 RUST_BASE="animus-${VERSION}-aarch64-apple-darwin"
 SUMS_FILE="SHA256SUMS"
 
@@ -392,38 +362,33 @@ if [[ "${DRY_RUN}" == "true" ]]; then
 [dry-run] Release:       ${REPO} @ ${VERSION}
 [dry-run] Archive mode:  ${PREFERRED_EXT}
 [dry-run] Downloads:     ${BASE_URL}/${SUMS_FILE}
-                         ${BASE_URL}/${APP_BASE}.tar.{zst|gz}
                          ${BASE_URL}/${RUST_BASE}.tar.{zst|gz}
-[dry-run] Verification:  shasum -a 256 -c SHA256SUMS + codesign --verify --deep --strict Animus.app
-[dry-run] App target:    ${APP_TARGET} (previous saved to ${APP_PREV})
+[dry-run] Verification:  shasum -a 256 -c SHA256SUMS
 [dry-run] Bin target:    ${BIN_DIR}/{animus,animus-daemon,animus-hook} (Route A multicall symlink supported; backup: ${BACKUP_ROOT}/bin-${PREV_VER}/)
 [dry-run] Profile dir:   ${PROFILE_DIR} (config backed up under ${BACKUP_ROOT}/config-${PREV_VER}-<stamp>/)
 [dry-run] Daemon reload: launchctl kickstart -k gui/$(id -u)/${LAUNCH_AGENT_LABEL} (if loaded/present) + health probe ${DAEMON_HEALTH_URL}
+[dry-run] Web Console:   ${DAEMON_WEB_URL}
 EOF
   exit 0
 fi
 
 WORKDIR="$(mktemp -d)"
-STAGE_APP="/Applications/.Animus.staging.$$.app"
-APP_PREV_STAGE=""
-trap 'rm -rf "${WORKDIR}" "${STAGE_APP}"; [[ -n "${APP_PREV_STAGE}" ]] && rm -rf "${APP_PREV_STAGE}" || true' EXIT
+trap 'rm -rf "${WORKDIR}"' EXIT
 
 echo "[install-stable] Downloading ${VERSION} checksums from ${REPO}..."
 curl -fsSL "${BASE_URL}/${SUMS_FILE}" -o "${WORKDIR}/${SUMS_FILE}"
 
-APP_ARCHIVE="$(select_archive_format "${APP_BASE}" "${WORKDIR}/${SUMS_FILE}")"
 RUST_ARCHIVE="$(select_archive_format "${RUST_BASE}" "${WORKDIR}/${SUMS_FILE}")"
 
-echo "[install-stable] Downloading ${APP_ARCHIVE} and ${RUST_ARCHIVE}..."
-curl -fsSL "${BASE_URL}/${APP_ARCHIVE}" -o "${WORKDIR}/${APP_ARCHIVE}"
+echo "[install-stable] Downloading ${RUST_ARCHIVE}..."
 curl -fsSL "${BASE_URL}/${RUST_ARCHIVE}" -o "${WORKDIR}/${RUST_ARCHIVE}"
 
 echo "[install-stable] Verifying SHA256SUMS..."
 (
   cd "${WORKDIR}"
-  grep -E "[[:space:]](${APP_ARCHIVE}|${RUST_ARCHIVE})$" "${SUMS_FILE}" > SHA256SUMS.filtered
-  if [[ "$(wc -l < SHA256SUMS.filtered | tr -d ' ')" -ne 2 ]]; then
-    echo "[install-stable] ERROR: expected release archives missing from SHA256SUMS." >&2
+  grep -E "[[:space:]]${RUST_ARCHIVE}$" "${SUMS_FILE}" > SHA256SUMS.filtered
+  if [[ "$(wc -l < SHA256SUMS.filtered | tr -d ' ')" -ne 1 ]]; then
+    echo "[install-stable] ERROR: expected release archive ${RUST_ARCHIVE} missing from SHA256SUMS." >&2
     exit 1
   fi
   shasum -a 256 -c SHA256SUMS.filtered
@@ -440,7 +405,6 @@ if [[ -f "${PROFILE_DIR}/config.toml" ]]; then
   echo "[install-stable] Backed up config.toml to ${BACKUP_DIR}/"
 fi
 
-# Atomically back up existing CLI/Daemon/Hook binaries & symlinks before overwriting
 BIN_BACKUP_DIR="${BACKUP_ROOT}/bin-${PREV_VER}"
 BIN_BACKUP_STAGE="${BACKUP_ROOT}/.bin-${PREV_VER}.staging.$$"
 rm -rf "${BIN_BACKUP_STAGE}"
@@ -464,41 +428,10 @@ else
   rm -rf "${BIN_BACKUP_STAGE}"
 fi
 
-echo "[install-stable] Extracting verified archives..."
-mkdir -p "${WORKDIR}/app" "${WORKDIR}/bin"
-extract_archive "${WORKDIR}/${APP_ARCHIVE}" "${WORKDIR}/app"
+echo "[install-stable] Extracting verified archive..."
+mkdir -p "${WORKDIR}/bin"
 extract_archive "${WORKDIR}/${RUST_ARCHIVE}" "${WORKDIR}/bin"
 
-if [[ ! -d "${WORKDIR}/app/Animus.app" ]]; then
-  echo "[install-stable] ERROR: archive ${APP_ARCHIVE} did not contain Animus.app." >&2
-  exit 1
-fi
-
-echo "[install-stable] Verifying Animus.app bundle signature (codesign --verify --deep --strict)..."
-if ! codesign --verify --deep --strict "${WORKDIR}/app/Animus.app"; then
-  echo "[install-stable] ERROR: codesign verification failed for Animus.app; aborting upgrade." >&2
-  exit 1
-fi
-
-rm -rf "${STAGE_APP}"
-cp -pR "${WORKDIR}/app/Animus.app" "${STAGE_APP}"
-
-if [[ -d "${APP_TARGET}" ]]; then
-  APP_PREV_STAGE="${BACKUP_ROOT}/.Animus.prev.$$.staging"
-  rm -rf "${APP_PREV_STAGE}"
-  cp -pR "${APP_TARGET}" "${APP_PREV_STAGE}"
-  rm -rf "${APP_PREV}"
-  mv "${APP_PREV_STAGE}" "${APP_PREV}"
-  rm -rf "${APP_TARGET}"
-fi
-mv "${STAGE_APP}" "${APP_TARGET}"
-if [[ -d "${LEGACY_APP_PREV}" ]]; then
-  rm -rf "${LEGACY_APP_PREV}"
-  echo "[install-stable] Removed legacy ${LEGACY_APP_PREV} (backup now stored under ${APP_PREV})."
-fi
-
-# Install Route A Multicall (`animus` + symlink `animus-daemon -> animus` + standalone `animus-hook`)
-# or legacy dual-binary layout transparently so LaunchAgent `wiki.veritas.animus.daemon` always works.
 if [[ -f "${WORKDIR}/bin/animus" ]]; then
   atomic_install_binary "${WORKDIR}/bin/animus" "${BIN_DIR}/animus"
 fi
@@ -517,5 +450,7 @@ fi
 printf '%s\n' "${PREV_VER}" > "${PREV_VERSION_FILE}"
 printf '%s\n' "${VERSION}" > "${VERSION_FILE}"
 reload_launch_agent "${VERSION}"
-echo "[install-stable] Installed Animus ${VERSION} (${APP_ARCHIVE}, ${RUST_ARCHIVE}) to ${APP_TARGET} and ${BIN_DIR}."
-echo "[install-stable] Previous version preserved at ${APP_PREV} and ${BIN_BACKUP_DIR} (run '$0 --rollback' to revert)."
+print_legacy_app_cleanup_hint
+echo "[install-stable] Installed Animus ${VERSION} (${RUST_ARCHIVE}) to ${BIN_DIR}."
+echo "[install-stable] Open the unified local Web Console at ${DAEMON_WEB_URL}."
+echo "[install-stable] Previous version preserved at ${BIN_BACKUP_DIR} (run '$0 --rollback' to revert)."

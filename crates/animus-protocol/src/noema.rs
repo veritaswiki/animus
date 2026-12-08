@@ -8,9 +8,8 @@
 //!   (`noema-*-v1`), and `NOEMA_*` Rust/Go/TS symbol aliases remain 100% preserved for
 //!   strict v0.3.0 backwards compatibility.
 //!
-//! Shared SSOT across Rust (`animus-core`, `animus-daemon`, `animus-cli`),
-//! GPUI Desktop (`animus-ui-gpui`), and Web/Cloudflare Relay
-//! (`web/app/src/shared`), enforcing:
+//! Shared SSOT across Rust (`animus-core`, `animus-daemon`, `animus-cli`)
+//! and Web/Cloudflare Relay (`web/app/src/shared`), enforcing:
 //! - Monotonic capability attenuation across offline Ed25519 lineage delegation;
 //! - Monotonic Fencing Epoch sovereignty leases preventing split-brain writes;
 //! - Relay-blind ChaCha20-Poly1305 AEAD envelopes whose AAD binds routing,
