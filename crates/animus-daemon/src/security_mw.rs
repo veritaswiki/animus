@@ -28,6 +28,9 @@ pub const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Debug, Clone, Copy)]
 pub struct UdsTransportVerified;
 
+#[derive(Debug, Clone, Copy)]
+pub struct PeerListenerVerified;
+
 #[derive(Debug, Clone)]
 pub struct PeerDirectSecurityConfig {
     pub peer_bind_addr: Option<String>,
@@ -61,7 +64,9 @@ pub fn is_local_auth_required_env() -> bool {
 }
 
 pub fn is_local_auth_exempt_path(path: &str) -> bool {
-    path == "/healthz" || path == "/.well-known/agent-card.json"
+    path == "/healthz"
+        || path == "/.well-known/agent-card.json"
+        || path == "/.well-known/agent.json"
 }
 
 pub fn is_local_auth_exempt_request(method: &Method, path: &str) -> bool {
@@ -445,6 +450,7 @@ pub async fn security_and_trace_middleware(
         .unwrap_or_else(generate_traceparent);
 
     let is_uds = req.extensions().get::<UdsTransportVerified>().is_some();
+    let is_peer_listener = req.extensions().get::<PeerListenerVerified>().is_some();
     let peer_policy = req
         .extensions()
         .get::<Arc<PeerDirectSecurityConfig>>()
@@ -472,16 +478,24 @@ pub async fn security_and_trace_middleware(
         }
     };
 
-    let is_local_allowed = match host_str.as_deref() {
-        Some(h) => is_allowed_host(h, is_uds),
-        None => is_uds,
-    };
+    let is_local_allowed = !is_peer_listener
+        && match host_str.as_deref() {
+            Some(h) => is_allowed_host(h, is_uds),
+            None => is_uds,
+        };
     let is_peer_direct = !is_local_allowed
         && !is_uds
         && host_str.as_deref().is_some_and(|h| {
-            peer_policy
-                .as_deref()
-                .is_some_and(|p| is_peer_bind_host(h, p.peer_bind_addr.as_deref()))
+            peer_policy.as_deref().is_some_and(|p| {
+                if is_peer_listener {
+                    p.peer_bind_addr
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|addr| h.eq_ignore_ascii_case(addr))
+                } else {
+                    is_peer_bind_host(h, p.peer_bind_addr.as_deref())
+                }
+            })
         });
 
     if !is_local_allowed && !is_peer_direct {
