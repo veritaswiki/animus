@@ -1,15 +1,6 @@
-//! Animus Polycentric Field Root identity (`NoemaKeypair`) and out-of-repo atomic `0600`
-//! keystore (`FieldRootKeystore`).
-//!
-//! - Stores Ed25519 + X25519 Field Root key material under
-//!   `<profile>/noema/root-identity.json` (kept for v0.3.0 backwards compatibility)
-//!   with strict `0700`/`0600` permissions and out-of-repo boundary enforcement.
-//! - Zeroizes all secret key material on drop (`Zeroizing`) and redacts private
-//!   keys in `Debug` output.
-//! - Supports ephemeral diskless generation for tests and child Locus derivation.
-
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use animus_protocol::security::sha256_hex;
@@ -21,34 +12,42 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSec
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CoreError;
-use crate::fs_util::{ensure_private_dir, verify_private_file_mode, write_private_file};
+#[cfg(unix)]
+use crate::fs_util::FILE_MODE_PRIVATE;
+use crate::fs_util::{ensure_private_dir, write_private_file};
 use crate::noema::{
     b64_decode_fixed, b64_encode, fill_os_random, is_all_zero, parse_rfc3339_utc,
     verify_ed25519_sig,
 };
 use crate::profile;
 
-/// Filename for persisted Field Root identity inside `<profile>/noema/`.
 pub const NOEMA_ROOT_IDENTITY_FILENAME: &str = "root-identity.json";
 
-/// Canonical default Prime locus identifier for a newly initialized Animus Polycentric Field.
 pub const DEFAULT_PRIME_LOCUS_ID: &str = "locus-prime-01";
 
-/// Default validity period (in days) for a self-signed root lineage certificate.
 pub const DEFAULT_ROOT_CERT_VALIDITY_DAYS: i64 = 365;
 
 const ROOT_IDENTITY_FILE_VERSION: u32 = 1;
 
-/// Derives the canonical deterministic `field_root_id` for an Animus Polycentric Field
-/// from a 32-byte Root Ed25519 public key:
-/// `noema-field-<first 16 lowercase hex chars of SHA-256(root_ed25519_pk)>`
-/// (prefix preserved for strict v0.3.0 wire & persisted keystore backwards compatibility).
+const MAX_ROOT_IDENTITY_BYTES: usize = 64 * 1024;
+
+fn reject_symlink_path(path: &Path) -> Result<(), CoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(CoreError::NoemaCrypto(format!(
+            "refusing symlink at '{}'",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(CoreError::Io(e)),
+    }
+}
+
 pub fn derive_field_root_id(root_ed25519_pk: &[u8; 32]) -> String {
     let digest = sha256_hex(root_ed25519_pk);
     format!("noema-field-{}", digest.get(..16).unwrap_or(&digest))
 }
 
-/// Parameters for issuing a custom self-signed root (`lineage_depth = 0`) [`LocusLineageCert`].
 #[derive(Debug, Clone)]
 pub struct RootCertParams<'a> {
     pub cert_id: Option<&'a str>,
@@ -60,8 +59,6 @@ pub struct RootCertParams<'a> {
     pub expires_at: &'a str,
 }
 
-/// Dual-algorithm NOEMA locus identity holding zeroized Ed25519 (signing) and
-/// X25519 (key agreement) secret keys.
 #[derive(Clone)]
 pub struct NoemaKeypair {
     ed25519_seed: Zeroizing<[u8; 32]>,
@@ -80,7 +77,6 @@ impl fmt::Debug for NoemaKeypair {
 }
 
 impl NoemaKeypair {
-    /// Generates a fresh in-memory Ed25519 + X25519 keypair using the OS CSPRNG.
     pub fn generate() -> Result<Self, CoreError> {
         let mut ed_seed = Zeroizing::new([0u8; 32]);
         let mut x_secret = Zeroizing::new([0u8; 32]);
@@ -92,10 +88,6 @@ impl NoemaKeypair {
         })
     }
 
-    /// Constructs a deterministic [`NoemaKeypair`] from explicit 32-byte seeds.
-    ///
-    /// Intended for keystore hydration and deterministic test vectors; input copies
-    /// are immediately zeroized after capture.
     pub fn from_seeds(mut ed25519_seed: [u8; 32], mut x25519_secret: [u8; 32]) -> Self {
         let kp = Self {
             ed25519_seed: Zeroizing::new(ed25519_seed),
@@ -106,55 +98,44 @@ impl NoemaKeypair {
         kp
     }
 
-    /// Returns the 32-byte Ed25519 verifying public key.
     pub fn ed25519_public_key_bytes(&self) -> [u8; 32] {
         self.ed25519_verifying_key().to_bytes()
     }
 
-    /// Returns the Ed25519 [`VerifyingKey`].
     pub fn ed25519_verifying_key(&self) -> VerifyingKey {
         SigningKey::from_bytes(&self.ed25519_seed).verifying_key()
     }
 
-    /// Returns the URL-safe no-pad base64 encoded Ed25519 public key.
     pub fn ed25519_public_key_b64(&self) -> String {
         b64_encode(&self.ed25519_public_key_bytes())
     }
 
-    /// Returns the X25519 [`X25519PublicKey`].
     pub fn x25519_public_key(&self) -> X25519PublicKey {
         let static_sk = X25519StaticSecret::from(*self.x25519_secret);
         X25519PublicKey::from(&static_sk)
     }
 
-    /// Returns the 32-byte X25519 public key.
     pub fn x25519_public_key_bytes(&self) -> [u8; 32] {
         *self.x25519_public_key().as_bytes()
     }
 
-    /// Returns the URL-safe no-pad base64 encoded X25519 public key.
     pub fn x25519_public_key_b64(&self) -> String {
         b64_encode(&self.x25519_public_key_bytes())
     }
 
-    /// Derives the canonical `noema-field-<16hex>` root identifier from this keypair's
-    /// Ed25519 public key.
     pub fn field_root_id(&self) -> String {
         derive_field_root_id(&self.ed25519_public_key_bytes())
     }
 
-    /// Signs `message` with this locus's Ed25519 private key.
     pub fn sign(&self, message: &[u8]) -> [u8; 64] {
         let sk = SigningKey::from_bytes(&self.ed25519_seed);
         sk.sign(message).to_bytes()
     }
 
-    /// Signs `message` and returns URL-safe no-pad base64 signature bytes.
     pub fn sign_b64(&self, message: &[u8]) -> String {
         b64_encode(&self.sign(message))
     }
 
-    /// Computes a contributory X25519 Diffie-Hellman shared secret wrapped in [`Zeroizing`].
     pub fn diffie_hellman(
         &self,
         peer_public: &X25519PublicKey,
@@ -170,8 +151,6 @@ impl NoemaKeypair {
         Ok(raw)
     }
 
-    /// Issues a self-signed Root (`lineage_depth = 0`) [`LocusLineageCert`] with full
-    /// sovereign capabilities and derived `noema-field-<hex>` identifier.
     pub fn issue_root_cert(
         &self,
         locus_id: &str,
@@ -191,7 +170,6 @@ impl NoemaKeypair {
         })
     }
 
-    /// Issues a self-signed Root (`lineage_depth = 0`) [`LocusLineageCert`] with explicit parameters.
     pub fn issue_root_cert_with_params(
         &self,
         params: &RootCertParams<'_>,
@@ -281,8 +259,6 @@ impl Drop for RootIdentityFile {
     }
 }
 
-/// Out-of-repo atomic `0600` Field Root keystore (`<profile>/noema/root-identity.json`)
-/// with optional diskless in-memory mode for tests and ephemeral sandboxes.
 #[derive(Clone)]
 pub struct FieldRootKeystore {
     path: Option<PathBuf>,
@@ -306,19 +282,25 @@ impl fmt::Debug for FieldRootKeystore {
 }
 
 impl FieldRootKeystore {
-    /// Opens an existing `<profile_dir>/noema/root-identity.json` (enforcing `0600`
-    /// permissions and out-of-repo isolation) or atomically generates and persists a
-    /// new Field Root Ed25519 + X25519 identity.
     pub fn open_or_create(profile_dir: impl AsRef<Path>) -> Result<Self, CoreError> {
         let profile_root = profile_dir.as_ref();
         profile::ensure_outside_repo(profile_root, None)?;
 
         let noema_dir = profile_root.join("noema");
+        reject_symlink_path(&noema_dir)?;
         ensure_private_dir(&noema_dir)?;
         let identity_path = noema_dir.join(NOEMA_ROOT_IDENTITY_FILENAME);
 
-        if identity_path.exists() {
-            return Self::load_existing(&identity_path);
+        match fs::symlink_metadata(&identity_path) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+                return Err(CoreError::NoemaCrypto(format!(
+                    "refusing symlink or non-regular file at '{}'",
+                    identity_path.display()
+                )));
+            }
+            Ok(_) => return Self::load_existing(&identity_path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(CoreError::Io(e)),
         }
 
         let keypair = NoemaKeypair::generate()?;
@@ -339,13 +321,11 @@ impl FieldRootKeystore {
         Ok(store)
     }
 
-    /// Creates a diskless in-memory [`FieldRootKeystore`] for unit tests and ephemeral nodes.
     pub fn in_memory() -> Result<Self, CoreError> {
         let keypair = NoemaKeypair::generate()?;
         Self::from_keypair_in_memory(keypair, DEFAULT_PRIME_LOCUS_ID)
     }
 
-    /// Wraps an explicit [`NoemaKeypair`] into a diskless in-memory [`FieldRootKeystore`].
     pub fn from_keypair_in_memory(
         keypair: NoemaKeypair,
         prime_locus_id: impl Into<String>,
@@ -365,43 +345,34 @@ impl FieldRootKeystore {
         })
     }
 
-    /// Backing file path on disk, or `None` when operating in diskless in-memory mode.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    /// Canonical `noema-field-<16hex>` root identifier.
     pub fn field_root_id(&self) -> &str {
         &self.field_root_id
     }
 
-    /// Prime locus identifier bound to this root keystore.
     pub fn prime_locus_id(&self) -> &str {
         &self.prime_locus_id
     }
 
-    /// Reference to the Field Root Ed25519 + X25519 keypair.
     pub fn keypair(&self) -> &NoemaKeypair {
         &self.keypair
     }
 
-    /// Self-signed `lineage_depth = 0` Root certificate.
     pub fn root_cert(&self) -> &LocusLineageCert {
         &self.root_cert
     }
 
-    /// 32-byte Root Ed25519 verifying key used as the offline trust anchor.
     pub fn root_ed25519_public_key(&self) -> [u8; 32] {
         self.keypair.ed25519_public_key_bytes()
     }
 
-    /// RFC 3339 creation timestamp of this root identity.
     pub fn created_at(&self) -> &str {
         &self.created_at
     }
 
-    /// Re-issues the self-signed Root certificate with updated fencing/revocation epochs
-    /// and atomically persists (`0600`) when backed by disk.
     pub fn rotate_root_cert(
         &mut self,
         fencing_epoch: u64,
@@ -435,8 +406,58 @@ impl FieldRootKeystore {
     }
 
     fn load_existing(path: &Path) -> Result<Self, CoreError> {
-        verify_private_file_mode(path)?;
-        let raw = Zeroizing::new(fs::read_to_string(path)?);
+        let link_meta = fs::symlink_metadata(path)?;
+        if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+            return Err(CoreError::NoemaCrypto(format!(
+                "refusing symlink or non-regular file at '{}'",
+                path.display()
+            )));
+        }
+
+        let file = fs::File::open(path)?;
+        let handle_meta = file.metadata()?;
+        if !handle_meta.file_type().is_file() {
+            return Err(CoreError::NoemaCrypto(format!(
+                "refusing non-regular file at '{}'",
+                path.display()
+            )));
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            if (handle_meta.dev(), handle_meta.ino()) != (link_meta.dev(), link_meta.ino()) {
+                return Err(CoreError::NoemaCrypto(format!(
+                    "TOCTOU file swap detected at '{}'",
+                    path.display()
+                )));
+            }
+            let mode = handle_meta.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                return Err(CoreError::PermissionViolation {
+                    path: path.display().to_string(),
+                    actual: mode,
+                    expected: FILE_MODE_PRIVATE,
+                });
+            }
+        }
+
+        let mut buf = Zeroizing::new(Vec::new());
+        std::io::Read::take(file, (MAX_ROOT_IDENTITY_BYTES as u64) + 1).read_to_end(&mut buf)?;
+        if buf.len() > MAX_ROOT_IDENTITY_BYTES {
+            return Err(CoreError::NoemaCrypto(format!(
+                "root-identity.json at '{}' exceeds maximum size of {} bytes",
+                path.display(),
+                MAX_ROOT_IDENTITY_BYTES
+            )));
+        }
+        let raw = Zeroizing::new(String::from_utf8(std::mem::take(&mut *buf)).map_err(|err| {
+            let msg = format!("root-identity.json is not valid UTF-8: {err}");
+            let mut invalid = err.into_bytes();
+            invalid.zeroize();
+            CoreError::NoemaCrypto(msg)
+        })?);
+
         let parsed: RootIdentityFile = serde_json::from_str(&raw)?;
         if parsed.version != ROOT_IDENTITY_FILE_VERSION {
             return Err(CoreError::NoemaCrypto(format!(
@@ -445,9 +466,15 @@ impl FieldRootKeystore {
             )));
         }
 
-        let ed_seed: [u8; 32] = b64_decode_fixed("ed25519SeedB64", &parsed.ed25519_seed_b64)?;
-        let x_secret: [u8; 32] = b64_decode_fixed("x25519SecretB64", &parsed.x25519_secret_b64)?;
-        let keypair = NoemaKeypair::from_seeds(ed_seed, x_secret);
+        let ed_seed: Zeroizing<[u8; 32]> = Zeroizing::new(b64_decode_fixed(
+            "ed25519SeedB64",
+            &parsed.ed25519_seed_b64,
+        )?);
+        let x_secret: Zeroizing<[u8; 32]> = Zeroizing::new(b64_decode_fixed(
+            "x25519SecretB64",
+            &parsed.x25519_secret_b64,
+        )?);
+        let keypair = NoemaKeypair::from_seeds(*ed_seed, *x_secret);
 
         let derived_field_id = keypair.field_root_id();
         if parsed.field_root_id != derived_field_id {
@@ -503,5 +530,103 @@ impl FieldRootKeystore {
         };
         let encoded = Zeroizing::new(serde_json::to_string_pretty(&doc)?);
         write_private_file(path, &encoded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::fs_util::write_private_bytes;
+
+    #[test]
+    fn open_or_create_roundtrips_valid_keystore() {
+        let tmp = tempdir().expect("tempdir");
+        let created = FieldRootKeystore::open_or_create(tmp.path()).expect("create keystore");
+        let loaded = FieldRootKeystore::open_or_create(tmp.path()).expect("reload keystore");
+        assert_eq!(created.field_root_id(), loaded.field_root_id());
+        assert_eq!(
+            created.root_ed25519_public_key(),
+            loaded.root_ed25519_public_key()
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_root_identity_file() {
+        let tmp = tempdir().expect("tempdir");
+        let noema_dir = tmp.path().join("noema");
+        ensure_private_dir(&noema_dir).expect("create noema dir");
+        let identity_path = noema_dir.join(NOEMA_ROOT_IDENTITY_FILENAME);
+        let oversized = vec![b' '; MAX_ROOT_IDENTITY_BYTES + 1];
+        write_private_bytes(&identity_path, &oversized).expect("write oversized file");
+
+        let err = FieldRootKeystore::open_or_create(tmp.path())
+            .expect_err("oversized root-identity.json must be rejected");
+        assert!(matches!(err, CoreError::NoemaCrypto(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_root_identity_and_noema_dir() {
+        use std::os::unix::fs::symlink;
+
+        let target_tmp = tempdir().expect("target tempdir");
+        let target_store =
+            FieldRootKeystore::open_or_create(target_tmp.path()).expect("create target keystore");
+        let real_identity = target_store.path().expect("target path").to_path_buf();
+
+        let valid_link_tmp = tempdir().expect("valid symlink tempdir");
+        let valid_noema = valid_link_tmp.path().join("noema");
+        ensure_private_dir(&valid_noema).expect("create noema dir");
+        symlink(
+            &real_identity,
+            valid_noema.join(NOEMA_ROOT_IDENTITY_FILENAME),
+        )
+        .expect("symlink valid target");
+        let err = FieldRootKeystore::open_or_create(valid_link_tmp.path())
+            .expect_err("symlinked root-identity.json to valid target must be rejected");
+        assert!(matches!(err, CoreError::NoemaCrypto(_)));
+
+        let dangling_tmp = tempdir().expect("dangling symlink tempdir");
+        let dangling_noema = dangling_tmp.path().join("noema");
+        ensure_private_dir(&dangling_noema).expect("create noema dir");
+        symlink(
+            dangling_tmp.path().join("nonexistent-target.json"),
+            dangling_noema.join(NOEMA_ROOT_IDENTITY_FILENAME),
+        )
+        .expect("symlink dangling target");
+        let err = FieldRootKeystore::open_or_create(dangling_tmp.path())
+            .expect_err("dangling symlink root-identity.json must be rejected");
+        assert!(matches!(err, CoreError::NoemaCrypto(_)));
+
+        let dir_link_tmp = tempdir().expect("dir symlink tempdir");
+        let real_dir = target_tmp.path().join("noema");
+        symlink(&real_dir, dir_link_tmp.path().join("noema")).expect("symlink noema dir");
+        let err = FieldRootKeystore::open_or_create(dir_link_tmp.path())
+            .expect_err("symlinked noema directory must be rejected");
+        assert!(matches!(err, CoreError::NoemaCrypto(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_overly_permissive_root_identity_file() {
+        use crate::fs_util::set_permissions_mode;
+
+        let tmp = tempdir().expect("tempdir");
+        let store = FieldRootKeystore::open_or_create(tmp.path()).expect("create keystore");
+        let identity_path = store.path().expect("keystore path");
+        set_permissions_mode(identity_path, 0o644).expect("chmod 0644");
+
+        let err = FieldRootKeystore::open_or_create(tmp.path())
+            .expect_err("0644 root-identity.json must be rejected");
+        assert!(matches!(
+            err,
+            CoreError::PermissionViolation {
+                actual: 0o644,
+                expected: 0o600,
+                ..
+            }
+        ));
     }
 }
