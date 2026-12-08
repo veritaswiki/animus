@@ -178,6 +178,8 @@ pub(crate) async fn try_resume_approval_task(
         .or_else(|| attestation.as_ref().map(|a| a.payload.nonce.as_str()));
     let approver = dec
         .get("approverSub")
+        .or_else(|| dec.get("approverId"))
+        .or_else(|| dec.get("approver_id"))
         .or_else(|| dec.get("approver"))
         .and_then(serde_json::Value::as_str)
         .or_else(|| {
@@ -202,7 +204,8 @@ pub(crate) async fn try_resume_approval_task(
                 approver,
                 reason,
                 attestation: attestation.as_ref(),
-                require_attestation: state.current_config().a2a.enabled,
+                require_attestation: state.current_config().a2a.enabled
+                    || state.has_approval_peers().await,
             },
         )
         .await

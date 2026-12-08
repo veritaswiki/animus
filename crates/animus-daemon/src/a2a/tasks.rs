@@ -8,7 +8,10 @@ use animus_protocol::a2a::{
     SendMessageRequest, SendMessageResponse, StreamResponse, Task, TaskArtifactUpdateEvent,
     TaskState, TaskStatus, TaskStatusUpdateEvent,
 };
-use animus_protocol::{CardBlock, CardSchema, KpiItem, KpiTone, Severity};
+use animus_protocol::{
+    AcpProviderKind, CardBlock, CardSchema, KpiItem, KpiTone, MeshControlAction,
+    MeshDispatchRequest, Severity,
+};
 use chrono::Utc;
 use tokio::sync::broadcast;
 
@@ -16,6 +19,8 @@ use super::approvals::{
     create_guarded_approval_task, extract_guarded_approval_trigger, try_resume_approval_task,
 };
 use super::{a2a_error, internal_err, task_not_found, ListTasksParams, ListTasksResponse};
+use crate::error::DaemonError;
+use crate::mesh_dispatch::dispatch_local_mesh;
 use crate::ops::{execute_ops_action, OpsActionRequest};
 use crate::state::{DaemonState, StoredA2aTask};
 
@@ -165,12 +170,47 @@ pub(crate) async fn execute_send_message(
         metadata: None,
     }));
 
-    // Build Tier 1 GenUI CardSchema + text/plain fallback dual-Part Artifact
-    let reply_summary = format!(
-        "Harness '{}' (channel={}) processed: {}",
-        state.harness_id, state.spec.channel, prompt_text
-    );
-    let card = CardSchema {
+    let explicit_provider = extract_a2a_provider(&req)?;
+    let target_provider =
+        explicit_provider.unwrap_or_else(|| state.current_config().acp.default_provider);
+    let mesh_req = MeshDispatchRequest {
+        target_host_id: state.mesh.local_host_id().to_string(),
+        target_provider,
+        target_agent_id: extract_a2a_meta_str(&req, &["targetAgentId", "target_agent_id"]),
+        session_id: Some(context_id.clone()),
+        action: MeshControlAction::Prompt,
+        prompt: Some(prompt_text.clone()),
+        cwd: extract_a2a_meta_str(&req, &["cwd"]),
+        metadata: req.metadata.clone().unwrap_or_default(),
+    };
+
+    let (reply_summary, maybe_card) = match dispatch_local_mesh(state, mesh_req, false).await {
+        Ok(resp) => (
+            resp.reply.unwrap_or_default(),
+            resp.genui_cards.into_iter().next(),
+        ),
+        Err(DaemonError::ServiceUnavailable(_))
+            if explicit_provider.is_none()
+                && target_provider == AcpProviderKind::Antigravity
+                && state.acp_pool.is_none() =>
+        {
+            let outcome = crate::acp_session::execute_session_prompt_turn(
+                state,
+                &context_id,
+                1,
+                "",
+                target_provider,
+                None,
+                &prompt_text,
+            )
+            .await
+            .map_err(daemon_err_to_a2a)?;
+            (outcome.response_text, None)
+        }
+        Err(err) => return Err(daemon_err_to_a2a(err)),
+    };
+
+    let card = maybe_card.unwrap_or_else(|| CardSchema {
         schema_version: "1.0".to_string(),
         title: Some(format!("Animus ({})", state.spec.channel)),
         subtitle: Some(format!("Task {task_id}")),
@@ -193,7 +233,7 @@ pub(crate) async fn execute_send_message(
                 }],
             },
         ],
-    };
+    });
 
     let card_value = serde_json::to_value(&card).map_err(internal_err)?;
     let artifact = Artifact {
@@ -529,5 +569,82 @@ fn apply_history_length(task: &mut Task, history_length: Option<i32>) {
                 task.history = task.history.split_off(start);
             }
         }
+    }
+}
+
+fn extract_a2a_meta_str(req: &SendMessageRequest, keys: &[&str]) -> Option<String> {
+    for map in [req.metadata.as_ref(), req.message.metadata.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        for key in keys {
+            if let Some(val) = map
+                .get(*key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_a2a_provider(
+    req: &SendMessageRequest,
+) -> Result<Option<AcpProviderKind>, A2aStructuredError> {
+    let Some(raw) = extract_a2a_meta_str(req, &["targetProvider", "target_provider", "provider"])
+    else {
+        return Ok(None);
+    };
+    AcpProviderKind::parse(&raw).map(Some).map_err(|e| {
+        a2a_error(
+            error_codes::INVALID_PARAMS,
+            400,
+            "INVALID_ARGUMENT",
+            &e.to_string(),
+            "INVALID_PARAMS",
+            "a2a-protocol.org",
+        )
+    })
+}
+
+fn daemon_err_to_a2a(err: DaemonError) -> A2aStructuredError {
+    let msg = err.to_string();
+    match err {
+        DaemonError::BadRequest(_) | DaemonError::Protocol(_) => a2a_error(
+            error_codes::INVALID_PARAMS,
+            400,
+            "INVALID_ARGUMENT",
+            &msg,
+            "INVALID_PARAMS",
+            "a2a-protocol.org",
+        ),
+        DaemonError::NotFound(_) => a2a_error(
+            error_codes::TASK_NOT_FOUND,
+            404,
+            "NOT_FOUND",
+            &msg,
+            "TASK_NOT_FOUND",
+            "a2a-protocol.org",
+        ),
+        DaemonError::Forbidden(_) | DaemonError::SecurityViolation(_) => a2a_error(
+            error_codes::APPROVAL_REQUIRED,
+            403,
+            "PERMISSION_DENIED",
+            &msg,
+            "PERMISSION_DENIED",
+            "animus.wiki",
+        ),
+        DaemonError::ServiceUnavailable(_) => a2a_error(
+            -32000,
+            503,
+            "UNAVAILABLE",
+            &msg,
+            "UNAVAILABLE",
+            "animus.wiki",
+        ),
+        other => internal_err(other),
     }
 }

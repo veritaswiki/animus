@@ -269,25 +269,8 @@ impl DaemonState {
                     "Hub approval attestation fields or alg do not match challenge".to_string(),
                 ));
             }
-            let pinned_hub_key = self
-                .relay_status
-                .read()
-                .await
-                .hub_pub_key_b64
-                .clone()
-                .filter(|k| !k.trim().is_empty())
-                .ok_or_else(|| {
-                    DaemonError::SecurityViolation(
-                        "cannot verify Hub approval attestation: no pinned hub public key configured (fail-closed)"
-                            .to_string(),
-                    )
-                })?;
-            let vk = decode_verifying_key_b64url(&pinned_hub_key)?;
-            if !verify_hub_approval_attestation(att, &vk)? {
-                return Err(DaemonError::SecurityViolation(
-                    "Hub approval attestation signature verification failed".to_string(),
-                ));
-            }
+            self.verify_approval_attestation_key(att, approver.as_deref())
+                .await?;
         }
 
         let resolved_approver = approver.unwrap_or_else(|| "local-operator".to_string());
@@ -412,5 +395,277 @@ impl DaemonState {
             }
         }
         None
+    }
+}
+
+const MAX_PEERS_CONFIG_BYTES: u64 = 256 * 1024;
+
+#[derive(Debug, Clone)]
+struct StaticPeerRecord {
+    id: String,
+    key_id: Option<String>,
+    public_key_b64: String,
+    capabilities: Vec<String>,
+    enabled: bool,
+}
+
+impl Default for StaticPeerRecord {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            key_id: None,
+            public_key_b64: String::new(),
+            capabilities: Vec::new(),
+            enabled: true,
+        }
+    }
+}
+
+impl StaticPeerRecord {
+    fn can_approve(&self) -> bool {
+        self.enabled
+            && !self.public_key_b64.trim().is_empty()
+            && self
+                .capabilities
+                .iter()
+                .any(|c| c.trim().eq_ignore_ascii_case("approve"))
+    }
+
+    fn matches_issuer(&self, att: &HubApprovalAttestation, approver_hint: Option<&str>) -> bool {
+        if !self.can_approve() {
+            return false;
+        }
+        let att_kid = att.key_id.trim();
+        let att_sub = att.payload.approver_sub.trim();
+        let peer_id = self.id.trim();
+
+        if let Some(expected_kid) = self
+            .key_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return att_kid == expected_kid;
+        }
+        if peer_id.is_empty() {
+            return false;
+        }
+        att_kid == peer_id
+            || att_sub == peer_id
+            || att_sub.strip_prefix("peer:") == Some(peer_id)
+            || att_sub.strip_prefix("harness:") == Some(peer_id)
+            || approver_hint.map(str::trim) == Some(peer_id)
+    }
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_double {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+        } else if ch == '\'' && !in_double {
+            in_single = !in_single;
+        } else if ch == '#' && !in_double && !in_single {
+            return line.get(..idx).unwrap_or("");
+        }
+    }
+    line
+}
+
+fn parse_toml_string_literal(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return inner.replace("\\\"", "\"").replace("\\\\", "\\");
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        return inner.to_string();
+    }
+    trimmed.to_string()
+}
+
+fn parse_toml_string_array(raw: &str) -> Vec<String> {
+    let inner = raw
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(raw);
+    inner
+        .split(',')
+        .map(parse_toml_string_literal)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn parse_static_peers_toml(raw: &str) -> Vec<StaticPeerRecord> {
+    let mut peers = Vec::new();
+    let mut current: Option<StaticPeerRecord> = None;
+    let mut pending_caps: Option<String> = None;
+
+    for raw_line in raw.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(mut acc) = pending_caps.take() {
+            acc.push(' ');
+            acc.push_str(line);
+            if line.contains(']') {
+                if let Some(ref mut entry) = current {
+                    entry.capabilities = parse_toml_string_array(&acc);
+                }
+            } else {
+                pending_caps = Some(acc);
+            }
+            continue;
+        }
+        if line == "[[peers]]" {
+            if let Some(prev) = current.take() {
+                peers.push(prev);
+            }
+            current = Some(StaticPeerRecord::default());
+            continue;
+        }
+        if line.starts_with('[') {
+            if let Some(prev) = current.take() {
+                peers.push(prev);
+            }
+            continue;
+        }
+        let Some(ref mut entry) = current else {
+            continue;
+        };
+        let Some((raw_key, raw_val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        let val = raw_val.trim();
+        match key {
+            "id" | "peer_id" | "harness_id" => entry.id = parse_toml_string_literal(val),
+            "key_id" | "keyId" => {
+                let parsed = parse_toml_string_literal(val);
+                if !parsed.is_empty() {
+                    entry.key_id = Some(parsed);
+                }
+            }
+            "public_key_b64"
+            | "pub_key_b64"
+            | "pubkey_b64"
+            | "ed25519_pub_key_b64"
+            | "public_key" => {
+                entry.public_key_b64 = parse_toml_string_literal(val);
+            }
+            "enabled" => {
+                entry.enabled = val.eq_ignore_ascii_case("true");
+            }
+            "capabilities" => {
+                if val.starts_with('[') && !val.ends_with(']') {
+                    pending_caps = Some(val.to_string());
+                } else {
+                    entry.capabilities = parse_toml_string_array(val);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(prev) = current {
+        peers.push(prev);
+    }
+    peers
+}
+
+impl DaemonState {
+    async fn load_static_peers(&self) -> Vec<StaticPeerRecord> {
+        let path = &self.spec.config_file;
+        let Ok(meta) = tokio::fs::symlink_metadata(path).await else {
+            return Vec::new();
+        };
+        if meta.file_type().is_symlink()
+            || !meta.file_type().is_file()
+            || meta.len() > MAX_PEERS_CONFIG_BYTES
+        {
+            return Vec::new();
+        }
+        match tokio::fs::read_to_string(path).await {
+            Ok(raw) => parse_static_peers_toml(&raw),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub async fn has_approval_peers(&self) -> bool {
+        self.load_static_peers()
+            .await
+            .iter()
+            .any(StaticPeerRecord::can_approve)
+    }
+
+    async fn verify_approval_attestation_key(
+        &self,
+        att: &HubApprovalAttestation,
+        approver_hint: Option<&str>,
+    ) -> Result<(), DaemonError> {
+        let pinned_hub_key = self
+            .relay_status
+            .read()
+            .await
+            .hub_pub_key_b64
+            .clone()
+            .filter(|k| !k.trim().is_empty());
+
+        let mut verified = false;
+        let mut had_trusted_key = false;
+
+        if let Some(hub_key) = pinned_hub_key {
+            had_trusted_key = true;
+            let vk = decode_verifying_key_b64url(&hub_key)?;
+            if verify_hub_approval_attestation(att, &vk)? {
+                verified = true;
+            }
+        }
+
+        if !verified {
+            let peers = self.load_static_peers().await;
+            let approvable_peers: Vec<&StaticPeerRecord> =
+                peers.iter().filter(|p| p.can_approve()).collect();
+            if !approvable_peers.is_empty() {
+                had_trusted_key = true;
+            }
+            for peer in approvable_peers {
+                if !peer.matches_issuer(att, approver_hint) {
+                    continue;
+                }
+                let vk = decode_verifying_key_b64url(&peer.public_key_b64)?;
+                if verify_hub_approval_attestation(att, &vk)? {
+                    verified = true;
+                    break;
+                }
+            }
+        }
+
+        if !had_trusted_key {
+            return Err(DaemonError::SecurityViolation(
+                "cannot verify approval attestation: no pinned hub or authorized peer public key configured (fail-closed)"
+                    .to_string(),
+            ));
+        }
+        if !verified {
+            return Err(DaemonError::SecurityViolation(
+                "approval attestation signature or issuer verification failed".to_string(),
+            ));
+        }
+        Ok(())
     }
 }
