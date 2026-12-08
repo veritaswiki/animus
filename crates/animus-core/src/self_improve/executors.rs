@@ -1,11 +1,5 @@
-//! Pluggable execution contracts for the autonomous self-improvement loop:
-//! - [`PatchExecutor`] ([`AcpHeadlessPatchExecutor`], [`MockPatchExecutor`])
-//! - [`GateRunner`] ([`WorkspaceGateRunner`], [`MockGateRunner`])
-
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use animus_protocol::security::{
@@ -18,26 +12,20 @@ use animus_protocol::{
 use async_trait::async_trait;
 use tokio::process::Command;
 
+pub(super) use super::worktree::{run_command_bounded, MAX_SUBPROCESS_CAPTURE_BYTES};
 use crate::error::CoreError;
 use crate::evolution::{evaluate_attribution, ShadowReplayComparison};
 use crate::self_improve::ui_visual_gate::UiVisualAuditEvidence;
 
-/// Output returned by [`PatchExecutor::apply_patch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchExecutionResult {
-    /// Unified diff emitted or produced inside the isolated worktree.
     pub unified_diff: String,
-    /// Relative paths touched by the patch.
     pub changed_files: Vec<String>,
-    /// Commit message summarizing the autonomous repair.
     pub commit_message: String,
-    /// Concise summary of the applied patch.
     pub summary: String,
-    /// Optional UI/UX visual audit evidence required when touching UI surfaces.
     pub ui_visual_audit: Option<UiVisualAuditEvidence>,
 }
 
-/// Pluggable executor that applies a targeted patch for a defect inside an isolated git worktree.
 #[async_trait]
 pub trait PatchExecutor: Send + Sync {
     async fn apply_patch(
@@ -48,8 +36,6 @@ pub trait PatchExecutor: Send + Sync {
     ) -> Result<PatchExecutionResult, CoreError>;
 }
 
-/// Production [`PatchExecutor`] invoking the configured ACP CLI headlessly inside an isolated
-/// worktree with `SCRUB_ENV` and unconditional custom-agent-flag validation.
 #[derive(Debug, Clone)]
 pub struct AcpHeadlessPatchExecutor {
     acp_config: AcpConfig,
@@ -58,7 +44,6 @@ pub struct AcpHeadlessPatchExecutor {
 }
 
 impl AcpHeadlessPatchExecutor {
-    /// Creates an executor backed by the validated out-of-repo [`AcpConfig`].
     pub fn new(acp_config: AcpConfig) -> Self {
         Self {
             acp_config,
@@ -67,19 +52,16 @@ impl AcpHeadlessPatchExecutor {
         }
     }
 
-    /// Overrides the headless execution timeout in seconds.
     pub fn with_timeout_secs(mut self, timeout_secs: u64) -> Self {
         self.timeout_secs = timeout_secs.max(5);
         self
     }
 
-    /// Appends additional provider CLI arguments (strictly validated against forbidden flags).
     pub fn with_extra_args(mut self, extra_args: Vec<String>) -> Self {
         self.extra_args = extra_args;
         self
     }
 
-    /// Resolves the executable binary and verified CLI arguments for `provider`.
     pub fn build_command_args(
         &self,
         defect: &SelfCritiqueDefect,
@@ -107,21 +89,37 @@ impl AcpHeadlessPatchExecutor {
                 "no executable configured for ACP provider '{provider}'"
             )));
         }
+        if binary.contains('\0') {
+            return Err(CoreError::MemoryError(
+                "ACP executable path contains NUL byte".to_string(),
+            ));
+        }
         if let Some(flag) = contains_forbidden_agent_flag_in_text(&binary) {
             validate_no_custom_agent_flag(std::slice::from_ref(&flag))?;
         }
+        if self.extra_args.iter().any(|arg| arg.contains('\0')) {
+            return Err(CoreError::MemoryError(
+                "ACP extra argument contains NUL byte".to_string(),
+            ));
+        }
 
         let prompt = build_patch_prompt(defect);
+        if prompt.contains('\0') {
+            return Err(CoreError::MemoryError(
+                "ACP patch prompt contains NUL byte".to_string(),
+            ));
+        }
+
         let mut args = match provider {
-            AcpProviderKind::Antigravity | AcpProviderKind::ClaudeCode => vec![
-                "-p".to_string(),
-                prompt,
-                "--output-format".to_string(),
-                "json".to_string(),
-            ],
-            _ => vec!["-p".to_string(), prompt],
+            AcpProviderKind::Antigravity | AcpProviderKind::ClaudeCode => {
+                vec!["--output-format".to_string(), "json".to_string()]
+            }
+            _ => Vec::new(),
         };
         args.extend(self.extra_args.iter().cloned());
+        args.push("-p".to_string());
+        args.push("--".to_string());
+        args.push(prompt);
 
         if provider.forbid_custom_agent_flag() || self.acp_config.forbid_custom_agent_flag {
             validate_no_custom_agent_flag(&args)?;
@@ -146,33 +144,30 @@ impl PatchExecutor for AcpHeadlessPatchExecutor {
         cmd.args(&args)
             .current_dir(worktree_path)
             .env_clear()
-            .envs(&clean_env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .envs(&clean_env);
 
-        let child = cmd.spawn().map_err(|err| {
-            CoreError::Io(std::io::Error::new(
-                err.kind(),
-                format!("failed to spawn headless ACP binary '{binary}': {err}"),
-            ))
-        })?;
-
-        let output = tokio::time::timeout(
+        let output = run_command_bounded(
+            &mut cmd,
             Duration::from_secs(self.timeout_secs),
-            child.wait_with_output(),
+            MAX_SUBPROCESS_CAPTURE_BYTES,
         )
         .await
-        .map_err(|_| {
-            CoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!(
-                    "headless patch execution timed out after {}s",
-                    self.timeout_secs
-                ),
-            ))
-        })??;
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::TimedOut {
+                CoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "headless patch execution timed out after {}s",
+                        self.timeout_secs
+                    ),
+                ))
+            } else {
+                CoreError::Io(std::io::Error::new(
+                    err.kind(),
+                    format!("failed to execute headless ACP binary '{binary}': {err}"),
+                ))
+            }
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -209,7 +204,6 @@ impl PatchExecutor for AcpHeadlessPatchExecutor {
     }
 }
 
-/// Deterministic mock [`PatchExecutor`] for unit and integration testing.
 #[derive(Debug, Clone)]
 pub struct MockPatchExecutor {
     file_to_write: Option<(String, String)>,
@@ -220,7 +214,6 @@ pub struct MockPatchExecutor {
 }
 
 impl MockPatchExecutor {
-    /// Creates a mock executor that writes `content` to `rel_path` inside the worktree.
     pub fn writing_file(
         rel_path: impl Into<String>,
         content: impl Into<String>,
@@ -235,7 +228,6 @@ impl MockPatchExecutor {
         }
     }
 
-    /// Creates a mock executor returning an explicit unified diff without touching disk.
     pub fn with_diff(diff: impl Into<String>) -> Self {
         Self {
             file_to_write: None,
@@ -246,19 +238,16 @@ impl MockPatchExecutor {
         }
     }
 
-    /// Declares explicit changed paths reported by this mock executor.
     pub fn with_changed_files(mut self, files: Vec<String>) -> Self {
         self.changed_files = files;
         self
     }
 
-    /// Attaches [`UiVisualAuditEvidence`] to the produced [`PatchExecutionResult`].
     pub fn with_ui_visual_audit(mut self, evidence: UiVisualAuditEvidence) -> Self {
         self.ui_visual_audit = Some(evidence);
         self
     }
 
-    /// Creates a mock executor that fails with `message`.
     pub fn failing(message: impl Into<String>) -> Self {
         Self {
             file_to_write: None,
@@ -285,9 +274,9 @@ impl PatchExecutor for MockPatchExecutor {
         if let Some((ref rel, ref body)) = self.file_to_write {
             let full = worktree_path.join(rel);
             if let Some(parent) = full.parent() {
-                fs::create_dir_all(parent)?;
+                tokio::fs::create_dir_all(parent).await?;
             }
-            fs::write(&full, body)?;
+            tokio::fs::write(&full, body).await?;
             changed_files.push(rel.clone());
         }
         Ok(PatchExecutionResult {
@@ -300,7 +289,6 @@ impl PatchExecutor for MockPatchExecutor {
     }
 }
 
-/// Aggregated result of executing all 4 verification layers and causal attribution.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GateRunOutcome {
     pub layers: Vec<VerificationLayerResult>,
@@ -308,7 +296,6 @@ pub struct GateRunOutcome {
     pub replay_comparison: ShadowReplayComparison,
 }
 
-/// Pluggable 4-layer verification gate runner.
 #[async_trait]
 pub trait GateRunner: Send + Sync {
     async fn run_gates(
@@ -320,11 +307,6 @@ pub trait GateRunner: Send + Sync {
     ) -> Result<GateRunOutcome, CoreError>;
 }
 
-/// Production [`GateRunner`] executing real 4-layer workspace checks:
-/// 1. `scripts/privacy-scan.sh --all`
-/// 2. `scripts/arch-check.sh`
-/// 3. Unit & contract tests (`cargo test --workspace` by default)
-/// 4. Shadow Replay causal attribution via [`crate::evolution::evaluate_attribution`]
 #[derive(Debug, Clone)]
 pub struct WorkspaceGateRunner {
     test_command: Vec<String>,
@@ -345,7 +327,6 @@ impl Default for WorkspaceGateRunner {
 }
 
 impl WorkspaceGateRunner {
-    /// Customizes the Layer 3 unit/contract test command.
     pub fn with_test_command(mut self, command: Vec<String>) -> Self {
         if !command.is_empty() {
             self.test_command = command;
@@ -361,20 +342,19 @@ impl WorkspaceGateRunner {
         args: &[&str],
     ) -> VerificationLayerResult {
         let start = Instant::now();
-        let fut = Command::new(program)
-            .args(args)
-            .current_dir(worktree_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output();
+        let mut cmd = Command::new(program);
+        cmd.args(args).current_dir(worktree_path);
 
-        let res = tokio::time::timeout(Duration::from_secs(self.timeout_secs), fut).await;
+        let res = run_command_bounded(
+            &mut cmd,
+            Duration::from_secs(self.timeout_secs),
+            MAX_SUBPROCESS_CAPTURE_BYTES,
+        )
+        .await;
         let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         match res {
-            Ok(Ok(output)) => {
+            Ok(output) => {
                 let passed = output.status.success();
                 let raw = if passed {
                     String::from_utf8_lossy(&output.stdout).to_string()
@@ -400,17 +380,17 @@ impl WorkspaceGateRunner {
                     summary,
                 }
             }
-            Ok(Err(err)) => VerificationLayerResult {
-                layer,
-                passed: false,
-                duration_ms,
-                summary: format!("failed to execute {program}: {err}"),
-            },
-            Err(_) => VerificationLayerResult {
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => VerificationLayerResult {
                 layer,
                 passed: false,
                 duration_ms,
                 summary: format!("timed out after {}s", self.timeout_secs),
+            },
+            Err(err) => VerificationLayerResult {
+                layer,
+                passed: false,
+                duration_ms,
+                summary: format!("failed to execute {program}: {err}"),
             },
         }
     }
@@ -456,7 +436,6 @@ impl GateRunner for WorkspaceGateRunner {
             )
             .await;
 
-        // Layer 4: Shadow Replay causal attribution reusing `evolution::evaluate_attribution`.
         let replay_start = Instant::now();
         let all_prior_ok = l1.passed && l2.passed && l3.passed && !unified_diff.trim().is_empty();
         let baseline = baseline_pass_rate.clamp(0.0, 0.99);
@@ -492,7 +471,6 @@ impl GateRunner for WorkspaceGateRunner {
     }
 }
 
-/// Deterministic mock [`GateRunner`] for unit and integration testing.
 #[derive(Debug, Clone)]
 pub struct MockGateRunner {
     failing_layer: Option<VerificationLayerKind>,
@@ -500,7 +478,6 @@ pub struct MockGateRunner {
 }
 
 impl MockGateRunner {
-    /// All 4 verification layers pass and produce [`AttributionVerdict::Attributed`].
     pub fn all_pass() -> Self {
         Self {
             failing_layer: None,
@@ -508,7 +485,6 @@ impl MockGateRunner {
         }
     }
 
-    /// Causes a specific verification layer to fail.
     pub fn failing_layer(layer: VerificationLayerKind) -> Self {
         Self {
             failing_layer: Some(layer),
@@ -516,7 +492,6 @@ impl MockGateRunner {
         }
     }
 
-    /// All 4 layers report `passed = true`, but returns a custom [`AttributionVerdict`].
     pub fn with_verdict(verdict: AttributionVerdict) -> Self {
         Self {
             failing_layer: None,

@@ -4,15 +4,23 @@ mod tests {
     use std::path::Path;
     use std::process::Command as StdCommand;
     use std::sync::Arc;
+    use std::time::Duration;
 
     use animus_protocol::{
         AcpConfig, AcpProviderKind, AttributionVerdict, DefectSeverity, DefectSource,
-        EvolutionConfig, GeneComponent, SelfCritiqueDefect, SelfImproveRequest, SelfPrStage,
-        VerificationLayerKind,
+        EvolutionConfig, GeneComponent, SelfCritiqueDefect, SelfImproveRequest, SelfPrRun,
+        SelfPrStage, VerificationLayerKind, VerificationLayerResult, REQUIRED_VERIFICATION_LAYERS,
     };
     use chrono::Utc;
     use tempfile::tempdir;
+    use tokio::process::Command as TokioCommand;
 
+    use super::super::executors::{run_command_bounded, MAX_SUBPROCESS_CAPTURE_BYTES};
+    use super::super::publisher::parse_published_pr_url;
+    use super::super::worktree::{
+        collect_worktree_diff, collect_worktree_diff_with_cap, commit_worktree_changes,
+        prepare_isolated_worktree,
+    };
     use super::super::*;
     use crate::evolution::{
         EvolutionEngine, ImpossibleEntry, ImpossibleRegistry, ImpossibleStatus,
@@ -37,20 +45,64 @@ mod tests {
         run(&["commit", "-m", "initial commit"]);
     }
 
+    fn passing_pr_run(branch: Option<&str>) -> SelfPrRun {
+        let now = Utc::now().to_rfc3339();
+        let defect = SelfCritiqueDefect {
+            defect_id: "def-pr-hardening".to_string(),
+            source: DefectSource::ManualAudit,
+            severity: DefectSeverity::P1,
+            title: "Harden PR publisher".to_string(),
+            description: "Ensure fail-closed PR publication".to_string(),
+            file_hint: Some("crates/animus-core/src/self_improve/publisher.rs".to_string()),
+            line_hint: Some(1),
+            evidence_hash: "d".repeat(64),
+            definition_of_done: "All checks pass".to_string(),
+            recurrence_count: 1,
+            score: 0.9,
+        };
+        let verification_layers = REQUIRED_VERIFICATION_LAYERS
+            .iter()
+            .map(|layer| VerificationLayerResult {
+                layer: *layer,
+                passed: true,
+                duration_ms: 10,
+                summary: "ok".to_string(),
+            })
+            .collect();
+        SelfPrRun {
+            run_id: "run-pr-test".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            stage: SelfPrStage::Verifying,
+            dry_run: false,
+            provider: AcpProviderKind::Antigravity,
+            defect,
+            worktree_branch: branch.map(ToString::to_string),
+            diff_sha256: Some("e".repeat(64)),
+            attribution_verdict: AttributionVerdict::Attributed,
+            verification_layers,
+            pr_url: None,
+            pr_number: None,
+            kill_date: None,
+            revert_rate_before: 0.0,
+            revert_rate_after: None,
+            approval_challenge_id: None,
+            summary: "ready".to_string(),
+        }
+    }
+
     #[test]
     fn self_critique_scanner_aggregates_dedups_and_ranks_sources() {
         let tmp = tempdir().unwrap();
         let evo_dir = tmp.path().join("evolution");
         let engine = EvolutionEngine::open(&evo_dir, EvolutionConfig::default()).unwrap();
 
-        // Seed RevertTelemetry breach (3/4 reverted = 75% > 15% cap).
         for i in 0..4 {
             engine
                 .record_applied_outcome(format!("p-{i}"), GeneComponent::C8, i < 3, None)
                 .unwrap();
         }
 
-        // Seed IMPOSSIBLE.md newly solvable crutch.
         let mut imp = ImpossibleRegistry::load(engine.impossible_file_path()).unwrap();
         imp.upsert(ImpossibleEntry {
             id: "IMP-99".to_string(),
@@ -63,22 +115,20 @@ mod tests {
         })
         .unwrap();
 
-        // Seed transcript.jsonl with 2 duplicate timeout errors + 1 panic error.
         let transcript = tmp.path().join("session.jsonl");
         fs::write(
-        &transcript,
-        concat!(
-            r#"{"type":"tool_result","ok":false,"timedOut":true,"error":"timeout in crates/animus-core/src/retry.rs:42"}"#,
-            "\n",
-            r#"{"type":"tool_result","ok":false,"timedOut":true,"error":"timeout in crates/animus-core/src/retry.rs:42"}"#,
-            "\n",
-            r#"{"type":"error","error":"panic in crates/animus-protocol/src/security.rs:88"}"#,
-            "\n",
-        ),
-    )
-    .unwrap();
+            &transcript,
+            concat!(
+                r#"{"type":"tool_result","ok":false,"timedOut":true,"error":"timeout in crates/animus-core/src/retry.rs:42"}"#,
+                "\n",
+                r#"{"type":"tool_result","ok":false,"timedOut":true,"error":"timeout in crates/animus-core/src/retry.rs:42"}"#,
+                "\n",
+                r#"{"type":"error","error":"panic in crates/animus-protocol/src/security.rs:88"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
 
-        // Seed arch-check output violation.
         let arch_out = "  - crates/animus-core/src/ai_memory.rs:120: forbidden unwrap violation\n";
 
         let defects = SelfCritiqueScanner::scan(
@@ -94,9 +144,7 @@ mod tests {
         .unwrap();
 
         assert!(defects.len() >= 4);
-        // Top defect must be P0 (panic / revert breach / forbidden arch violation).
         assert_eq!(defects[0].severity, DefectSeverity::P0);
-        // Duplicate transcript timeouts were merged into recurrence_count == 2 with file/line hint.
         let timeout_def = defects
             .iter()
             .find(|d| d.file_hint.as_deref() == Some("crates/animus-core/src/retry.rs"))
@@ -105,7 +153,6 @@ mod tests {
         assert_eq!(timeout_def.line_hint, Some(42));
         assert_eq!(timeout_def.evidence_hash.len(), 64);
 
-        // Arch violation has exact file & line hint.
         let arch_def = defects
             .iter()
             .find(|d| d.source == DefectSource::ArchGateViolation)
@@ -145,7 +192,6 @@ mod tests {
             ui_visual_audit: None,
         };
 
-        // 1. Dry-run mode completes cleanly without mutating git or opening PRs.
         let pub_mock = Arc::new(MockPrPublisher::default());
         let orch_pass = SelfImproveOrchestrator::with_components(
             &evo_dir,
@@ -167,7 +213,6 @@ mod tests {
         assert_eq!(dry_resp.runs[0].stage, SelfPrStage::DryRunComplete);
         assert!(pub_mock.opened_prs().is_empty());
 
-        // 2. Real worktree patch + all 4 gates pass + auto_open_pr -> PR opened & AwaitingApproval.
         let live_req = SelfImproveRequest {
             dry_run: false,
             auto_open_pr: true,
@@ -190,12 +235,10 @@ mod tests {
             .contains("diffSha256"));
         assert!(pub_mock.opened_prs()[0].evidence_card.contains("Kill Date"));
 
-        // Verify 0600 permissions on persisted self-pr-runs.json.
         let runs_path = evo_dir.join(SELF_PR_RUNS_FILENAME);
         #[cfg(unix)]
         assert_eq!(read_permissions_mode(&runs_path).unwrap(), Some(0o600));
 
-        // 3. Hot reload -> Post-reload watchdog detects revert rate spike -> AutoReverted!
         let reloaded = orch_pass.mark_hot_reloaded(&run.run_id).unwrap();
         assert_eq!(reloaded.stage, SelfPrStage::HotReloaded);
 
@@ -206,7 +249,6 @@ mod tests {
         assert_eq!(wd.run.stage, SelfPrStage::AutoReverted);
         assert!(!wd.rollback_commands.is_empty());
 
-        // 4. Any single gate failure rejects the run and NEVER opens a PR.
         let pub_fail = Arc::new(MockPrPublisher::default());
         let orch_fail = SelfImproveOrchestrator::with_components(
             &evo_dir,
@@ -228,7 +270,6 @@ mod tests {
         assert!(rej_resp.runs[0].pr_url.is_none());
         assert!(pub_fail.opened_prs().is_empty());
 
-        // 5. Confounded attribution verdict rejects even if all 4 layers report passed.
         let orch_conf = SelfImproveOrchestrator::with_components(
             &evo_dir,
             EvolutionConfig::default(),
@@ -263,6 +304,18 @@ mod tests {
             .build_command_args(&defect, AcpProviderKind::Antigravity)
             .is_err());
 
+        let nul_extra = AcpHeadlessPatchExecutor::new(AcpConfig::default())
+            .with_extra_args(vec!["ok\0bad".to_string()]);
+        assert!(nul_extra
+            .build_command_args(&defect, AcpProviderKind::Antigravity)
+            .is_err());
+
+        let mut nul_defect = defect.clone();
+        nul_defect.title = "bad\0title".to_string();
+        assert!(AcpHeadlessPatchExecutor::new(AcpConfig::default())
+            .build_command_args(&nul_defect, AcpProviderKind::Antigravity)
+            .is_err());
+
         let clean = AcpHeadlessPatchExecutor::new(AcpConfig::default());
         let (bin, args) = clean
             .build_command_args(&defect, AcpProviderKind::Antigravity)
@@ -270,6 +323,8 @@ mod tests {
         assert_eq!(bin, "agy");
         assert!(args.iter().any(|a| a == "-p"));
         assert!(args.iter().any(|a| a == "json"));
+        let sep_pos = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(sep_pos + 2, args.len());
     }
 
     #[tokio::test]
@@ -315,7 +370,6 @@ mod tests {
         assert!(out.layers.iter().all(|l| l.passed));
         assert_eq!(out.attribution_verdict, AttributionVerdict::Attributed);
 
-        // Failing Layer 2 causes ShadowReplay to withhold attribution.
         fs::write(
             scripts.join("arch-check.sh"),
             "#!/usr/bin/env bash\necho 'violation found' >&2\nexit 1\n",
@@ -327,5 +381,150 @@ mod tests {
             .unwrap();
         assert!(!fail_out.layers[1].passed);
         assert_eq!(fail_out.attribution_verdict, AttributionVerdict::NoEntry);
+    }
+
+    #[tokio::test]
+    async fn worktree_rejects_traversal_and_invalid_segments_or_branches() {
+        let tmp = tempdir().unwrap();
+        let worktrees_root = tmp.path().join("worktrees");
+        fs::create_dir_all(&worktrees_root).unwrap();
+        let victim = tmp.path().join("victim");
+        fs::create_dir_all(&victim).unwrap();
+        let sentinel = victim.join("keep.txt");
+        fs::write(&sentinel, "do not delete").unwrap();
+
+        for bad_run in [
+            "",
+            ".",
+            "..",
+            "../victim",
+            "a/b",
+            "a\\b",
+            "-evil",
+            "bad\0run",
+        ] {
+            let res =
+                prepare_isolated_worktree(None, &worktrees_root, bad_run, "evolve/valid").await;
+            assert!(res.is_err(), "expected safe_run '{bad_run}' to fail");
+        }
+        assert!(sentinel.exists());
+
+        for bad_branch in ["", "-evil", "bad..branch", "has space", "bad\0branch"] {
+            let res =
+                prepare_isolated_worktree(None, &worktrees_root, "valid-run", bad_branch).await;
+            assert!(res.is_err(), "expected branch '{bad_branch}' to fail");
+        }
+        assert!(sentinel.exists());
+    }
+
+    #[tokio::test]
+    async fn worktree_blocks_untrusted_git_config_rce_caps_diff_and_propagates_commit_error() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_temp_git_repo(&repo);
+
+        let rce_marker = tmp.path().join("rce_pwned.txt");
+        let set_cfg = |key: &str, val: &str| {
+            let st = StdCommand::new("git")
+                .args(["config", key, val])
+                .current_dir(&repo)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        };
+        set_cfg("diff.external", &format!("touch {}", rce_marker.display()));
+        set_cfg("core.fsmonitor", &format!("touch {}", rce_marker.display()));
+
+        let worktrees_root = tmp.path().join("worktrees");
+        let wt = prepare_isolated_worktree(
+            Some(&repo),
+            &worktrees_root,
+            "rce-test-run",
+            "evolve/rce-test",
+        )
+        .await
+        .unwrap();
+
+        let commit_err = commit_worktree_changes(&wt.path, "empty commit must fail").await;
+        assert!(commit_err.is_err());
+
+        fs::write(wt.path.join("README.md"), "# Temp Repo\nUpdated line\n").unwrap();
+        let diff = collect_worktree_diff(&wt, "").await.unwrap();
+        assert!(diff.contains("+Updated line"));
+        assert!(!rce_marker.exists());
+
+        let capped_err = collect_worktree_diff_with_cap(&wt, "", 16).await;
+        assert!(capped_err.is_err());
+
+        commit_worktree_changes(&wt.path, "valid commit")
+            .await
+            .unwrap();
+        assert!(!rce_marker.exists());
+
+        wt.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn bounded_subprocess_capture_caps_large_output_and_preserves_trailing_lines() {
+        let mut cmd = TokioCommand::new("bash");
+        cmd.args([
+            "-c",
+            "head -c 1048576 /dev/zero | tr '\\0' 'A'; printf '\\nFINAL_STDOUT_LINE\\n'; \
+             head -c 1048576 /dev/zero | tr '\\0' 'B' >&2; printf '\\nFINAL_STDERR_LINE\\n' >&2",
+        ]);
+        let output = run_command_bounded(&mut cmd, Duration::from_secs(30), 64 * 1024)
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.len() <= 64 * 1024);
+        assert!(output.stderr.len() <= 64 * 1024);
+        assert!(output.stdout_truncated);
+        assert!(output.stderr_truncated);
+        assert!(String::from_utf8_lossy(&output.stdout).ends_with("FINAL_STDOUT_LINE\n"));
+        assert!(String::from_utf8_lossy(&output.stderr).ends_with("FINAL_STDERR_LINE\n"));
+        assert_eq!(MAX_SUBPROCESS_CAPTURE_BYTES, 256 * 1024);
+    }
+
+    #[tokio::test]
+    async fn gh_pr_publisher_rejects_bad_refs_and_fails_closed_on_unparseable_pr_urls() {
+        let tmp = tempdir().unwrap();
+
+        let publisher = GhPrPublisher::new("main");
+        for bad_branch in ["", "-u", "--delete", "bad..ref", "has space", "bad\0ref"] {
+            let run = passing_pr_run(Some(bad_branch));
+            let res = publisher.open_pr(tmp.path(), &run, "card").await;
+            assert!(
+                res.is_err(),
+                "expected branch '{bad_branch}' to be rejected"
+            );
+        }
+
+        for bad_base in ["-main", "main..evil", "bad base", "base\0x"] {
+            let bad_pub = GhPrPublisher::new(bad_base);
+            let run = passing_pr_run(Some("evolve/ok-branch"));
+            let res = bad_pub.open_pr(tmp.path(), &run, "card").await;
+            assert!(res.is_err(), "expected base '{bad_base}' to be rejected");
+        }
+
+        let (url, num) =
+            parse_published_pr_url("Creating PR...\nhttps://github.com/org/repo/pull/42\n")
+                .unwrap();
+        assert_eq!(url, "https://github.com/org/repo/pull/42");
+        assert_eq!(num, 42);
+
+        for bad_stdout in [
+            "",
+            "PR created without url",
+            "https://github.com/org/repo/pull/0",
+            "https://github.com/org/repo/pull/not-a-number",
+            "https://github.com/org/repo/pulls",
+            "ftp://github.com/org/repo/pull/42",
+            "http://42",
+        ] {
+            assert!(
+                parse_published_pr_url(bad_stdout).is_err(),
+                "expected '{bad_stdout}' to fail closed"
+            );
+        }
     }
 }

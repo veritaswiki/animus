@@ -1,17 +1,18 @@
-//! Pull request publisher trait, evidence card formatter, `gh` CLI publisher, and mock publisher.
-
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::Mutex; // ASYNC-SYNC-OK: brief in-memory lock in MockPrPublisher only, never held across await
+use std::time::Duration;
 
 use animus_protocol::SelfPrRun;
 use async_trait::async_trait;
 use tokio::process::Command;
 
+use super::executors::{run_command_bounded, MAX_SUBPROCESS_CAPTURE_BYTES};
+use super::worktree::validate_git_ref_name;
 use crate::error::CoreError;
 use crate::self_improve::ui_visual_gate::{format_ui_visual_audit_section, UiVisualAuditEvidence};
 
-/// Published pull request metadata returned by [`PrPublisher::open_pr`].
+const PR_CMD_TIMEOUT: Duration = Duration::from_secs(60);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedPr {
     pub pr_url: String,
@@ -19,7 +20,6 @@ pub struct PublishedPr {
     pub evidence_card: String,
 }
 
-/// Pluggable pull request publisher invoked ONLY when `!dry_run && auto_open_pr && run.all_gates_passed()`.
 #[async_trait]
 pub trait PrPublisher: Send + Sync {
     async fn open_pr(
@@ -30,13 +30,10 @@ pub trait PrPublisher: Send + Sync {
     ) -> Result<PublishedPr, CoreError>;
 }
 
-/// Formats the structured PR evidence card embedding `diffSha256`, `Kill Date`, `Revert Rate`,
-/// `AttributionVerdict`, and all 4 verification gate results.
 pub fn format_pr_evidence_card(run: &SelfPrRun) -> String {
     format_pr_evidence_card_with_visual_audit(run, None)
 }
 
-/// Formats the structured PR evidence card and appends the UI visual audit summary when present.
 pub fn format_pr_evidence_card_with_visual_audit(
     run: &SelfPrRun,
     visual_audit: Option<&UiVisualAuditEvidence>,
@@ -88,14 +85,40 @@ pub fn format_pr_evidence_card_with_visual_audit(
     out
 }
 
-/// Production [`PrPublisher`] invoking `git push` + `gh pr create`.
+pub(super) fn parse_published_pr_url(stdout: &str) -> Result<(String, u64), CoreError> {
+    for raw_line in stdout.lines().rev() {
+        let line = raw_line.trim();
+        let rest = match line
+            .strip_prefix("https://")
+            .or_else(|| line.strip_prefix("http://"))
+        {
+            Some(rest) if !line.chars().any(char::is_whitespace) => rest,
+            _ => continue,
+        };
+        let trimmed = rest.trim_end_matches('/');
+        let Some((prefix, last_seg)) = trimmed.rsplit_once('/') else {
+            continue;
+        };
+        if prefix.is_empty() || prefix.starts_with('/') {
+            continue;
+        }
+        if let Ok(pr_number) = last_seg.parse::<u64>() {
+            if pr_number > 0 {
+                return Ok((line.trim_end_matches('/').to_string(), pr_number));
+            }
+        }
+    }
+    Err(CoreError::MemoryError(
+        "gh pr create did not return a valid PR URL with a positive PR number".to_string(),
+    ))
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct GhPrPublisher {
     base_branch: String,
 }
 
 impl GhPrPublisher {
-    /// Creates a publisher targeting `base_branch` (defaults to `"main"`).
     pub fn new(base_branch: impl Into<String>) -> Self {
         Self {
             base_branch: base_branch.into(),
@@ -125,20 +148,41 @@ impl PrPublisher for GhPrPublisher {
                 proposal_id: run.run_id.clone(),
                 reason: "missing worktree branch for PR publication".to_string(),
             })?;
+        validate_git_ref_name(branch, "worktree branch")?;
 
-        let push_fut = Command::new("git")
-            .args(["push", "-u", "origin", branch])
-            .current_dir(worktree_path)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output();
-        let push = tokio::time::timeout(std::time::Duration::from_secs(60), push_fut)
+        let base = if self.base_branch.trim().is_empty() {
+            "main"
+        } else {
+            self.base_branch.as_str()
+        };
+        validate_git_ref_name(base, "base branch")?;
+
+        let mut push_cmd = Command::new("git");
+        push_cmd
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "protocol.ext.allow=never",
+                "push",
+                "-u",
+                "origin",
+                "--",
+                branch,
+            ])
+            .current_dir(worktree_path);
+
+        let push = run_command_bounded(&mut push_cmd, PR_CMD_TIMEOUT, MAX_SUBPROCESS_CAPTURE_BYTES)
             .await
-            .map_err(|_| {
-                CoreError::MemoryError(format!(
-                    "git push timed out after 60s for branch '{branch}'"
-                ))
-            })??;
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::TimedOut {
+                    CoreError::MemoryError(format!(
+                        "git push timed out after 60s for branch '{branch}'"
+                    ))
+                } else {
+                    CoreError::Io(err)
+                }
+            })?;
         if !push.status.success() {
             return Err(CoreError::MemoryError(format!(
                 "git push failed: {}",
@@ -146,16 +190,12 @@ impl PrPublisher for GhPrPublisher {
             )));
         }
 
-        let base = if self.base_branch.trim().is_empty() {
-            "main"
-        } else {
-            self.base_branch.as_str()
-        };
         let title = format!(
             "fix(evolve): {} [{}]",
             run.defect.title, run.defect.defect_id
         );
-        let pr_fut = Command::new("gh")
+        let mut pr_cmd = Command::new("gh");
+        pr_cmd
             .args([
                 "pr",
                 "create",
@@ -168,17 +208,19 @@ impl PrPublisher for GhPrPublisher {
                 "--body",
                 evidence_card,
             ])
-            .current_dir(worktree_path)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output();
-        let pr_out = tokio::time::timeout(std::time::Duration::from_secs(60), pr_fut)
+            .current_dir(worktree_path);
+
+        let pr_out = run_command_bounded(&mut pr_cmd, PR_CMD_TIMEOUT, MAX_SUBPROCESS_CAPTURE_BYTES)
             .await
-            .map_err(|_| {
-                CoreError::MemoryError(format!(
-                    "gh pr create timed out after 60s for branch '{branch}'"
-                ))
-            })??;
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::TimedOut {
+                    CoreError::MemoryError(format!(
+                        "gh pr create timed out after 60s for branch '{branch}'"
+                    ))
+                } else {
+                    CoreError::Io(err)
+                }
+            })?;
 
         if !pr_out.status.success() {
             return Err(CoreError::MemoryError(format!(
@@ -187,18 +229,8 @@ impl PrPublisher for GhPrPublisher {
             )));
         }
 
-        let pr_url = String::from_utf8_lossy(&pr_out.stdout)
-            .lines()
-            .rev()
-            .find(|l| l.trim().starts_with("http"))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let pr_number = pr_url
-            .rsplit('/')
-            .next()
-            .and_then(|seg| seg.parse::<u64>().ok())
-            .unwrap_or(1);
+        let stdout = String::from_utf8_lossy(&pr_out.stdout);
+        let (pr_url, pr_number) = parse_published_pr_url(&stdout)?;
 
         Ok(PublishedPr {
             pr_url,
@@ -208,14 +240,12 @@ impl PrPublisher for GhPrPublisher {
     }
 }
 
-/// Deterministic mock [`PrPublisher`] recording opened PRs without touching GitHub.
 #[derive(Debug, Default)]
 pub struct MockPrPublisher {
     opened: Mutex<Vec<PublishedPr>>,
 }
 
 impl MockPrPublisher {
-    /// Returns all PRs recorded by this mock publisher.
     pub fn opened_prs(&self) -> Vec<PublishedPr> {
         self.opened
             .lock()
