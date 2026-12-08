@@ -1,7 +1,5 @@
-//! `animus doctor` subcommand auditing dual-channel isolation, permissions, binaries, and daemon health.
-
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::Stdio;
 use std::time::Duration;
 
 use animus_core::profile::{
@@ -10,6 +8,10 @@ use animus_core::profile::{
 use animus_protocol::{Channel, ChannelSpec, ProfileConfig};
 use anyhow::{bail, Result};
 use serde::Serialize;
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+const BINARY_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_PROBE_OUTPUT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -39,7 +41,6 @@ struct DoctorReport {
 pub async fn run(spec: &ChannelSpec, strict: bool, json: bool) -> Result<()> {
     let mut checks = Vec::new();
 
-    // 1. Dual-channel & out-of-repo isolation.
     match ensure_outside_repo(&spec.profile_dir, None) {
         Ok(()) => checks.push(DoctorCheck {
             name: "channel_isolation".to_string(),
@@ -58,7 +59,6 @@ pub async fn run(spec: &ChannelSpec, strict: bool, json: bool) -> Result<()> {
         }),
     }
 
-    // 2. Profile config load & validation + strict `--agent` guardrail check.
     let loaded_config: Option<ProfileConfig> = if spec.config_file.exists() {
         let raw_text = tokio::fs::read_to_string(&spec.config_file)
             .await
@@ -129,7 +129,6 @@ pub async fn run(spec: &ChannelSpec, strict: bool, json: bool) -> Result<()> {
         None
     };
 
-    // 3. Profile POSIX 0700/0600 permissions audit.
     if spec.profile_dir.exists() {
         let audit = verify_profile_permissions(spec);
         let bad: Vec<String> = audit
@@ -165,23 +164,15 @@ pub async fn run(spec: &ChannelSpec, strict: bool, json: bool) -> Result<()> {
         });
     }
 
-    // 4. `agy` ACP binary check.
     let agy_bin = loaded_config
         .as_ref()
         .map(|c| c.acp.binary.as_str())
         .unwrap_or("agy");
-    checks.push(probe_binary("agy_binary", agy_bin, &["--version"], None));
+    checks.push(probe_binary("agy_binary", agy_bin, &["--version"], None).await);
 
-    // 5. `mygo` desktop build binary check (checks PATH and $HOME/go/bin/mygo).
     let home_mygo = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("go/bin/mygo"));
-    checks.push(probe_binary(
-        "mygo_binary",
-        "mygo",
-        &["version"],
-        home_mygo.as_deref(),
-    ));
+    checks.push(probe_binary("mygo_binary", "mygo", &["version"], home_mygo.as_deref()).await);
 
-    // 6. Daemon health check (HTTP /api/v1/health + UDS presence).
     let bind_addr = loaded_config
         .as_ref()
         .map(|c| c.daemon.bind_addr.as_str())
@@ -237,40 +228,126 @@ pub async fn run(spec: &ChannelSpec, strict: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn probe_binary(
+async fn probe_binary(
     check_name: &str,
     bin: &str,
     args: &[&str],
     fallback_path: Option<&Path>,
 ) -> DoctorCheck {
-    let resolved = find_executable(bin, fallback_path);
-    match resolved {
-        Some(path) => match Command::new(&path).args(args).output() {
-            Ok(out) => {
-                let raw = if !out.stdout.is_empty() {
-                    String::from_utf8_lossy(&out.stdout).to_string()
-                } else {
-                    String::from_utf8_lossy(&out.stderr).to_string()
-                };
-                let first_line = raw.lines().next().unwrap_or("installed").trim();
-                DoctorCheck {
-                    name: check_name.to_string(),
-                    status: CheckStatus::Pass,
-                    detail: format!("{} ({})", path.display(), first_line),
-                }
-            }
-            Err(e) => DoctorCheck {
-                name: check_name.to_string(),
-                status: CheckStatus::Warn,
-                detail: format!("found {} but failed to execute: {e}", path.display()),
-            },
-        },
-        None => DoctorCheck {
+    probe_binary_with_limits(
+        check_name,
+        bin,
+        args,
+        fallback_path,
+        BINARY_PROBE_TIMEOUT,
+        MAX_PROBE_OUTPUT_BYTES,
+    )
+    .await
+}
+
+async fn probe_binary_with_limits(
+    check_name: &str,
+    bin: &str,
+    args: &[&str],
+    fallback_path: Option<&Path>,
+    timeout: Duration,
+    max_output_bytes: usize,
+) -> DoctorCheck {
+    let Some(path) = find_executable(bin, fallback_path) else {
+        return DoctorCheck {
             name: check_name.to_string(),
             status: CheckStatus::Warn,
             detail: format!("'{bin}' not found on PATH"),
+        };
+    };
+
+    let mut child = match tokio::process::Command::new(&path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) => {
+            return DoctorCheck {
+                name: check_name.to_string(),
+                status: CheckStatus::Warn,
+                detail: format!("found {} but failed to execute: {e}", path.display()),
+            };
+        }
+    };
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let probe_fut = async {
+        let ((stdout_bytes, stdout_truncated), (stderr_bytes, stderr_truncated)) = tokio::join!(
+            read_bounded_pipe(stdout, max_output_bytes),
+            read_bounded_pipe(stderr, max_output_bytes),
+        );
+        if stdout_truncated || stderr_truncated {
+            let _ = child.kill().await;
+        } else {
+            let _ = child.wait().await;
+        }
+        (
+            stdout_bytes,
+            stdout_truncated,
+            stderr_bytes,
+            stderr_truncated,
+        )
+    };
+
+    match tokio::time::timeout(timeout, probe_fut).await {
+        Ok((stdout_bytes, stdout_truncated, stderr_bytes, stderr_truncated)) => {
+            let (raw_bytes, truncated) = if !stdout_bytes.is_empty() {
+                (stdout_bytes, stdout_truncated)
+            } else {
+                (stderr_bytes, stderr_truncated)
+            };
+            let raw = String::from_utf8_lossy(&raw_bytes);
+            let first_line = raw.lines().next().unwrap_or("installed").trim();
+            let summary = if first_line.is_empty() {
+                "installed"
+            } else {
+                first_line
+            };
+            let suffix = if truncated { " [output truncated]" } else { "" };
+            DoctorCheck {
+                name: check_name.to_string(),
+                status: CheckStatus::Pass,
+                detail: format!("{} ({summary}{suffix})", path.display()),
+            }
+        }
+        Err(_) => DoctorCheck {
+            name: check_name.to_string(),
+            status: CheckStatus::Warn,
+            detail: format!(
+                "found {} but probe timed out after {}ms",
+                path.display(),
+                timeout.as_millis()
+            ),
         },
     }
+}
+
+async fn read_bounded_pipe<R: AsyncRead + Unpin>(
+    reader: Option<R>,
+    max_bytes: usize,
+) -> (Vec<u8>, bool) {
+    let Some(stream) = reader else {
+        return (Vec::new(), false);
+    };
+    let mut buf = Vec::new();
+    let mut limited = stream.take((max_bytes.saturating_add(1)) as u64);
+    let _ = limited.read_to_end(&mut buf).await;
+    let truncated = buf.len() > max_bytes;
+    if truncated {
+        buf.truncate(max_bytes);
+    }
+    (buf, truncated)
 }
 
 fn find_executable(bin: &str, fallback_path: Option<&Path>) -> Option<PathBuf> {
@@ -300,6 +377,7 @@ async fn probe_daemon_health(spec: &ChannelSpec, bind_addr: &str) -> DoctorCheck
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(500))
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .build();
 
     let http_ok = match client {
@@ -325,5 +403,67 @@ async fn probe_daemon_health(spec: &ChannelSpec, bind_addr: &str) -> DoctorCheck
                 spec.uds_socket_path.display()
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_binary_times_out_on_hung_process() {
+        let start = Instant::now();
+        let check = probe_binary_with_limits(
+            "hung_bin",
+            "/bin/sh",
+            &["-c", "sleep 5"],
+            None,
+            Duration::from_millis(150),
+            1024,
+        )
+        .await;
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert!(check.detail.contains("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_binary_bounds_noisy_output() {
+        let check = probe_binary_with_limits(
+            "noisy_bin",
+            "/bin/sh",
+            &[
+                "-c",
+                "dd if=/dev/zero bs=1024 count=256 2>/dev/null | tr '\\0' 'x'",
+            ],
+            None,
+            Duration::from_secs(3),
+            256,
+        )
+        .await;
+        assert_eq!(check.status, CheckStatus::Pass);
+        assert!(check.detail.contains("[output truncated]"));
+        assert!(check.detail.len() < 512);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_binary_reports_first_line_for_normal_binary() {
+        let check = probe_binary_with_limits(
+            "normal_bin",
+            "/bin/sh",
+            &["-c", "printf 'v1.2.3\\nextra line\\n'"],
+            None,
+            Duration::from_secs(3),
+            1024,
+        )
+        .await;
+        assert_eq!(check.status, CheckStatus::Pass);
+        assert!(check.detail.contains("v1.2.3"));
+        assert!(!check.detail.contains("[output truncated]"));
     }
 }

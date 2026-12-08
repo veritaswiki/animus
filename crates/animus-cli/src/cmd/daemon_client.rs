@@ -1,9 +1,4 @@
-//! Shared loopback HTTP / `0600` UDS client for talking to the local `animus-daemon`.
-//!
-//! Prefers the channel-isolated `0600` Unix Domain Socket when present on Unix targets,
-//! falling back to the configured localhost HTTP `bind_addr`. Automatically attaches the
-//! per-boot `0600` bearer token from `<profile>/run/daemon.token` when present.
-
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -15,17 +10,29 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_DAEMON_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
-/// Local daemon Control API client supporting both `0600` UDS and loopback HTTP.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DaemonControlClient {
     uds_path: PathBuf,
     bind_addr: String,
     bearer_token: Option<String>,
 }
 
+impl fmt::Debug for DaemonControlClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DaemonControlClient")
+            .field("uds_path", &self.uds_path)
+            .field("bind_addr", &self.bind_addr)
+            .field(
+                "bearer_token",
+                &self.bearer_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
 impl DaemonControlClient {
-    /// Builds a client from the channel isolation spec and loaded profile config.
     pub fn from_spec(spec: &ChannelSpec) -> Result<Self> {
         let loaded = load_profile_or_default(spec)?;
         let bind_addr = loaded.config.daemon.bind_addr;
@@ -42,7 +49,6 @@ impl DaemonControlClient {
         })
     }
 
-    /// Issues an authenticated `GET` request and deserializes the JSON response.
     pub async fn get_json<Resp: DeserializeOwned>(&self, path: &str) -> Result<Resp> {
         #[cfg(unix)]
         if self.uds_path.exists() {
@@ -67,7 +73,6 @@ impl DaemonControlClient {
             .with_context(|| format!("invalid JSON response from HTTP GET {path}"))
     }
 
-    /// Issues an authenticated `POST` request with JSON body and deserializes the JSON response.
     pub async fn post_json<Req: Serialize, Resp: DeserializeOwned>(
         &self,
         path: &str,
@@ -77,8 +82,6 @@ impl DaemonControlClient {
             .await
     }
 
-    /// Issues an authenticated `POST` request with an explicit request timeout (e.g. long-running
-    /// autonomous `animus goal` executions).
     pub async fn post_json_with_timeout<Req: Serialize, Resp: DeserializeOwned>(
         &self,
         path: &str,
@@ -130,9 +133,22 @@ impl DaemonControlClient {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<Vec<u8>> {
+        self.request_http_with_limits(method, path, body, timeout, MAX_DAEMON_RESPONSE_BYTES)
+            .await
+    }
+
+    async fn request_http_with_limits(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        timeout: Duration,
+        max_response_bytes: usize,
+    ) -> Result<Vec<u8>> {
         let client = reqwest::Client::builder()
             .timeout(timeout)
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("failed to build loopback HTTP client")?;
         let url = format!("http://{}{}", self.bind_addr, path);
@@ -155,7 +171,7 @@ impl DaemonControlClient {
             .await
             .with_context(|| format!("failed to contact daemon at {url}"))?;
         let status = resp.status();
-        let bytes = resp.bytes().await?.to_vec();
+        let bytes = read_bounded_http_body(resp, max_response_bytes).await?;
         if !status.is_success() {
             bail!(
                 "daemon HTTP {status} on {method} {path}: {}",
@@ -179,8 +195,31 @@ impl DaemonControlClient {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<Vec<u8>> {
+        self.request_uds_with_limits(method, path, body, timeout, MAX_DAEMON_RESPONSE_BYTES)
+            .await
+    }
+
+    #[cfg(unix)]
+    async fn request_uds_with_limits(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        timeout: Duration,
+        max_response_bytes: usize,
+    ) -> Result<Vec<u8>> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::UnixStream;
+
+        validate_uds_request_line(method, path)?;
+        if let Some(ref token) = self.bearer_token {
+            if token
+                .chars()
+                .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control())
+            {
+                bail!("invalid daemon bearer token: contains forbidden control characters");
+            }
+        }
 
         let mut stream = tokio::time::timeout(REQUEST_TIMEOUT, UnixStream::connect(&self.uds_path))
             .await
@@ -213,9 +252,14 @@ impl DaemonControlClient {
         stream.flush().await?;
 
         let mut raw = Vec::new();
-        tokio::time::timeout(timeout, stream.read_to_end(&mut raw))
+        let mut limited = stream.take((max_response_bytes.saturating_add(1)) as u64);
+        tokio::time::timeout(timeout, limited.read_to_end(&mut raw))
             .await
             .context("timed out reading daemon UDS response")??;
+
+        if raw.len() > max_response_bytes {
+            bail!("daemon UDS response exceeds maximum allowed size of {max_response_bytes} bytes");
+        }
 
         let (status_code, body_bytes) = parse_http1_response(&raw)?;
         if !(200..300).contains(&status_code) {
@@ -226,6 +270,46 @@ impl DaemonControlClient {
         }
         Ok(body_bytes)
     }
+}
+
+async fn read_bounded_http_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+    if let Some(content_len) = resp.content_length() {
+        if content_len > max_bytes as u64 {
+            bail!("daemon HTTP response exceeds maximum allowed size of {max_bytes} bytes");
+        }
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            bail!("daemon HTTP response exceeds maximum allowed size of {max_bytes} bytes");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+#[cfg(any(unix, test))]
+fn validate_uds_request_line(method: &str, path: &str) -> Result<()> {
+    if method.is_empty()
+        || !method.bytes().all(|b| b.is_ascii_uppercase())
+        || method
+            .chars()
+            .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_whitespace() || c.is_control())
+    {
+        bail!("invalid HTTP method for daemon UDS request");
+    }
+    if !path.starts_with('/') {
+        bail!("invalid daemon UDS request path: must start with '/'");
+    }
+    if path
+        .chars()
+        .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_whitespace() || c.is_control())
+    {
+        bail!(
+            "invalid daemon UDS request path: contains forbidden control or whitespace characters"
+        );
+    }
+    Ok(())
 }
 
 fn extract_error_detail(body: &[u8]) -> String {
@@ -313,12 +397,140 @@ fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
     #[cfg(unix)]
     use tokio::net::UnixListener;
 
     use super::*;
+
+    #[test]
+    fn debug_redacts_bearer_token() {
+        let with_token = DaemonControlClient {
+            uds_path: PathBuf::from("/tmp/daemon.sock"),
+            bind_addr: "127.0.0.1:4242".to_string(),
+            bearer_token: Some("super-secret-daemon-token".to_string()),
+        };
+        let rendered = format!("{with_token:?}");
+        assert!(rendered.contains("Some(\"[REDACTED]\")"));
+        assert!(!rendered.contains("super-secret-daemon-token"));
+
+        let without_token = DaemonControlClient {
+            uds_path: PathBuf::from("/tmp/daemon.sock"),
+            bind_addr: "127.0.0.1:4242".to_string(),
+            bearer_token: None,
+        };
+        let rendered_none = format!("{without_token:?}");
+        assert!(rendered_none.contains("bearer_token: None"));
+    }
+
+    #[test]
+    fn validate_uds_request_line_rejects_smuggling_and_invalid_inputs() {
+        assert!(validate_uds_request_line("GET", "/api/v1/health").is_ok());
+        assert!(validate_uds_request_line("POST", "/api/v1/goals?limit=10").is_ok());
+
+        for bad_path in [
+            "api/v1/health",
+            "/api/v1/health\r\nX-Injected: true",
+            "/api/v1/health\nGET /evil HTTP/1.1",
+            "/api/v1/health\0tail",
+            "/api/v1/health HTTP/1.1",
+            "/api/v1/\x1bhealth",
+        ] {
+            assert!(
+                validate_uds_request_line("GET", bad_path).is_err(),
+                "expected invalid UDS path to be rejected: {bad_path:?}"
+            );
+        }
+
+        for bad_method in ["", "GET\r\n", "GET ", "get", "PO\0ST"] {
+            assert!(
+                validate_uds_request_line(bad_method, "/api/v1/health").is_err(),
+                "expected invalid UDS method to be rejected: {bad_method:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn http_client_rejects_oversized_response_and_does_not_follow_redirects() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = vec![0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /oversized ") {
+                        let body = "x".repeat(512);
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    } else {
+                        let resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    }
+                }
+            }
+        });
+
+        let client = DaemonControlClient {
+            uds_path: PathBuf::from("/nonexistent/daemon.sock"),
+            bind_addr: addr.to_string(),
+            bearer_token: Some("http-secret-tok".to_string()),
+        };
+
+        let oversized_err = client
+            .request_http_with_limits("GET", "/oversized", None, Duration::from_secs(5), 128)
+            .await
+            .expect_err("oversized HTTP response must be rejected");
+        assert!(oversized_err
+            .to_string()
+            .contains("exceeds maximum allowed size"));
+
+        let redirect_err = client
+            .request_http_with_limits("GET", "/redirect", None, Duration::from_secs(5), 1024)
+            .await
+            .expect_err("HTTP redirect must not be followed");
+        assert!(redirect_err.to_string().contains("302"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn uds_client_rejects_oversized_response() {
+        let tmp = tempfile::Builder::new()
+            .prefix("dc")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock_path = tmp.path().join("daemon.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let payload = "a".repeat(512);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{payload}"
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = DaemonControlClient {
+            uds_path: sock_path,
+            bind_addr: "127.0.0.1:1".to_string(),
+            bearer_token: Some("uds-tok-123".to_string()),
+        };
+        let err = client
+            .request_uds_with_limits("GET", "/api/v1/health", None, Duration::from_secs(5), 128)
+            .await
+            .expect_err("oversized UDS response must be rejected");
+        assert!(err.to_string().contains("exceeds maximum allowed size"));
+    }
 
     #[cfg(unix)]
     #[tokio::test]
@@ -373,7 +585,6 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(std::str::from_utf8(&parsed).unwrap(), body);
 
-        // Also test chunked transfer encoding where a multi-byte UTF-8 sequence is split across chunks.
         let bytes = body.as_bytes();
         let split_at = bytes.len() / 2;
         let part1 = &bytes[..split_at];
