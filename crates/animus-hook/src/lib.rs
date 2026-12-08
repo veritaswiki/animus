@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use animus_protocol::hook::{fail_safe_local_response, HookEvent, HookInput};
 use animus_protocol::{ensure_path_outside_repo, AcpProviderKind, ChannelSpec, ProfileConfig};
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_UDS_TIMEOUT_MS: u64 = 250;
 
@@ -24,6 +25,365 @@ pub const HEADER_ANIMUS_ACP_PROVIDER: &str = "X-Animus-Acp-Provider";
 pub const ENV_ANIMUS_NOEMA_LOCUS_ID: &str = "ANIMUS_NOEMA_LOCUS_ID";
 
 pub const HEADER_ANIMUS_NOEMA_LOCUS: &str = "X-Animus-Noema-Locus";
+
+pub const DEFAULT_AXIOM_MAX_NET_PROD_LOC_DELTA: i64 = 500;
+
+const MAX_REPORTED_COMMENT_VIOLATIONS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AxiomCalibrationPolicy {
+    pub ratchet_enabled: bool,
+    pub max_net_prod_loc_delta: i64,
+    pub ternary_sloc_enabled: bool,
+    pub zero_human_comments: bool,
+}
+
+impl Default for AxiomCalibrationPolicy {
+    fn default() -> Self {
+        Self {
+            ratchet_enabled: true,
+            max_net_prod_loc_delta: DEFAULT_AXIOM_MAX_NET_PROD_LOC_DELTA,
+            ternary_sloc_enabled: true,
+            zero_human_comments: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TernarySlocDelta {
+    pub total_prod_loc_delta: i64,
+    pub pure_prod_sloc_delta: i64,
+    pub test_sloc_delta: i64,
+    pub added_prod_lines: usize,
+    pub removed_prod_lines: usize,
+    pub added_test_lines: usize,
+    pub removed_test_lines: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentViolation {
+    pub file_path: String,
+    pub line_number: usize,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AxiomGateDecision {
+    Allow,
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AxiomCalibrationVerdict {
+    pub decision: AxiomGateDecision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sloc_delta: Option<TernarySlocDelta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comment_violations: Vec<CommentViolation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+}
+
+impl AxiomCalibrationVerdict {
+    pub fn to_json_value(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({"decision": "block"}))
+    }
+}
+
+pub fn is_test_file_path(path: &str) -> bool {
+    let lower = path.trim().replace('\\', "/").to_ascii_lowercase();
+    lower.starts_with("tests/")
+        || lower.contains("/tests/")
+        || lower.contains("/__tests__/")
+        || lower.ends_with("_test.rs")
+        || lower.ends_with("_tests.rs")
+        || lower.ends_with("_test.go")
+        || lower.ends_with(".test.ts")
+        || lower.ends_with(".test.tsx")
+        || lower.ends_with(".test.js")
+        || lower.ends_with(".spec.ts")
+        || lower.ends_with(".spec.tsx")
+        || lower.ends_with(".spec.js")
+        || lower.ends_with("_test.py")
+        || lower
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with("test_") && name.ends_with(".py"))
+}
+
+fn is_hash_comment_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".py")
+        || lower.ends_with(".sh")
+        || lower.ends_with(".bash")
+        || lower.ends_with(".zsh")
+        || lower.ends_with(".yml")
+        || lower.ends_with(".yaml")
+        || lower.ends_with(".toml")
+        || lower.ends_with(".rb")
+}
+
+pub fn is_machine_directive_comment(comment_text: &str) -> bool {
+    let trimmed = comment_text.trim();
+    if trimmed.starts_with("#!") {
+        return true;
+    }
+    let body = trimmed
+        .strip_prefix("///")
+        .or_else(|| trimmed.strip_prefix("//!"))
+        .or_else(|| trimmed.strip_prefix("//"))
+        .or_else(|| trimmed.strip_prefix("/*"))
+        .or_else(|| trimmed.strip_prefix('#'))
+        .unwrap_or(trimmed)
+        .trim_start();
+    let lower = body.to_ascii_lowercase();
+    const DIRECTIVE_PREFIXES: &[&str] = &[
+        "spdx-license-identifier:",
+        "spdx-filecopyrighttext:",
+        "safety:",
+        "clippy::",
+        "rustfmt::",
+        "async-sync-ok:",
+        "l1-allow:",
+        "nolint",
+        "noqa",
+        "type: ignore",
+        "pragma:",
+        "eslint-",
+        "@ts-",
+        "prettier-ignore",
+        "biome-ignore",
+        "clang-format",
+        "go:generate",
+        "go:build",
+        "+build",
+        "cspell:",
+        "istanbul ",
+        "coverage:",
+        "pylint:",
+        "mypy:",
+        "fmt:",
+        "isort:",
+        "bandit:",
+    ];
+    DIRECTIVE_PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+fn find_inline_slash_comment(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_double = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let Some(&b) = bytes.get(i) else {
+            break;
+        };
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_double = true;
+            i += 1;
+            continue;
+        }
+        if b == b'/' {
+            let next = bytes.get(i + 1).copied();
+            if matches!(next, Some(b'/') | Some(b'*')) {
+                return line.get(i..);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_comment_only_line(file_path: &str, line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with("//")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with("*/")
+        || (trimmed.starts_with('*') && !trimmed.starts_with("*="))
+    {
+        return true;
+    }
+    if is_hash_comment_file(file_path) && trimmed.starts_with('#') {
+        return true;
+    }
+    false
+}
+
+pub fn is_human_prose_comment_line(file_path: &str, line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with("#!") {
+        return false;
+    }
+    if trimmed.starts_with("//") || trimmed.starts_with("/*") {
+        return !is_machine_directive_comment(trimmed);
+    }
+    if is_hash_comment_file(file_path) && trimmed.starts_with('#') {
+        return !is_machine_directive_comment(trimmed);
+    }
+    if let Some(inline) = find_inline_slash_comment(line) {
+        return !is_machine_directive_comment(inline);
+    }
+    false
+}
+
+fn parse_hunk_new_start(header: &str) -> Option<usize> {
+    let plus_pos = header.find('+')?;
+    let rest = header.get(plus_pos + 1..)?;
+    let num_end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest.get(..num_end)?.parse::<usize>().ok()
+}
+
+pub fn evaluate_unified_diff_calibration(
+    unified_diff: &str,
+    policy: &AxiomCalibrationPolicy,
+) -> AxiomCalibrationVerdict {
+    let mut delta = TernarySlocDelta::default();
+    let mut comment_violations = Vec::new();
+    let mut current_file = String::new();
+    let mut current_is_test_file = false;
+    let mut in_cfg_test = false;
+    let mut new_line_no: usize = 0;
+
+    for raw_line in unified_diff.lines() {
+        if let Some(rest) = raw_line.strip_prefix("+++ ") {
+            let normalized = rest.trim().strip_prefix("b/").unwrap_or(rest.trim());
+            current_file = if normalized == "/dev/null" {
+                String::new()
+            } else {
+                normalized.to_string()
+            };
+            current_is_test_file = is_test_file_path(&current_file);
+            in_cfg_test = false;
+            new_line_no = 0;
+            continue;
+        }
+        if raw_line.starts_with("--- ") || raw_line.starts_with("diff --git ") {
+            continue;
+        }
+        if raw_line.starts_with("@@ ") {
+            if let Some(start) = parse_hunk_new_start(raw_line) {
+                new_line_no = start;
+            }
+            continue;
+        }
+        if current_file.is_empty() {
+            continue;
+        }
+
+        let (kind, content) = if let Some(added) = raw_line.strip_prefix('+') {
+            (1i8, added)
+        } else if let Some(removed) = raw_line.strip_prefix('-') {
+            (-1i8, removed)
+        } else if let Some(ctx) = raw_line.strip_prefix(' ') {
+            (0i8, ctx)
+        } else {
+            continue;
+        };
+
+        let trimmed = content.trim();
+        if current_file.ends_with(".rs")
+            && (trimmed == "#[cfg(test)]" || trimmed.starts_with("#[cfg(test)]"))
+        {
+            in_cfg_test = true;
+        }
+
+        let is_test_line = current_is_test_file || in_cfg_test;
+        let is_code_sloc = !trimmed.is_empty() && !is_comment_only_line(&current_file, content);
+
+        if kind == 1 {
+            if is_test_line {
+                if is_code_sloc {
+                    delta.added_test_lines = delta.added_test_lines.saturating_add(1);
+                    delta.test_sloc_delta = delta.test_sloc_delta.saturating_add(1);
+                }
+            } else {
+                delta.added_prod_lines = delta.added_prod_lines.saturating_add(1);
+                delta.total_prod_loc_delta = delta.total_prod_loc_delta.saturating_add(1);
+                if is_code_sloc {
+                    delta.pure_prod_sloc_delta = delta.pure_prod_sloc_delta.saturating_add(1);
+                }
+                if policy.zero_human_comments
+                    && is_human_prose_comment_line(&current_file, content)
+                    && comment_violations.len() < MAX_REPORTED_COMMENT_VIOLATIONS
+                {
+                    let snippet = trimmed.chars().take(120).collect::<String>();
+                    comment_violations.push(CommentViolation {
+                        file_path: current_file.clone(),
+                        line_number: new_line_no,
+                        snippet,
+                    });
+                }
+            }
+            new_line_no = new_line_no.saturating_add(1);
+        } else if kind == -1 {
+            if is_test_line {
+                if is_code_sloc {
+                    delta.removed_test_lines = delta.removed_test_lines.saturating_add(1);
+                    delta.test_sloc_delta = delta.test_sloc_delta.saturating_sub(1);
+                }
+            } else {
+                delta.removed_prod_lines = delta.removed_prod_lines.saturating_add(1);
+                delta.total_prod_loc_delta = delta.total_prod_loc_delta.saturating_sub(1);
+                if is_code_sloc {
+                    delta.pure_prod_sloc_delta = delta.pure_prod_sloc_delta.saturating_sub(1);
+                }
+            }
+        } else {
+            new_line_no = new_line_no.saturating_add(1);
+        }
+    }
+
+    let mut reasons = Vec::new();
+    if policy.ratchet_enabled && delta.total_prod_loc_delta > policy.max_net_prod_loc_delta {
+        reasons.push(format!(
+            "net production LOC delta ({}) exceeds ratchet limit ({})",
+            delta.total_prod_loc_delta, policy.max_net_prod_loc_delta
+        ));
+    }
+    if policy.zero_human_comments && !comment_violations.is_empty() {
+        reasons.push(format!(
+            "detected {} added human prose comment(s) in production code",
+            comment_violations.len()
+        ));
+    }
+
+    let decision = if reasons.is_empty() {
+        AxiomGateDecision::Allow
+    } else {
+        AxiomGateDecision::Block
+    };
+
+    AxiomCalibrationVerdict {
+        decision,
+        sloc_delta: policy.ternary_sloc_enabled.then_some(delta),
+        comment_violations,
+        reasons,
+    }
+}
 
 pub fn parse_acp_provider_hint(raw: Option<&str>) -> Option<AcpProviderKind> {
     let trimmed = raw?.trim();

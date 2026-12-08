@@ -17,6 +17,64 @@ pub use crate::fs_util::{
 };
 
 const MAX_PROFILE_CONFIG_BYTES: usize = 1024 * 1024;
+pub const DEFAULT_AXIOM_MAX_NET_PROD_LOC_DELTA: i64 = 500;
+pub const DEFAULT_AXIOM_MAX_FILE_PROD_LOC: usize = 750;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AxiomGateConfig {
+    pub ratchet_enabled: bool,
+    pub max_net_prod_loc_delta: i64,
+    pub max_file_prod_loc: usize,
+    pub ternary_sloc_enabled: bool,
+    pub zero_human_comments: bool,
+}
+
+impl Default for AxiomGateConfig {
+    fn default() -> Self {
+        Self {
+            ratchet_enabled: true,
+            max_net_prod_loc_delta: DEFAULT_AXIOM_MAX_NET_PROD_LOC_DELTA,
+            max_file_prod_loc: DEFAULT_AXIOM_MAX_FILE_PROD_LOC,
+            ternary_sloc_enabled: true,
+            zero_human_comments: true,
+        }
+    }
+}
+
+impl AxiomGateConfig {
+    pub fn validate(&self) -> Result<(), CoreError> {
+        if self.max_file_prod_loc == 0 {
+            return Err(CoreError::Protocol(ProtocolError::ConfigValidation(
+                "axiom_gate.max_file_prod_loc must be > 0".to_string(),
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct AxiomGateSectionEnvelope {
+    #[serde(default)]
+    axiom_gate: AxiomGateConfig,
+}
+
+pub fn parse_axiom_gate_toml(raw: &str) -> Result<AxiomGateConfig, CoreError> {
+    let envelope: AxiomGateSectionEnvelope = toml::from_str(raw)?;
+    envelope.axiom_gate.validate()?;
+    Ok(envelope.axiom_gate)
+}
+
+pub fn load_axiom_gate_config(spec: &ChannelSpec) -> Result<AxiomGateConfig, CoreError> {
+    ensure_outside_repo(&spec.profile_dir, None)?;
+    ensure_outside_repo(&spec.config_file, None)?;
+    reject_symlink(&spec.config_file)?;
+    if !spec.config_file.exists() {
+        return Ok(AxiomGateConfig::default());
+    }
+    let raw = read_regular_config_bounded(&spec.config_file)?;
+    parse_axiom_gate_toml(&raw)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ProfileResolveOptions {
@@ -512,6 +570,40 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn axiom_gate_config_defaults_and_loads_backward_compatibly() {
+        let def = AxiomGateConfig::default();
+        assert!(def.ratchet_enabled);
+        assert_eq!(
+            def.max_net_prod_loc_delta,
+            DEFAULT_AXIOM_MAX_NET_PROD_LOC_DELTA
+        );
+        assert_eq!(def.max_file_prod_loc, DEFAULT_AXIOM_MAX_FILE_PROD_LOC);
+        assert!(def.ternary_sloc_enabled);
+        assert!(def.zero_human_comments);
+        assert!(def.validate().is_ok());
+
+        let tmp = tempdir().unwrap();
+        let dev_spec = Channel::Dev.spec(tmp.path());
+        assert_eq!(load_axiom_gate_config(&dev_spec).unwrap(), def);
+
+        init_profile(&dev_spec, false).unwrap();
+        assert_eq!(load_axiom_gate_config(&dev_spec).unwrap(), def);
+
+        let mut custom = fs::read_to_string(&dev_spec.config_file).unwrap();
+        custom.push_str(
+            "\n[axiom_gate]\nratchet_enabled = true\nmax_net_prod_loc_delta = 120\nmax_file_prod_loc = 600\nternary_sloc_enabled = true\nzero_human_comments = false\n",
+        );
+        write_private_file(&dev_spec.config_file, &custom).unwrap();
+        let loaded = load_axiom_gate_config(&dev_spec).unwrap();
+        assert_eq!(loaded.max_net_prod_loc_delta, 120);
+        assert_eq!(loaded.max_file_prod_loc, 600);
+        assert!(!loaded.zero_human_comments);
+
+        let invalid = parse_axiom_gate_toml("[axiom_gate]\nmax_file_prod_loc = 0\n");
+        assert!(invalid.is_err());
+    }
 
     #[test]
     fn resolves_dev_and_stable_with_strict_isolation() {

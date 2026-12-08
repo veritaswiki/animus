@@ -553,4 +553,127 @@ mod tests {
             "{size_err}"
         );
     }
+
+    #[test]
+    fn axiom_calibration_computes_ternary_sloc_across_prod_blank_and_test_blocks() {
+        let diff = concat!(
+            "diff --git a/src/engine.rs b/src/engine.rs\n",
+            "--- a/src/engine.rs\n",
+            "+++ b/src/engine.rs\n",
+            "@@ -1,4 +1,11 @@\n",
+            " pub fn compute(x: i32) -> i32 {\n",
+            "-    x + 1\n",
+            "+    let y = x + 2;\n",
+            "+\n",
+            "+    y * 2\n",
+            " }\n",
+            "+#[cfg(test)]\n",
+            "+mod tests {\n",
+            "+    #[test]\n",
+            "+    fn checks_compute() { assert_eq!(super::compute(1), 6); }\n",
+            "+}\n",
+            "diff --git a/tests/engine_test.rs b/tests/engine_test.rs\n",
+            "--- a/tests/engine_test.rs\n",
+            "+++ b/tests/engine_test.rs\n",
+            "@@ -1,1 +1,3 @@\n",
+            " fn existing() {}\n",
+            "+fn extra_case() {}\n",
+            "+// test prose comment allowed in test file\n",
+        );
+
+        let verdict = evaluate_unified_diff_calibration(diff, &AxiomCalibrationPolicy::default());
+        assert_eq!(verdict.decision, AxiomGateDecision::Allow);
+        assert!(verdict.comment_violations.is_empty());
+        let sloc = verdict.sloc_delta.expect("ternary sloc enabled");
+        assert_eq!(sloc.added_prod_lines, 3);
+        assert_eq!(sloc.removed_prod_lines, 1);
+        assert_eq!(sloc.total_prod_loc_delta, 2);
+        assert_eq!(sloc.pure_prod_sloc_delta, 1);
+        assert_eq!(sloc.added_test_lines, 6);
+        assert_eq!(sloc.test_sloc_delta, 6);
+    }
+
+    #[test]
+    fn axiom_calibration_exempts_machine_directives_and_blocks_human_comments() {
+        let allowed_diff = concat!(
+            "diff --git a/src/net.rs b/src/net.rs\n",
+            "--- a/src/net.rs\n",
+            "+++ b/src/net.rs\n",
+            "@@ -1,1 +1,6 @@\n",
+            "+// SPDX-License-Identifier: Apache-2.0\n",
+            "+#![forbid(unsafe_code)]\n",
+            "+// ASYNC-SYNC-OK: short critical section\n",
+            "+// SAFETY: invariant verified\n",
+            "+pub const ENDPOINT: &str = \"https://example.com//v1\";\n",
+            "+// clippy::too_many_arguments\n",
+        );
+        let ok = evaluate_unified_diff_calibration(allowed_diff, &AxiomCalibrationPolicy::default());
+        assert_eq!(ok.decision, AxiomGateDecision::Allow);
+        assert!(ok.comment_violations.is_empty());
+
+        let blocked_diff = concat!(
+            "diff --git a/src/net.rs b/src/net.rs\n",
+            "--- a/src/net.rs\n",
+            "+++ b/src/net.rs\n",
+            "@@ -10,1 +10,4 @@\n",
+            " pub fn run() {\n",
+            "+    // human explanation should be blocked\n",
+            "+    let x = 42; // trailing human note\n",
+            " }\n",
+        );
+        let blocked =
+            evaluate_unified_diff_calibration(blocked_diff, &AxiomCalibrationPolicy::default());
+        assert_eq!(blocked.decision, AxiomGateDecision::Block);
+        assert_eq!(blocked.comment_violations.len(), 2);
+        assert_eq!(blocked.comment_violations[0].file_path, "src/net.rs");
+        assert_eq!(blocked.comment_violations[0].line_number, 11);
+        assert_eq!(blocked.comment_violations[1].line_number, 12);
+        let json = blocked.to_json_value();
+        assert_eq!(json["decision"], "block");
+    }
+
+    #[test]
+    fn axiom_calibration_enforces_ratchet_threshold_and_policy_switches() {
+        let diff = concat!(
+            "diff --git a/src/big.rs b/src/big.rs\n",
+            "--- a/src/big.rs\n",
+            "+++ b/src/big.rs\n",
+            "@@ -1,1 +1,6 @@\n",
+            "+pub fn a() -> i32 { 1 }\n",
+            "+pub fn b() -> i32 { 2 }\n",
+            "+pub fn c() -> i32 { 3 }\n",
+            "+pub fn d() -> i32 { 4 }\n",
+            "+pub fn e() -> i32 { 5 }\n",
+        );
+
+        let strict_policy = AxiomCalibrationPolicy {
+            ratchet_enabled: true,
+            max_net_prod_loc_delta: 3,
+            ternary_sloc_enabled: true,
+            zero_human_comments: true,
+        };
+        let blocked = evaluate_unified_diff_calibration(diff, &strict_policy);
+        assert_eq!(blocked.decision, AxiomGateDecision::Block);
+        assert!(blocked
+            .reasons
+            .iter()
+            .any(|r| r.contains("exceeds ratchet limit")));
+
+        let relaxed_policy = AxiomCalibrationPolicy {
+            ratchet_enabled: false,
+            max_net_prod_loc_delta: 3,
+            ternary_sloc_enabled: false,
+            zero_human_comments: false,
+        };
+        let allowed = evaluate_unified_diff_calibration(diff, &relaxed_policy);
+        assert_eq!(allowed.decision, AxiomGateDecision::Allow);
+        assert!(allowed.sloc_delta.is_none());
+
+        let start = Instant::now();
+        for _ in 0..100 {
+            let _ = evaluate_unified_diff_calibration(diff, &strict_policy);
+        }
+        let avg_us = start.elapsed().as_micros() / 100;
+        assert!(avg_us < 2_000, "calibration took {avg_us}us");
+    }
 }
