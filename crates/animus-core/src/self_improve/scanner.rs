@@ -1,14 +1,6 @@
-//! Self-critique defect scanner (`SelfCritiqueScanner`).
-//!
-//! Aggregates and deduplicates defects from:
-//! - Real `transcript.jsonl` errors, tool failures, and timeouts
-//! - `RevertTelemetry` breaches/upticks and failed `fast_traces.jsonl` entries
-//! - `IMPOSSIBLE.md` capability boundaries and obsolete harness crutches
-//! - `scripts/arch-check.sh` / diagnostic gate violations
-
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use animus_protocol::security::sha256_hex;
@@ -18,23 +10,19 @@ use crate::error::CoreError;
 use crate::evolution::{EvolutionEngine, ImpossibleRegistry, ImpossibleStatus, TraceOutcome};
 use crate::self_improve::ui_visual_gate::UiVisualAuditEvidence;
 
-/// Input sources supplied to [`SelfCritiqueScanner::scan`].
+const MAX_TRANSCRIPT_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_TRANSCRIPT_LINE_BYTES: usize = 256 * 1024;
+const MAX_TRANSCRIPT_LINES: usize = 50_000;
+
 #[derive(Debug, Clone, Default)]
 pub struct SelfCritiqueInput {
-    /// Optional workspace root used for resolving paths and diagnostics.
     pub workspace_root: Option<PathBuf>,
-    /// Optional paths to real `transcript.jsonl` session logs to scan for errors/timeouts.
     pub transcript_paths: Vec<PathBuf>,
-    /// Optional captured stdout/stderr from `scripts/arch-check.sh` or other diagnostics.
     pub arch_check_output: Option<String>,
-    /// Optional explicit manual audit defects to include in deduplication and ranking.
     pub manual_defects: Vec<SelfCritiqueDefect>,
-    /// Optional UI/UX visual audit evidence supplied for UI-touching self-improvement runs.
     pub ui_visual_audit: Option<UiVisualAuditEvidence>,
 }
 
-/// Scans runtime signals, deduplicates recurring defects, computes deterministic
-/// `evidence_hash` values, and ranks by `severity * recurrence * blast_radius`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SelfCritiqueScanner;
 
@@ -51,7 +39,6 @@ struct RawDefect {
 }
 
 impl SelfCritiqueScanner {
-    /// Scans all provided sources and returns deduplicated defects sorted highest-priority first.
     pub fn scan(
         input: &SelfCritiqueInput,
         evolution: Option<&EvolutionEngine>,
@@ -59,8 +46,10 @@ impl SelfCritiqueScanner {
         let mut raw = Vec::new();
 
         for path in &input.transcript_paths {
-            if path.is_file() {
-                scan_transcript_file(path, &mut raw)?;
+            match std::fs::symlink_metadata(path) {
+                Ok(_) => scan_transcript_file(path, &mut raw)?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(CoreError::Io(err)),
             }
         }
 
@@ -90,11 +79,101 @@ impl SelfCritiqueScanner {
 }
 
 fn scan_transcript_file(path: &Path, out: &mut Vec<RawDefect>) -> Result<(), CoreError> {
-    let file = File::open(path)?;
-    let reader = BufReader::new(file);
+    let link_meta = std::fs::symlink_metadata(path)?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        return Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("transcript path is not a regular file: {}", path.display()),
+        )));
+    }
 
-    for line_res in reader.lines() {
-        let line = line_res?;
+    let file = File::open(path)?;
+    let handle_meta = file.metadata()?;
+    if !handle_meta.file_type().is_file() {
+        return Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "transcript handle is not a regular file: {}",
+                path.display()
+            ),
+        )));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (handle_meta.dev(), handle_meta.ino()) != (link_meta.dev(), link_meta.ino()) {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("transcript file changed during open: {}", path.display()),
+            )));
+        }
+    }
+
+    if handle_meta.len() > MAX_TRANSCRIPT_FILE_BYTES {
+        return Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "transcript file exceeds maximum size of {} bytes",
+                MAX_TRANSCRIPT_FILE_BYTES
+            ),
+        )));
+    }
+
+    let bounded = std::io::Read::take(file, MAX_TRANSCRIPT_FILE_BYTES.saturating_add(1));
+    let mut reader = BufReader::new(bounded);
+    let mut line_buf = Vec::new();
+    let mut total_bytes: u64 = 0;
+    let mut line_count: usize = 0;
+    let max_line_read = u64::try_from(MAX_TRANSCRIPT_LINE_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+
+    loop {
+        line_buf.clear();
+        let bytes_read = reader
+            .by_ref()
+            .take(max_line_read)
+            .read_until(b'\n', &mut line_buf)?;
+        if bytes_read == 0 {
+            break;
+        }
+
+        if bytes_read > MAX_TRANSCRIPT_LINE_BYTES {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "transcript line exceeds maximum length of {} bytes",
+                    MAX_TRANSCRIPT_LINE_BYTES
+                ),
+            )));
+        }
+
+        total_bytes = total_bytes.saturating_add(u64::try_from(bytes_read).unwrap_or(u64::MAX));
+        if total_bytes > MAX_TRANSCRIPT_FILE_BYTES {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "transcript file exceeds maximum size of {} bytes",
+                    MAX_TRANSCRIPT_FILE_BYTES
+                ),
+            )));
+        }
+
+        line_count = line_count.saturating_add(1);
+        if line_count > MAX_TRANSCRIPT_LINES {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "transcript exceeds maximum line count of {}",
+                    MAX_TRANSCRIPT_LINES
+                ),
+            )));
+        }
+
+        let line = std::str::from_utf8(&line_buf).map_err(|err| {
+            CoreError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+        })?;
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -243,7 +322,6 @@ fn scan_evolution_engine(
     engine: &EvolutionEngine,
     out: &mut Vec<RawDefect>,
 ) -> Result<(), CoreError> {
-    // 1. RevertTelemetry breach / rising trend.
     let telemetry = engine.revert_telemetry_report(20)?;
     if telemetry.step_down_triggered || telemetry.reverted_changes > 0 {
         let severity = if telemetry.revert_rate > telemetry.threshold {
@@ -277,7 +355,6 @@ fn scan_evolution_engine(
         });
     }
 
-    // 2. Failed or reverted fast-loop traces.
     for trace in engine.read_traces()? {
         if matches!(trace.outcome, TraceOutcome::Failed | TraceOutcome::Reverted) {
             let gates = if trace.failed_gates.is_empty() {
@@ -308,7 +385,6 @@ fn scan_evolution_engine(
         }
     }
 
-    // 3. IMPOSSIBLE.md capability boundaries & obsolete crutches.
     let impossible = ImpossibleRegistry::load(engine.impossible_file_path())?;
     for entry in impossible.entries() {
         match entry.status {
@@ -543,5 +619,100 @@ fn summarize_headline(text: &str) -> String {
     } else {
         let short: String = first.chars().take(69).collect();
         format!("{short}...")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_transcript_files_valid_and_dangling(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("real.jsonl");
+        std::fs::write(&target, "{\"type\":\"tool_call\",\"ok\":false}\n")?;
+
+        let valid_link = dir.path().join("valid-link.jsonl");
+        std::os::unix::fs::symlink(&target, &valid_link)?;
+
+        let input = SelfCritiqueInput {
+            transcript_paths: vec![valid_link],
+            ..Default::default()
+        };
+        let err = SelfCritiqueScanner::scan(&input, None).err();
+        assert!(matches!(
+            err,
+            Some(CoreError::Io(ref io_err)) if io_err.kind() == std::io::ErrorKind::InvalidData
+        ));
+
+        let missing_target = dir.path().join("missing.jsonl");
+        let dangling_link = dir.path().join("dangling-link.jsonl");
+        std::os::unix::fs::symlink(&missing_target, &dangling_link)?;
+
+        let dangling_input = SelfCritiqueInput {
+            transcript_paths: vec![dangling_link],
+            ..Default::default()
+        };
+        let dangling_err = SelfCritiqueScanner::scan(&dangling_input, None).err();
+        assert!(matches!(
+            dangling_err,
+            Some(CoreError::Io(ref io_err)) if io_err.kind() == std::io::ErrorKind::InvalidData
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_oversized_single_transcript_line() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("oversized-line.jsonl");
+        let mut file = File::create(&path)?;
+        let payload = vec![b'a'; MAX_TRANSCRIPT_LINE_BYTES + 1];
+        file.write_all(&payload)?;
+        file.flush()?;
+
+        let input = SelfCritiqueInput {
+            transcript_paths: vec![path],
+            ..Default::default()
+        };
+        let err = SelfCritiqueScanner::scan(&input, None).err();
+        assert!(matches!(
+            err,
+            Some(CoreError::Io(ref io_err)) if io_err.kind() == std::io::ErrorKind::InvalidData
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn scans_valid_bounded_jsonl_transcript_failures() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("valid.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                "{\"type\":\"tool_call\",\"ok\":true}\n",
+                "{\"type\":\"tool_call\",\"ok\":false,\"error\":\"panic in crates/animus-core/src/lib.rs:42\"}\n"
+            ),
+        )?;
+
+        let input = SelfCritiqueInput {
+            transcript_paths: vec![path],
+            ..Default::default()
+        };
+        let defects = SelfCritiqueScanner::scan(&input, None)?;
+        assert_eq!(defects.len(), 1);
+        assert_eq!(defects[0].source, DefectSource::TranscriptFailure);
+        assert_eq!(defects[0].severity, DefectSeverity::P0);
+        assert_eq!(
+            defects[0].file_hint.as_deref(),
+            Some("crates/animus-core/src/lib.rs")
+        );
+        assert_eq!(defects[0].line_hint, Some(42));
+
+        Ok(())
     }
 }
