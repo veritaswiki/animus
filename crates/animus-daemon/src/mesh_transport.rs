@@ -1,9 +1,4 @@
-//! Remote Agent Mesh transport bridges:
-//! - Outbound Relay WebSocket `mesh.*` frame bridge (`mesh.dispatch`, `mesh.control`,
-//!   `mesh.dispatch.result`, `mesh.hosts`, `mesh.presence`)
-//! - Direct A2A peer HTTP forwarding with automatic A2A v1.0.1 `SendMessage` fallback.
-
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use animus_protocol::a2a::{
@@ -13,7 +8,7 @@ use animus_protocol::daemon_api::MeshSessionControlRequest;
 use animus_protocol::{
     GenUiCard, MeshDispatchRequest, MeshDispatchResponse, MeshDispatchStatus, MeshHostSummary,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::a2a_client::{
@@ -25,8 +20,27 @@ use crate::mesh_dispatch::dispatch_local_mesh;
 use crate::relay::MAX_RELAY_FRAME_BYTES;
 use crate::state::DaemonState;
 
-/// Handles inbound Relay WS `mesh.*` extension frames (`mesh.dispatch`, `mesh.control`,
-/// `mesh.dispatch.result`, `mesh.hosts`, `mesh.presence`). Returns `true` if handled.
+pub const MAX_CONCURRENT_RELAY_DISPATCHES: usize = 32;
+pub const MAX_RELAY_HOSTS_PER_FRAME: usize = 128;
+
+static RELAY_DISPATCH_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+fn relay_dispatch_semaphore() -> &'static Arc<Semaphore> {
+    RELAY_DISPATCH_SEMAPHORE
+        .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_RELAY_DISPATCHES)))
+}
+
+fn send_relay_mesh_frame(
+    outbound_tx: &mpsc::UnboundedSender<WsMessage>,
+    payload: &serde_json::Value,
+) {
+    if let Ok(text) = serde_json::to_string(payload) {
+        if text.len() <= MAX_RELAY_FRAME_BYTES {
+            let _ = outbound_tx.send(WsMessage::Text(text.into()));
+        }
+    }
+}
+
 pub async fn try_handle_relay_mesh_frame(
     state: &Arc<DaemonState>,
     val: &serde_json::Value,
@@ -50,12 +64,28 @@ pub async fn try_handle_relay_mesh_frame(
                 .and_then(serde_json::Value::as_str)
                 .map(ToString::to_string);
 
+            let Ok(permit) = Arc::clone(relay_dispatch_semaphore()).try_acquire_owned() else {
+                let payload = serde_json::json!({
+                    "v": 1,
+                    "type": "mesh.dispatch.result",
+                    "dispatchId": dispatch_id,
+                    "streamId": stream_id,
+                    "response": null,
+                    "error": format!(
+                        "relay mesh dispatch overloaded: concurrent limit ({MAX_CONCURRENT_RELAY_DISPATCHES}) reached"
+                    ),
+                });
+                send_relay_mesh_frame(outbound_tx, &payload);
+                return true;
+            };
+
             let req_val = val.get("request").cloned().unwrap_or_else(|| val.clone());
             let parsed_req = serde_json::from_value::<MeshDispatchRequest>(req_val);
             let state_cloned = Arc::clone(state);
             let tx = outbound_tx.clone();
 
             tokio::spawn(async move {
+                let _permit = permit;
                 let payload = match parsed_req {
                     Ok(mut req) => {
                         if req.target_host_id.trim().is_empty() {
@@ -92,11 +122,7 @@ pub async fn try_handle_relay_mesh_frame(
                         "error": format!("invalid mesh dispatch payload: {err}"),
                     }),
                 };
-                if let Ok(text) = serde_json::to_string(&payload) {
-                    if text.len() <= MAX_RELAY_FRAME_BYTES {
-                        let _ = tx.send(WsMessage::Text(text.into()));
-                    }
-                }
+                send_relay_mesh_frame(&tx, &payload);
             });
             true
         }
@@ -113,10 +139,9 @@ pub async fn try_handle_relay_mesh_frame(
             true
         }
         "mesh.hosts" | "mesh.presence" => {
-            if let Some(hosts_val) = val.get("hosts") {
-                if let Ok(hosts) = serde_json::from_value::<Vec<MeshHostSummary>>(hosts_val.clone())
-                {
-                    for host in hosts {
+            if let Some(hosts_arr) = val.get("hosts").and_then(serde_json::Value::as_array) {
+                for host_val in hosts_arr.iter().take(MAX_RELAY_HOSTS_PER_FRAME) {
+                    if let Ok(host) = serde_json::from_value::<MeshHostSummary>(host_val.clone()) {
                         state.mesh.upsert_remote_host(host).await;
                     }
                 }
@@ -132,8 +157,6 @@ pub async fn try_handle_relay_mesh_frame(
     }
 }
 
-/// Forwards a Mesh request to a direct A2A peer over HTTP, falling back to A2A v1.0.1
-/// `SendMessage` if the remote peer does not expose `/api/v1/mesh/dispatch`.
 pub async fn dispatch_direct_a2a_peer(
     state: &Arc<DaemonState>,
     peer: &MeshHostSummary,
@@ -333,6 +356,18 @@ fn validate_mesh_path_segment(label: &str, value: &str) -> Result<(), DaemonErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use animus_core::profile::init_profile;
+    use animus_protocol::{Channel, MeshTransportKind, ProfileConfig, ANIMUS_VERSION};
+    use tempfile::tempdir;
+
+    fn build_test_state() -> (tempfile::TempDir, Arc<DaemonState>) {
+        let dir = tempdir().expect("create temp profile dir");
+        let spec = Channel::Dev.spec(dir.path());
+        init_profile(&spec, true).expect("init test profile");
+        let state =
+            DaemonState::new(spec, ProfileConfig::default(), None).expect("build daemon state");
+        (dir, state)
+    }
 
     #[test]
     fn validate_mesh_path_segment_allows_valid_and_rejects_traversal() {
@@ -369,5 +404,104 @@ mod tests {
                 "expected BadRequest for '{invalid}', got {err:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn relay_dispatch_rejects_synchronously_when_semaphore_saturated() {
+        let (_dir, state) = build_test_state();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let permits = Arc::clone(relay_dispatch_semaphore())
+            .try_acquire_many_owned(MAX_CONCURRENT_RELAY_DISPATCHES as u32)
+            .expect("acquire all relay dispatch permits");
+
+        for frame_type in ["mesh.dispatch", "mesh.control"] {
+            let frame = serde_json::json!({
+                "v": 1,
+                "type": frame_type,
+                "dispatchId": "disp-overload-1",
+                "streamId": "stream-overload-1",
+                "request": {},
+            });
+            assert!(try_handle_relay_mesh_frame(&state, &frame, &tx).await);
+
+            let msg = rx
+                .try_recv()
+                .expect("expected synchronous overload response frame");
+            let WsMessage::Text(text) = msg else {
+                panic!("expected text websocket frame");
+            };
+            assert!(text.len() <= MAX_RELAY_FRAME_BYTES);
+            let parsed: serde_json::Value =
+                serde_json::from_str(text.as_str()).expect("valid json error frame");
+            assert_eq!(parsed["type"], "mesh.dispatch.result");
+            assert_eq!(parsed["dispatchId"], "disp-overload-1");
+            assert_eq!(parsed["streamId"], "stream-overload-1");
+            assert!(parsed["response"].is_null());
+            let err_msg = parsed["error"].as_str().expect("error string present");
+            assert!(err_msg.contains("overloaded"));
+            assert!(err_msg.contains(&MAX_CONCURRENT_RELAY_DISPATCHES.to_string()));
+        }
+
+        let oversized_id = "x".repeat(MAX_RELAY_FRAME_BYTES + 16);
+        let oversized_frame = serde_json::json!({
+            "v": 1,
+            "type": "mesh.dispatch",
+            "dispatchId": oversized_id,
+            "streamId": "stream-oversized",
+        });
+        assert!(try_handle_relay_mesh_frame(&state, &oversized_frame, &tx).await);
+        assert!(rx.try_recv().is_err());
+
+        drop(permits);
+        assert_eq!(
+            relay_dispatch_semaphore().available_permits(),
+            MAX_CONCURRENT_RELAY_DISPATCHES
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_hosts_frame_truncates_at_max_relay_hosts_per_frame() {
+        let (_dir, state) = build_test_state();
+        let (tx, _rx) = mpsc::unbounded_channel();
+
+        let total_hosts = MAX_RELAY_HOSTS_PER_FRAME + 20;
+        let hosts: Vec<MeshHostSummary> = (0..total_hosts)
+            .map(|idx| MeshHostSummary {
+                host_id: format!("remote-host-{idx:03}"),
+                hostname: format!("node-{idx:03}"),
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                channel: Channel::Dev,
+                version: ANIMUS_VERSION.to_string(),
+                online: true,
+                transport: MeshTransportKind::Local,
+                endpoint_url: None,
+                last_seen_at: "2026-01-01T00:00:00Z".to_string(),
+                agents: Vec::new(),
+                active_session_count: 0,
+            })
+            .collect();
+
+        let frame = serde_json::json!({
+            "v": 1,
+            "type": "mesh.hosts",
+            "hosts": hosts,
+        });
+        assert!(try_handle_relay_mesh_frame(&state, &frame, &tx).await);
+
+        assert!(state
+            .mesh
+            .get_remote_host("remote-host-000")
+            .await
+            .is_some());
+        let last_included = format!("remote-host-{:03}", MAX_RELAY_HOSTS_PER_FRAME - 1);
+        let first_dropped = format!("remote-host-{MAX_RELAY_HOSTS_PER_FRAME:03}");
+        let last_dropped = format!("remote-host-{:03}", total_hosts - 1);
+        assert!(state.mesh.get_remote_host(&last_included).await.is_some());
+        assert!(state.mesh.get_remote_host(&first_dropped).await.is_none());
+        assert!(state.mesh.get_remote_host(&last_dropped).await.is_none());
+
+        let snapshot = state.mesh.list_hosts(&state).await;
+        assert_eq!(snapshot.hosts.len(), 1 + MAX_RELAY_HOSTS_PER_FRAME);
     }
 }
