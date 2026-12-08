@@ -3,7 +3,6 @@ export const A2A_CLIENT_CONSTANTS = Object.freeze({ WIRE_VERSION: "1.0", MEDIA_T
 const H = Object.freeze({ "content-type": "application/json" });
 const LOCAL_TOKEN_KEY = "animus.localAuthToken";
 const enc = encodeURIComponent, V1 = "/api/v1", isArr = Array.isArray;
-const isDaemonMode = () => state.apiMode === "daemon";
 export function getLocalAuthToken() {
 try { return typeof sessionStorage !== "undefined" ? String(sessionStorage.getItem(LOCAL_TOKEN_KEY) || "").trim() : ""; } catch { return ""; }
 }
@@ -18,8 +17,8 @@ else sessionStorage.removeItem(LOCAL_TOKEN_KEY);
 const withAuth = (init = {}) => {
 const tok = getLocalAuthToken();
 if (!tok) return init;
-const headers = { ...(init.headers || {}) };
-if (!headers.authorization && !headers.Authorization) headers.Authorization = `Bearer ${tok}`;
+const headers = new Headers(init.headers || undefined);
+if (!headers.has("authorization")) headers.set("Authorization", `Bearer ${tok}`);
 return { ...init, headers };
 };
 const apiFetch = (url, init = {}) => fetch(url, withAuth(init));
@@ -85,15 +84,16 @@ body: JSON.stringify({ tenant: h, message: { messageId: crypto.randomUUID(), rol
 });
 export const postA2aFederate = (sourceHarnessId, targetHarnessId, prompt) => apiFetch(`${V1}/a2a/federate`, jInit("POST", { sourceHarnessId, targetHarnessId, prompt }));
 export const postCreateEnrollment = (channel, suggestedId) => postJson(`${V1}/harnesses/enrollments`, { channel, suggestedId });
-export const fetchHostAgents = async (h) => { const d = await getJson(isDaemonMode() ? `${V1}/mesh/hosts/${enc(h)}/agents` : `/api/hosts/${enc(h)}/agents`); return d && isArr(d.agents) ? d.agents : null; };
-export const postMeshDispatch = (p, o = {}) => postJson(isDaemonMode() ? `${V1}/mesh/dispatch` : "/api/mesh/dispatch", p, o);
-export const postMeshSessionAction = (h, id, a, p = {}, o = {}) => postJson(isDaemonMode() ? `${V1}/mesh/sessions/${enc(h)}/${enc(id)}/${enc(a)}` : `/api/mesh/sessions/${enc(h)}/${enc(id)}/${enc(a)}`, p, o);
-export const postMeshHotReload = (h, p = {}) => postJson(isDaemonMode() ? `${V1}/hot-reload` : `/api/mesh/hosts/${enc(h)}/hot-reload`, p);
-export const fetchNoemaTopology = async () => { const r = await apiFetch(isDaemonMode() ? `${V1}/noema/topology` : "/api/noema/topology"); return { ok: r.ok, status: r.status, data: await r.json().catch(() => null) }; };
-export const postNoemaSpawn = (p = {}) => postJson(isDaemonMode() ? `${V1}/noema/loci/spawn` : "/api/noema/loci/spawn", p);
-export const postNoemaPromote = (id, p = {}) => postJson(isDaemonMode() ? `${V1}/noema/loci/${enc(id)}/promote` : `/api/noema/loci/${enc(id)}/promote`, p);
-export const postNoemaRetire = (id, p = {}) => postJson(isDaemonMode() ? `${V1}/noema/loci/${enc(id)}/retire` : `/api/noema/loci/${enc(id)}/retire`, p);
-export const postNoemaMitosis = (p = {}) => postJson(isDaemonMode() ? `${V1}/noema/mitosis` : "/api/noema/mitosis", p);
+const ep = (d, h) => (state.apiMode === "daemon" ? d : h);
+export const fetchHostAgents = async (h) => { const d = await getJson(ep(`${V1}/mesh/hosts/${enc(h)}/agents`, `/api/hosts/${enc(h)}/agents`)); return d && isArr(d.agents) ? d.agents : null; };
+export const postMeshDispatch = (p, o = {}) => postJson(ep(`${V1}/mesh/dispatch`, "/api/mesh/dispatch"), p, o);
+export const postMeshSessionAction = (h, id, a, p = {}, o = {}) => postJson(ep(`${V1}/mesh/sessions/${enc(h)}/${enc(id)}/${enc(a)}`, `/api/mesh/sessions/${enc(h)}/${enc(id)}/${enc(a)}`), p, o);
+export const postMeshHotReload = (h, p = {}) => postJson(ep(`${V1}/hot-reload`, `/api/mesh/hosts/${enc(h)}/hot-reload`), p);
+export const fetchNoemaTopology = async () => { const r = await apiFetch(ep(`${V1}/noema/topology`, "/api/noema/topology")); return { ok: r.ok, status: r.status, data: await r.json().catch(() => null) }; };
+export const postNoemaSpawn = (p = {}) => postJson(ep(`${V1}/noema/loci/spawn`, "/api/noema/loci/spawn"), p);
+export const postNoemaPromote = (id, p = {}) => postJson(ep(`${V1}/noema/loci/${enc(id)}/promote`, `/api/noema/loci/${enc(id)}/promote`), p);
+export const postNoemaRetire = (id, p = {}) => postJson(ep(`${V1}/noema/loci/${enc(id)}/retire`, `/api/noema/loci/${enc(id)}/retire`), p);
+export const postNoemaMitosis = (p = {}) => postJson(ep(`${V1}/noema/mitosis`, "/api/noema/mitosis"), p);
 export function openDaemonEventsSse(cb = {}) {
 if (typeof EventSource === "undefined") return null;
 let closed = false;

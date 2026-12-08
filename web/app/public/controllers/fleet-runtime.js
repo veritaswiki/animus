@@ -250,9 +250,18 @@ refreshComposer();
 refreshWorkbench();
 }
 async function bootLocalDaemonMode() {
-if (api.getLocalAuthToken()) await api.postLocalAuthSession();
+if (api.getLocalAuthToken()) {
+const authRes = await api.postLocalAuthSession();
+if (!authRes.ok) {
+if (authRes.status === 401) api.setLocalAuthToken("");
+return { ok: false, status: authRes.status, error: errOf(authRes.data, authRes.status) };
+}
+}
 const meshRes = await api.fetchMeshHosts();
-if (!meshRes.ok) return meshRes;
+if (!meshRes.ok) {
+if (meshRes.status === 401) api.setLocalAuthToken("");
+return meshRes;
+}
 state.apiMode = "daemon";
 hideAppBanner();
 state.demoMode = false;
@@ -269,17 +278,29 @@ if (p) { await selectHarness(p.harnessId); connectDaemonSse(); }
 syncUi(1);
 return { ok: true };
 }
+async function submitLocalAuthToken(token) {
+api.setLocalAuthToken(token);
+const authRes = await api.postLocalAuthSession();
+if (!authRes.ok && authRes.status === 401) api.setLocalAuthToken("");
+await loadLiveFleet();
+}
 async function loadLiveFleet() {
 try {
 const r = await api.fetchFleetAndAcl();
 if (!r.ok) {
-if (r.status === 404 && (await bootLocalDaemonMode()).ok) return;
+let fail = r;
+if (r.status === 404) {
+const daemonRes = await bootLocalDaemonMode();
+if (daemonRes.ok) return;
+fail = daemonRes;
+}
+if (fail.status === 401) api.setLocalAuthToken("");
 state.demoMode = false;
 updateDemoButtons();
 resetLiveState();
-const isAuth = r.status === 401 || r.status === 403;
-setConnStatus(isAuth ? "conn.authRequired" : "conn.httpError", false, { status: r.status });
-showAppBanner({ severity: isAuth ? "warn" : "error", title: t(isAuth ? "banner.authTitle" : "banner.hubErrorTitle", { status: r.status }), detail: r.error || "", onRetry: () => void loadLiveFleet(), onOpenDemo: () => void enableDemoMode(true) });
+const isAuth = fail.status === 401 || fail.status === 403;
+setConnStatus(isAuth ? "conn.authRequired" : "conn.httpError", false, { status: fail.status });
+showAppBanner({ severity: isAuth ? "warn" : "error", title: t(isAuth ? "banner.authTitle" : "banner.hubErrorTitle", { status: fail.status }), detail: fail.error || "", onRetry: () => void loadLiveFleet(), onOpenDemo: () => void enableDemoMode(true), ...(fail.status === 401 ? { onSubmitToken: (tok) => void submitLocalAuthToken(tok) } : {}) });
 return;
 }
 state.apiMode = "hub";

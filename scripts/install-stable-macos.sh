@@ -453,4 +453,6 @@ reload_launch_agent "${VERSION}"
 print_legacy_app_cleanup_hint
 echo "[install-stable] Installed Animus ${VERSION} (${RUST_ARCHIVE}) to ${BIN_DIR}."
 echo "[install-stable] Open the unified local Web Console at ${DAEMON_WEB_URL}."
-echo "[install-stable] Previous version preserved at ${BIN_BACKUP_DIR} (run '$0 --rollback' to revert)."
+if [[ "${backed_up_bins}" -gt 0 ]]; then
+  echo "[install-stable] Previous version preserved at ${BIN_BACKUP_DIR} (run '$0 --rollback' to revert)."
+fi

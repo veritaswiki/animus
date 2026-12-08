@@ -88,3 +88,55 @@ test("api.js routes mesh, hot-reload, and noema calls cleanly across daemon and 
     globalThis.fetch = origFetch;
   }
 });
+
+test("api.js attaches Bearer auth with Headers instances and exchanges local auth session", async () => {
+  const apiMod = (await import(resolve(DIST_DIR, "api.js"))) as {
+    getLocalAuthToken: () => string;
+    setLocalAuthToken: (t: string) => void;
+    fetchWithTimeout: (url: string, init?: RequestInit, ms?: number) => Promise<Response>;
+    postLocalAuthSession: () => Promise<{ ok: boolean; status: number; data: Record<string, unknown> }>;
+  };
+
+  const bag = new Map<string, string>();
+  const origStorage = (globalThis as { sessionStorage?: Storage }).sessionStorage;
+  const origFetch = globalThis.fetch;
+  (globalThis as { sessionStorage?: unknown }).sessionStorage = {
+    getItem: (k: string) => bag.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      bag.set(k, v);
+    },
+    removeItem: (k: string) => {
+      bag.delete(k);
+    },
+  };
+
+  const seen: Array<{ url: string; auth: string | null; custom: string | null }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const h = new Headers(init?.headers);
+    seen.push({ url, auth: h.get("authorization"), custom: h.get("x-test-header") });
+    return new Response(JSON.stringify({ authenticated: true }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  try {
+    apiMod.setLocalAuthToken("tok-123");
+    assert.equal(apiMod.getLocalAuthToken(), "tok-123");
+    const hdrs = new Headers({ "x-test-header": "keep-me" });
+    await apiMod.fetchWithTimeout("/api/v1/sessions", { headers: hdrs }, 5000);
+    const sessionRes = await apiMod.postLocalAuthSession();
+    assert.equal(sessionRes.ok, true);
+    assert.deepEqual(seen, [
+      { url: "/api/v1/sessions", auth: "Bearer tok-123", custom: "keep-me" },
+      { url: "/api/v1/auth/session", auth: "Bearer tok-123", custom: null },
+    ]);
+    apiMod.setLocalAuthToken("");
+    assert.equal(apiMod.getLocalAuthToken(), "");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origStorage === undefined) delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
+    else (globalThis as { sessionStorage?: Storage }).sessionStorage = origStorage;
+  }
+});

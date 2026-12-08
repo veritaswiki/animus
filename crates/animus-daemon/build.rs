@@ -48,15 +48,24 @@ fn collect_public_files(
         if name.starts_with('.') || name == "_headers" {
             continue;
         }
-        if path.is_dir() {
+        let ft = fs::symlink_metadata(&path)?.file_type();
+        if ft.is_symlink() {
+            return Err(format!(
+                "symlink forbidden in embedded web assets: {}",
+                path.display()
+            )
+            .into());
+        }
+        let rel = path.strip_prefix(base)?;
+        let rel_posix = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        if ft.is_dir() {
+            println!("cargo:rerun-if-changed=../../web/app/public/{rel_posix}");
             collect_public_files(base, &path, out)?;
-        } else if path.is_file() {
-            let rel = path.strip_prefix(base)?;
-            let rel_posix = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
+        } else if ft.is_file() {
             let route = format!("/{rel_posix}");
             let src_rel = format!("/../../web/app/public/{rel_posix}");
             println!("cargo:rerun-if-changed=../../web/app/public/{rel_posix}");
@@ -79,8 +88,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     for shared_file in SHARED_FILES {
         let full = shared_dir.join(shared_file);
-        if !full.is_file() {
-            return Err(format!("missing shared web asset: {}", full.display()).into());
+        let ft = fs::symlink_metadata(&full)?.file_type();
+        if ft.is_symlink() || !ft.is_file() {
+            return Err(format!("invalid or missing shared web asset: {}", full.display()).into());
         }
         println!("cargo:rerun-if-changed=../../web/shared/{shared_file}");
         let route = format!("/{shared_file}");

@@ -23,8 +23,8 @@ export const zhHome = Object.freeze({
   "sec.platformsLink": "全部 SHA-256 校验发行版",
 
   "plat.macos.kicker": "macOS Apple Silicon",
-  "plat.macos.title": "原生 Metal GPU 桌面客户端",
-  "plat.macos.desc": "零 CGO **MyGo** Metal GPU 桌面壳，内置 Tier 1 声明式卡片、`Untrusted` 隔离沙箱微应用，并经 `codesign --verify --deep --strict` 严格验签。",
+  "plat.macos.title": "Route A 守护进程与内嵌 Web 控制台",
+  "plat.macos.desc": "纯 Rust **Route A 多合一**（`animus` + `animus-daemon -> animus` + `animus-hook`），经 `SHA256SUMS` 校验安装，由回环 HTTP 直出严格 CSP 统一 Web 控制台并支持 LaunchAgent 热重载。",
   "plat.macos.s1": "双通道物理隔离：`wiki.veritas.animus`（stable）/ `.dev`",
   "plat.macos.s2": "保留 `$HOME/.animus/backups/bin-*` 秒级 N-1 原子回滚，直出本地 Web 控制台 `http://127.0.0.1:17420/`",
   "plat.macos.link": "安装 macOS 正式版",

@@ -109,8 +109,8 @@ const HOME_PAGE = {
               <span data-docs-i18n="plat.macos.kicker">macOS Apple Silicon</span>
               <span class="platform-artifact" translate="no">animus-daemon</span>
             </div>
-            <h3 data-docs-i18n="plat.macos.title">Native Metal GPU Desktop</h3>
-            <p data-docs-i18n="plat.macos.desc">Zero-CGO <strong>MyGo</strong> Metal GPU shell with native Tier 1 declarative cards, sandboxed <code>Untrusted</code> Tier 2 widgets, and strict <code>codesign --verify --deep --strict</code> signing.</p>
+            <h3 data-docs-i18n="plat.macos.title">Route A Daemon &amp; Embedded Web Console</h3>
+            <p data-docs-i18n="plat.macos.desc">Pure Rust <strong>Route A Multicall</strong> (<code>animus</code> + <code>animus-daemon -&gt; animus</code> + <code>animus-hook</code>) serving the strict-CSP unified Web Console over loopback HTTP with LaunchAgent auto-reload and <code>SHA256SUMS</code> verification.</p>
             <ul class="platform-specs">
               <li data-docs-i18n="plat.macos.s1">Dual channels: <code>wiki.veritas.animus</code> (stable) / <code>.dev</code></li>
               <li data-docs-i18n="plat.macos.s2">Atomic <code>$HOME/.animus/backups/bin-*</code> N-1 rollback &amp; local Web Console at <code>http://127.0.0.1:17420/</code></li>
