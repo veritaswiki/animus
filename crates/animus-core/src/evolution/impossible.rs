@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -7,7 +8,38 @@ use serde::{Deserialize, Serialize};
 use crate::error::CoreError;
 use crate::fs_util::write_private_file;
 
-/// Status of an entry in `IMPOSSIBLE.md`.
+const MAX_IMPOSSIBLE_FILE_BYTES: usize = 512 * 1024;
+
+fn read_bounded_impossible_file(path: &Path) -> Result<Option<String>, CoreError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(CoreError::Io(err)),
+    };
+    if !meta.file_type().is_file() {
+        return Err(CoreError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing to read non-regular file '{}'", path.display()),
+        )));
+    }
+    let file = fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take((MAX_IMPOSSIBLE_FILE_BYTES as u64) + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_IMPOSSIBLE_FILE_BYTES {
+        return Err(CoreError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "IMPOSSIBLE.md '{}' exceeds maximum size of {MAX_IMPOSSIBLE_FILE_BYTES} bytes",
+                path.display()
+            ),
+        )));
+    }
+    let raw = String::from_utf8(buf)
+        .map_err(|err| CoreError::Io(io::Error::new(io::ErrorKind::InvalidData, err)))?;
+    Ok(Some(raw))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImpossibleStatus {
@@ -34,7 +66,6 @@ impl ImpossibleStatus {
     }
 }
 
-/// Single capability-boundary regression entry tracked in `IMPOSSIBLE.md`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImpossibleEntry {
     pub id: String,
@@ -47,8 +78,6 @@ pub struct ImpossibleEntry {
     pub last_checked_at: DateTime<Utc>,
 }
 
-/// Manages `IMPOSSIBLE.md` (Addy Osmani capability-boundary regression list) so obsolete harness
-/// crutches are identified and pruned whenever base models improve.
 #[derive(Debug, Clone)]
 pub struct ImpossibleRegistry {
     path: PathBuf,
@@ -56,19 +85,15 @@ pub struct ImpossibleRegistry {
 }
 
 impl ImpossibleRegistry {
-    /// Loads `IMPOSSIBLE.md` from disk if present, or starts an empty registry bound to `path`.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let path = path.as_ref().to_path_buf();
-        let entries = if path.exists() {
-            let raw = fs::read_to_string(&path)?;
-            parse_impossible_markdown(&raw)
-        } else {
-            Vec::new()
+        let entries = match read_bounded_impossible_file(&path)? {
+            Some(raw) => parse_impossible_markdown(&raw),
+            None => Vec::new(),
         };
         Ok(Self { path, entries })
     }
 
-    /// Adds or replaces an entry by ID and persists `IMPOSSIBLE.md`.
     pub fn upsert(&mut self, entry: ImpossibleEntry) -> Result<(), CoreError> {
         if let Some(existing) = self.entries.iter_mut().find(|e| e.id == entry.id) {
             *existing = entry;
@@ -78,8 +103,6 @@ impl ImpossibleRegistry {
         self.save()
     }
 
-    /// Marks a previously impossible boundary task as solvable under `new_model`, flagging any
-    /// associated harness crutch as a safe-deletion candidate.
     pub fn mark_solvable(
         &mut self,
         id: &str,
@@ -98,7 +121,6 @@ impl ImpossibleRegistry {
         Ok(crutch)
     }
 
-    /// Records that the associated crutch asset has been safely pruned.
     pub fn mark_crutch_removed(&mut self, id: &str) -> Result<(), CoreError> {
         let entry = self
             .entries
@@ -110,7 +132,6 @@ impl ImpossibleRegistry {
         self.save()
     }
 
-    /// Lists entries now solvable by newer models whose harness crutches can be pruned.
     pub fn crutch_removal_candidates(&self) -> Vec<&ImpossibleEntry> {
         self.entries
             .iter()
@@ -120,12 +141,10 @@ impl ImpossibleRegistry {
             .collect()
     }
 
-    /// Returns all entries.
     pub fn entries(&self) -> &[ImpossibleEntry] {
         &self.entries
     }
 
-    /// Renders and atomically saves `IMPOSSIBLE.md`.
     pub fn save(&self) -> Result<(), CoreError> {
         let md = render_impossible_markdown(&self.entries);
         write_private_file(&self.path, &md)
@@ -194,4 +213,44 @@ fn parse_impossible_markdown(raw: &str) -> Vec<ImpossibleEntry> {
 
 fn escape_cell(raw: &str) -> String {
     raw.replace('|', "/").replace('\n', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io;
+
+    use tempfile::tempdir;
+
+    use super::{ImpossibleRegistry, MAX_IMPOSSIBLE_FILE_BYTES};
+    use crate::error::CoreError;
+
+    #[test]
+    fn rejects_oversized_impossible_file() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("IMPOSSIBLE.md");
+        fs::write(&path, vec![b'x'; MAX_IMPOSSIBLE_FILE_BYTES + 1]).unwrap();
+
+        match ImpossibleRegistry::load(&path) {
+            Err(CoreError::Io(err)) => assert_eq!(err.kind(), io::ErrorKind::InvalidData),
+            other => panic!("expected InvalidData Io error, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_impossible_file() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("target.md");
+        fs::write(&target, "# target\n").unwrap();
+        let link = tmp.path().join("IMPOSSIBLE.md");
+        symlink(&target, &link).unwrap();
+
+        match ImpossibleRegistry::load(&link) {
+            Err(CoreError::Io(err)) => assert_eq!(err.kind(), io::ErrorKind::InvalidInput),
+            other => panic!("expected InvalidInput Io error, got {other:?}"),
+        }
+    }
 }
