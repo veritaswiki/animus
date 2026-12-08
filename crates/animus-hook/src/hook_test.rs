@@ -462,4 +462,95 @@ mod tests {
         let ok = parse_http_json_response(b"HTTP/1.1 200 OK\r\n\r\n{\"allow\":true}").unwrap();
         assert_eq!(ok["allow"], serde_json::json!(true));
     }
+
+    #[test]
+    fn validate_hook_channel_spec_rejects_oversized_config() {
+        let tmp = tempfile::Builder::new()
+            .prefix("ah-cfg-size-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let dev_dir = tmp.path().join(".animus-dev");
+        fs::create_dir_all(&dev_dir).unwrap();
+        let oversized = format!(
+            "[channel]\nmode = \"dev\"\n# {}\n",
+            "x".repeat(MAX_HOOK_CONFIG_BYTES + 1)
+        );
+        fs::write(dev_dir.join("config.toml"), oversized).unwrap();
+
+        let err =
+            resolve_hook_channel_spec(tmp.path(), Some("dev"), Some(dev_dir.to_str().unwrap()))
+                .expect_err("oversized config.toml must be rejected");
+        assert!(err.contains("exceeded maximum allowed size"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_hook_channel_spec_rejects_symlink_config_and_profile_dir() {
+        let tmp = tempfile::Builder::new()
+            .prefix("ah-cfg-sym-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let real_cfg = tmp.path().join("real-config.toml");
+        fs::write(&real_cfg, "[channel]\nmode = \"dev\"\n").unwrap();
+
+        let dev_dir = tmp.path().join(".animus-dev");
+        fs::create_dir_all(&dev_dir).unwrap();
+        std::os::unix::fs::symlink(&real_cfg, dev_dir.join("config.toml")).unwrap();
+
+        let cfg_err =
+            resolve_hook_channel_spec(tmp.path(), Some("dev"), Some(dev_dir.to_str().unwrap()))
+                .expect_err("symlinked config.toml must be rejected");
+        assert!(cfg_err.contains("symlink"), "{cfg_err}");
+
+        let target_dir = tmp.path().join("real-dev-dir");
+        fs::create_dir_all(&target_dir).unwrap();
+        let link_dir = tmp.path().join(".animus-dev-link");
+        std::os::unix::fs::symlink(&target_dir, &link_dir).unwrap();
+
+        let dir_err =
+            resolve_hook_channel_spec(tmp.path(), Some("dev"), Some(link_dir.to_str().unwrap()))
+                .expect_err("symlinked profile_dir must be rejected");
+        assert!(dir_err.contains("symlink"), "{dir_err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn post_hook_over_uds_rejects_symlink_socket_and_oversized_body() {
+        let tmp = tempfile::Builder::new()
+            .prefix("ah-uds-guard-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let real_sock = tmp.path().join("real.sock");
+        let _listener = UnixListener::bind(&real_sock).unwrap();
+        let link_sock = tmp.path().join("link.sock");
+        std::os::unix::fs::symlink(&real_sock, &link_sock).unwrap();
+
+        let sym_err = post_hook_over_uds_with_context(
+            &link_sock,
+            HookEvent::PreToolUse,
+            &serde_json::json!({"conversationId": "c-sym"}),
+            Duration::from_millis(200),
+            None,
+            None,
+        )
+        .expect_err("symlinked socket path must be rejected");
+        assert!(sym_err.contains("symlink"), "{sym_err}");
+
+        let big_body = serde_json::json!({
+            "payload": "x".repeat(MAX_HOOK_STDIN_BYTES + 1)
+        });
+        let size_err = post_hook_over_uds_with_context(
+            &real_sock,
+            HookEvent::PreToolUse,
+            &big_body,
+            Duration::from_millis(200),
+            None,
+            None,
+        )
+        .expect_err("oversized JSON body must be rejected");
+        assert!(
+            size_err.contains("exceeded maximum allowed size"),
+            "{size_err}"
+        );
+    }
 }
