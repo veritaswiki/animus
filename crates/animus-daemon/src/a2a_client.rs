@@ -28,11 +28,24 @@ pub(crate) const MAX_A2A_JSON_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_A2A_SSE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
-    ip.is_link_local() || ip.is_unspecified() || ip == Ipv4Addr::new(100, 100, 100, 200)
+    ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || ip == Ipv4Addr::new(100, 100, 100, 200)
+}
+
+fn is_tailscale_cgnat_ipv4(ip: Ipv4Addr) -> bool {
+    let [first, second, _, _] = ip.octets();
+    first == 100 && (64..=127).contains(&second)
+}
+
+fn is_private_or_cgnat_ipv4(ip: Ipv4Addr) -> bool {
+    !is_blocked_ipv4(ip) && (ip.is_private() || is_tailscale_cgnat_ipv4(ip))
 }
 
 fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
-    if ip.is_unspecified() {
+    if ip.is_unspecified() || ip.is_multicast() {
         return true;
     }
     if (ip.segments()[0] & 0xffc0) == 0xfe80 {
@@ -44,10 +57,22 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return is_blocked_ipv4(mapped);
     }
+    if let Some(compat) = ip.to_ipv4() {
+        if !ip.is_loopback() && is_blocked_ipv4(compat) {
+            return true;
+        }
+    }
     false
 }
 
 pub(crate) fn validate_outbound_http_url(raw: &str) -> Result<reqwest::Url, DaemonError> {
+    validate_outbound_peer_http_url(raw, None)
+}
+
+pub fn validate_outbound_peer_http_url(
+    raw: &str,
+    pinned_peer_key: Option<&VerifyingKey>,
+) -> Result<reqwest::Url, DaemonError> {
     let parsed = reqwest::Url::parse(raw)
         .map_err(|e| DaemonError::BadRequest(format!("invalid outbound URL: {e}")))?;
 
@@ -69,12 +94,15 @@ pub(crate) fn validate_outbound_http_url(raw: &str) -> Result<reqwest::Url, Daem
         ));
     };
 
-    let is_loopback = match &host {
+    let (is_loopback, is_pinned_private_peer) = match &host {
         url::Host::Domain(domain) => {
             let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
             if normalized.is_empty()
                 || normalized == "metadata.google.internal"
                 || normalized == "metadata.goog"
+                || normalized == "metadata"
+                || normalized == "instance-data"
+                || normalized == "instance-data.ec2.internal"
                 || normalized.ends_with(".metadata.google.internal")
                 || normalized.ends_with(".metadata.goog")
             {
@@ -82,7 +110,7 @@ pub(crate) fn validate_outbound_http_url(raw: &str) -> Result<reqwest::Url, Daem
                     "blocked metadata or invalid outbound host '{domain}'"
                 )));
             }
-            normalized == "localhost"
+            (normalized == "localhost", false)
         }
         url::Host::Ipv4(ip) => {
             if is_blocked_ipv4(*ip) {
@@ -90,7 +118,10 @@ pub(crate) fn validate_outbound_http_url(raw: &str) -> Result<reqwest::Url, Daem
                     "blocked outbound IP address '{ip}'"
                 )));
             }
-            *ip == Ipv4Addr::LOCALHOST
+            (
+                *ip == Ipv4Addr::LOCALHOST,
+                pinned_peer_key.is_some() && is_private_or_cgnat_ipv4(*ip),
+            )
         }
         url::Host::Ipv6(ip) => {
             if is_blocked_ipv6(*ip) {
@@ -98,15 +129,16 @@ pub(crate) fn validate_outbound_http_url(raw: &str) -> Result<reqwest::Url, Daem
                     "blocked outbound IP address '{ip}'"
                 )));
             }
-            *ip == Ipv6Addr::LOCALHOST
+            (*ip == Ipv6Addr::LOCALHOST, false)
         }
     };
 
     match parsed.scheme() {
         "https" => Ok(parsed),
-        "http" if is_loopback => Ok(parsed),
+        "http" if is_loopback || is_pinned_private_peer => Ok(parsed),
         "http" => Err(DaemonError::SecurityViolation(
-            "plaintext http outbound URL is only allowed for loopback hosts".to_string(),
+            "plaintext http outbound URL is only allowed for loopback hosts or pinned RFC1918/CGNAT peers"
+                .to_string(),
         )),
         scheme => Err(DaemonError::SecurityViolation(format!(
             "unsupported outbound URL scheme '{scheme}'"
@@ -146,6 +178,7 @@ pub(crate) async fn read_bounded_body(
 pub struct A2aClient {
     http: reqwest::Client,
     identity: Option<(String, DeviceIdentity)>,
+    pinned_peer_key: Option<VerifyingKey>,
     extensions: Vec<String>,
 }
 
@@ -169,6 +202,7 @@ impl A2aClient {
                 Self {
                     http,
                     identity: None,
+                    pinned_peer_key: None,
                     extensions: Vec::new(),
                 }
             })
@@ -195,6 +229,7 @@ impl A2aClient {
         Ok(Self {
             http,
             identity: None,
+            pinned_peer_key: None,
             extensions: Vec::new(),
         })
     }
@@ -210,6 +245,11 @@ impl A2aClient {
         self
     }
 
+    pub fn with_pinned_peer_key(mut self, peer_key: VerifyingKey) -> Self {
+        self.pinned_peer_key = Some(peer_key);
+        self
+    }
+
     /// Requests specific A2A extensions via the `A2A-Extensions` header.
     pub fn with_extensions(mut self, extensions: Vec<String>) -> Self {
         self.extensions = extensions;
@@ -220,7 +260,7 @@ impl A2aClient {
     pub async fn fetch_agent_card(&self, base_url: &str) -> Result<AgentCard, DaemonError> {
         let audience = base_url.trim_end_matches('/');
         let url = format!("{audience}{AGENT_CARD_WELL_KNOWN_PATH}");
-        let validated = validate_outbound_http_url(&url)?;
+        let validated = validate_outbound_peer_http_url(&url, self.pinned_peer_key.as_ref())?;
         let headers = self.build_headers(audience, b"", None)?;
         let resp = self
             .http
@@ -246,7 +286,8 @@ impl A2aClient {
         base_url: &str,
         expected_key: &VerifyingKey,
     ) -> Result<AgentCard, DaemonError> {
-        let card = self.fetch_agent_card(base_url).await?;
+        let pinned_client = self.clone().with_pinned_peer_key(*expected_key);
+        let card = pinned_client.fetch_agent_card(base_url).await?;
         if !verify_agent_card_signature(&card, expected_key)? {
             return Err(DaemonError::SecurityViolation(
                 "AgentCard EdDSA JWS signature verification failed".to_string(),
@@ -277,7 +318,8 @@ impl A2aClient {
         rpc_endpoint: &str,
         req: &SendMessageRequest,
     ) -> Result<Vec<StreamResponse>, DaemonError> {
-        let validated = validate_outbound_http_url(rpc_endpoint)?;
+        let validated =
+            validate_outbound_peer_http_url(rpc_endpoint, self.pinned_peer_key.as_ref())?;
         let rpc = JsonRpcRequest::new(
             JsonRpcId::String(uuid::Uuid::new_v4().to_string()),
             methods::SEND_STREAMING_MESSAGE,
@@ -315,7 +357,7 @@ impl A2aClient {
     ) -> Result<SendMessageResponse, DaemonError> {
         let audience = base_url.trim_end_matches('/');
         let url = format!("{audience}/message:send");
-        let validated = validate_outbound_http_url(&url)?;
+        let validated = validate_outbound_peer_http_url(&url, self.pinned_peer_key.as_ref())?;
         let body = serde_json::to_vec(req)?;
         let headers = self.build_headers(audience, &body, Some(A2A_MEDIA_TYPE))?;
         let resp = self
@@ -348,7 +390,7 @@ impl A2aClient {
     ) -> Result<Vec<StreamResponse>, DaemonError> {
         let audience = base_url.trim_end_matches('/');
         let url = format!("{audience}/message:stream");
-        let validated = validate_outbound_http_url(&url)?;
+        let validated = validate_outbound_peer_http_url(&url, self.pinned_peer_key.as_ref())?;
         let body = serde_json::to_vec(req)?;
         let headers = self.build_headers(audience, &body, Some(A2A_MEDIA_TYPE))?;
         let resp = self
@@ -445,7 +487,8 @@ impl A2aClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, DaemonError> {
-        let validated = validate_outbound_http_url(rpc_endpoint)?;
+        let validated =
+            validate_outbound_peer_http_url(rpc_endpoint, self.pinned_peer_key.as_ref())?;
         let rpc = JsonRpcRequest::new(
             JsonRpcId::String(uuid::Uuid::new_v4().to_string()),
             method,
@@ -553,6 +596,7 @@ pub fn parse_sse_stream_responses(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use animus_protocol::Channel;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -567,13 +611,16 @@ mod tests {
         let cloud_meta_v4_url = format!("https://{}/", Ipv4Addr::new(100, 100, 100, 200));
         for blocked in [
             "http://peer.example.com",
+            "http://192.168.1.20:17421/a2a",
             "file:///etc/passwd",
             embedded_creds_url.as_str(),
             "https://peer.example.com/a2a#frag",
             "http://169.254.169.254/latest/meta-data/",
+            "http://169.254.170.2/v2/credentials",
             "https://169.254.169.254/latest/meta-data/",
             "https://169.254.10.20/",
             "https://[::ffff:169.254.169.254]/",
+            "https://[::ffff:169.254.170.2]/",
             "https://[fd00:ec2::254]/",
             "https://[fe80::1]/",
             cloud_meta_v4_url.as_str(),
@@ -586,6 +633,50 @@ mod tests {
             assert!(
                 validate_outbound_http_url(blocked).is_err(),
                 "expected URL to be rejected: {blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_peer_allows_cgnat_and_rfc1918_http_while_permanently_blocking_metadata() {
+        let peer_id = DeviceIdentity::ephemeral(Channel::Stable).unwrap();
+        let pinned_key = peer_id.verifying_key();
+
+        let cgnat_url = format!("http://{}:17421/a2a", Ipv4Addr::new(100, 64, 5, 6));
+        for allowed in [
+            "http://10.0.0.5:17421/a2a",
+            "http://172.16.8.9:17421/a2a",
+            "http://192.168.1.20:17421/a2a",
+            cgnat_url.as_str(),
+        ] {
+            assert!(
+                validate_outbound_peer_http_url(allowed, Some(&pinned_key)).is_ok(),
+                "expected pinned peer URL to be allowed: {allowed}"
+            );
+            assert!(
+                validate_outbound_peer_http_url(allowed, None).is_err(),
+                "expected unpinned plaintext URL to be rejected: {allowed}"
+            );
+        }
+
+        let alibaba_meta = format!(
+            "http://{}/latest/meta-data",
+            Ipv4Addr::new(100, 100, 100, 200)
+        );
+        for blocked in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://169.254.170.2/v2/credentials",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://[::ffff:169.254.170.2]/",
+            "http://[fe80::1]:17421/a2a",
+            "http://8.8.8.8:17421/a2a",
+            "http://peer.example.com:17421/a2a",
+            alibaba_meta.as_str(),
+        ] {
+            assert!(
+                validate_outbound_peer_http_url(blocked, Some(&pinned_key)).is_err(),
+                "expected pinned peer metadata/public HTTP URL to be blocked: {blocked}"
             );
         }
     }
