@@ -1,13 +1,5 @@
-//! Cryptographic primitives for Animus:
-//! - Per-channel isolated atomic `0600` Ed25519 device identity (`~/.animus[-dev]/keys/relay-ed25519.key`)
-//! - RFC 7515 JWS detached `EdDSA` signatures on A2A v1.0.1 [`AgentCard`]
-//! - Domain-separated Relay WebSocket challenge signatures (`animus-relay-auth-v1`)
-//! - Hub Approval Attestation verification & short-lived Harness-to-Harness Ed25519 Bearer JWTs
-//!
-//! Stateless hashing (`sha256_hex`), RFC 8785 JCS (`canonicalize_json_jcs`), and wire DTOs
-//! (`HubApprovalAttestation`) are re-exported from their canonical SSOT in `animus-protocol`.
-
 use std::fs;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use animus_core::fs_util::{ensure_private_dir, verify_private_file_mode, write_private_bytes};
@@ -22,17 +14,18 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::error::DaemonError;
 
-/// Computes base64url (unpadded) SHA-256 of arbitrary bytes.
+const MAX_KEY_FILE_BYTES: usize = 4096;
+
 pub fn sha256_b64url(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
     URL_SAFE_NO_PAD.encode(hasher.finalize())
 }
 
-/// Generates `len` cryptographically random bytes encoded as base64url (no padding).
 pub fn random_b64url(len: usize) -> Result<String, DaemonError> {
     let mut buf = vec![0u8; len];
     getrandom::getrandom(&mut buf)
@@ -40,7 +33,6 @@ pub fn random_b64url(len: usize) -> Result<String, DaemonError> {
     Ok(URL_SAFE_NO_PAD.encode(buf))
 }
 
-/// Per-channel Ed25519 device identity persisted atomically with strict POSIX `0600` permissions.
 #[derive(Clone)]
 pub struct DeviceIdentity {
     signing_key: SigningKey,
@@ -58,32 +50,54 @@ impl std::fmt::Debug for DeviceIdentity {
 }
 
 impl DeviceIdentity {
-    /// Loads an existing `0600` Ed25519 key from `<profile_dir>/keys/relay-ed25519.key`
-    /// or generates and atomically writes a new `0600` keypair via `animus-core::fs_util`.
-    ///
-    /// Refuses to load any existing key file whose Unix mode exposes group/other permissions (`mode & 0o077 != 0`).
     pub fn load_or_generate(profile_dir: &Path, channel: Channel) -> Result<Self, DaemonError> {
         let keys_dir = profile_dir.join("keys");
         ensure_private_dir(&keys_dir)?;
 
         let key_path = keys_dir.join("relay-ed25519.key");
-        let signing_key = if key_path.exists() {
-            verify_private_file_mode(&key_path)?;
-            let raw = fs::read_to_string(&key_path)?;
-            let decoded = URL_SAFE_NO_PAD
-                .decode(raw.trim())
-                .map_err(|e| DaemonError::Crypto(format!("invalid Ed25519 key encoding: {e}")))?;
-            let seed: [u8; 32] = decoded.try_into().map_err(|_| {
-                DaemonError::Crypto("invalid Ed25519 key length (expected 32 bytes)".to_string())
-            })?;
-            SigningKey::from_bytes(&seed)
-        } else {
-            let mut seed = [0u8; 32];
-            getrandom::getrandom(&mut seed)
-                .map_err(|e| DaemonError::Crypto(format!("Ed25519 keygen CSPRNG failed: {e}")))?;
-            let key = SigningKey::from_bytes(&seed);
-            write_private_bytes(&key_path, URL_SAFE_NO_PAD.encode(seed).as_bytes())?;
-            key
+        let signing_key = match fs::symlink_metadata(&key_path) {
+            Ok(meta) => {
+                let file_type = meta.file_type();
+                if file_type.is_symlink() || !file_type.is_file() {
+                    return Err(DaemonError::SecurityViolation(format!(
+                        "refusing to load non-regular or symlink Ed25519 key file: {}",
+                        key_path.display()
+                    )));
+                }
+                verify_private_file_mode(&key_path)?;
+                let file = fs::File::open(&key_path)?;
+                let mut raw = Zeroizing::new(String::new());
+                file.take((MAX_KEY_FILE_BYTES as u64) + 1)
+                    .read_to_string(&mut raw)?;
+                if raw.len() > MAX_KEY_FILE_BYTES {
+                    return Err(DaemonError::SecurityViolation(format!(
+                        "Ed25519 key file exceeds maximum size of {MAX_KEY_FILE_BYTES} bytes: {}",
+                        key_path.display()
+                    )));
+                }
+                let decoded = Zeroizing::new(URL_SAFE_NO_PAD.decode(raw.trim()).map_err(|e| {
+                    DaemonError::Crypto(format!("invalid Ed25519 key encoding: {e}"))
+                })?);
+                if decoded.len() != 32 {
+                    return Err(DaemonError::Crypto(
+                        "invalid Ed25519 key length (expected 32 bytes)".to_string(),
+                    ));
+                }
+                let mut seed = Zeroizing::new([0u8; 32]);
+                seed.copy_from_slice(&decoded);
+                SigningKey::from_bytes(&seed)
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                let mut seed = Zeroizing::new([0u8; 32]);
+                getrandom::getrandom(&mut *seed).map_err(|e| {
+                    DaemonError::Crypto(format!("Ed25519 keygen CSPRNG failed: {e}"))
+                })?;
+                let key = SigningKey::from_bytes(&seed);
+                let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(seed.as_slice()));
+                write_private_bytes(&key_path, encoded.as_bytes())?;
+                key
+            }
+            Err(err) => return Err(DaemonError::Io(err)),
         };
 
         let pub_bytes = signing_key.verifying_key().to_bytes();
@@ -101,10 +115,9 @@ impl DeviceIdentity {
         })
     }
 
-    /// Creates an ephemeral in-memory identity for isolated unit tests.
     pub fn ephemeral(channel: Channel) -> Result<Self, DaemonError> {
-        let mut seed = [0u8; 32];
-        getrandom::getrandom(&mut seed)
+        let mut seed = Zeroizing::new([0u8; 32]);
+        getrandom::getrandom(&mut *seed)
             .map_err(|e| DaemonError::Crypto(format!("CSPRNG failure: {e}")))?;
         let signing_key = SigningKey::from_bytes(&seed);
         let fp = sha256_hex(&signing_key.verifying_key().to_bytes());
@@ -131,19 +144,15 @@ impl DeviceIdentity {
         self.signing_key.verifying_key()
     }
 
-    /// Raw 32-byte Ed25519 public key encoded as unpadded base64url.
     pub fn public_key_b64url(&self) -> String {
         URL_SAFE_NO_PAD.encode(self.verifying_key().to_bytes())
     }
 
-    /// Signs arbitrary bytes with Ed25519 and returns unpadded base64url signature.
     pub fn sign_b64url(&self, msg: &[u8]) -> String {
         let sig = self.signing_key.sign(msg);
         URL_SAFE_NO_PAD.encode(sig.to_bytes())
     }
 
-    /// Signs the domain-separated Cloudflare Relay authentication challenge:
-    /// `animus-relay-auth-v1\n{hubOrigin}\n{harnessId}\n{channel}\n{nonce}\n{ts}`
     pub fn sign_relay_challenge(
         &self,
         hub_origin: &str,
@@ -156,8 +165,6 @@ impl DeviceIdentity {
         self.sign_b64url(canonical.as_bytes())
     }
 
-    /// Attaches an RFC 7515 detached JWS (`alg: "EdDSA"`, `typ: "JOSE"`) signature over the
-    /// RFC 8785 JCS canonicalized [`AgentCard`] payload (with `signatures` omitted).
     pub fn sign_agent_card(&self, card: &mut AgentCard) -> Result<(), DaemonError> {
         let mut unsigned = card.clone();
         unsigned.signatures.clear();
@@ -182,8 +189,6 @@ impl DeviceIdentity {
         Ok(())
     }
 
-    /// Issues a short-lived Ed25519 Bearer JWT for Harness-to-Harness A2A v1.0.1 calls
-    /// containing `iss`, `aud`, `iat`, `exp`, `jti`, and `b256` (SHA-256 of raw HTTP body).
     pub fn sign_a2a_bearer_jwt(
         &self,
         caller_harness_id: &str,
@@ -213,7 +218,6 @@ impl DeviceIdentity {
     }
 }
 
-/// Decodes a raw 32-byte Ed25519 public key from unpadded base64url.
 pub fn decode_verifying_key_b64url(pubkey_b64: &str) -> Result<VerifyingKey, DaemonError> {
     let bytes = URL_SAFE_NO_PAD
         .decode(pubkey_b64.trim())
@@ -225,7 +229,6 @@ pub fn decode_verifying_key_b64url(pubkey_b64: &str) -> Result<VerifyingKey, Dae
         .map_err(|e| DaemonError::Crypto(format!("invalid Ed25519 public key: {e}")))
 }
 
-/// Verifies an Ed25519 unpadded base64url signature against `verifying_key`.
 pub fn verify_ed25519_b64url(
     verifying_key: &VerifyingKey,
     message: &[u8],
@@ -241,7 +244,6 @@ pub fn verify_ed25519_b64url(
     Ok(verifying_key.verify(message, &sig).is_ok())
 }
 
-/// Verifies a domain-separated Relay authentication challenge signature.
 pub fn verify_relay_challenge_signature(
     verifying_key: &VerifyingKey,
     hub_origin: &str,
@@ -255,7 +257,6 @@ pub fn verify_relay_challenge_signature(
     verify_ed25519_b64url(verifying_key, payload.as_bytes(), sig_b64)
 }
 
-/// Verifies the first detached EdDSA JWS signature on an A2A v1.0.1 [`AgentCard`].
 pub fn verify_agent_card_signature(
     card: &AgentCard,
     verifying_key: &VerifyingKey,
@@ -278,8 +279,6 @@ pub fn verify_agent_card_signature(
     )
 }
 
-/// Verifies `alg == "EdDSA"`, RFC 3339 timestamps/expiry, and the Hub Ed25519 signature over
-/// a [`HubApprovalAttestation`].
 pub fn verify_hub_approval_attestation(
     att: &HubApprovalAttestation,
     hub_key: &VerifyingKey,
@@ -304,6 +303,41 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn load_or_generate_rejects_oversized_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys_dir = dir.path().join("keys");
+        ensure_private_dir(&keys_dir).unwrap();
+        let key_path = keys_dir.join("relay-ed25519.key");
+        let oversized = vec![b'A'; MAX_KEY_FILE_BYTES + 1];
+        write_private_bytes(&key_path, &oversized).unwrap();
+
+        let err = DeviceIdentity::load_or_generate(dir.path(), Channel::Dev).unwrap_err();
+        assert!(
+            matches!(err, DaemonError::SecurityViolation(ref msg) if msg.contains("exceeds maximum size")),
+            "expected SecurityViolation for oversized key file, got: {err:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_or_generate_rejects_symlink_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys_dir = dir.path().join("keys");
+        ensure_private_dir(&keys_dir).unwrap();
+        let target_path = dir.path().join("target-ed25519.key");
+        let encoded_seed = URL_SAFE_NO_PAD.encode([7u8; 32]);
+        write_private_bytes(&target_path, encoded_seed.as_bytes()).unwrap();
+        let key_path = keys_dir.join("relay-ed25519.key");
+        std::os::unix::fs::symlink(&target_path, &key_path).unwrap();
+
+        let err = DeviceIdentity::load_or_generate(dir.path(), Channel::Dev).unwrap_err();
+        assert!(
+            matches!(err, DaemonError::SecurityViolation(ref msg) if msg.contains("symlink")),
+            "expected SecurityViolation for symlink key file, got: {err:?}"
+        );
+    }
 
     #[test]
     fn agent_card_jws_signature_detects_tampering() {
@@ -342,7 +376,6 @@ mod tests {
         id.sign_agent_card(&mut card).unwrap();
         assert!(verify_agent_card_signature(&card, &id.verifying_key()).unwrap());
 
-        // Tamper with card name -> signature must fail!
         card.name = "Tampered".to_string();
         assert!(!verify_agent_card_signature(&card, &id.verifying_key()).unwrap());
     }
@@ -422,7 +455,6 @@ mod tests {
             expires_at: expires.clone(),
         };
 
-        // Replicate exact JS `animus-approval-attestation-v1\n${canonicalizeJson(payload)}`
         let js_payload_json = format!(
             r#"{{"approvalId":"{}","approverSub":"{}","decision":"{}","diffSha256":"{}","expiresAt":"{}","issuedAt":"{}","nonce":"{}","taskId":"{}"}}"#,
             payload.approval_id,
@@ -446,11 +478,9 @@ mod tests {
         assert_eq!(att.canonical_signing_bytes(), js_transcript.as_bytes());
         assert!(verify_hub_approval_attestation(&att, &hub_id.verifying_key()).unwrap());
 
-        // Wrong algorithm must fail verification
         att.alg = "ES256".to_string();
         assert!(!verify_hub_approval_attestation(&att, &hub_id.verifying_key()).unwrap());
 
-        // Expired timestamp must fail verification
         att.alg = "EdDSA".to_string();
         att.payload.expires_at = "2020-01-01T00:00:00.000Z".to_string();
         att.signature = hub_id.sign_b64url(&att.canonical_signing_bytes());
