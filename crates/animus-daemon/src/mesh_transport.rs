@@ -6,7 +6,8 @@ use animus_protocol::a2a::{
 };
 use animus_protocol::daemon_api::MeshSessionControlRequest;
 use animus_protocol::{
-    GenUiCard, MeshDispatchRequest, MeshDispatchResponse, MeshDispatchStatus, MeshHostSummary,
+    AcpProviderKind, GenUiCard, MeshDispatchRequest, MeshDispatchResponse, MeshDispatchStatus,
+    MeshHostSummary,
 };
 use tokio::sync::{mpsc, Semaphore};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -24,10 +25,26 @@ pub const MAX_CONCURRENT_RELAY_DISPATCHES: usize = 32;
 pub const MAX_RELAY_HOSTS_PER_FRAME: usize = 128;
 
 static RELAY_DISPATCH_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static DIRECT_PEER_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
 fn relay_dispatch_semaphore() -> &'static Arc<Semaphore> {
     RELAY_DISPATCH_SEMAPHORE
         .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_RELAY_DISPATCHES)))
+}
+
+fn direct_peer_http_client() -> Result<&'static reqwest::Client, DaemonError> {
+    DIRECT_PEER_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(RELAY_DISPATCH_TIMEOUT_SECS))
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .build()
+                .map_err(|e| format!("mesh HTTP client error: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| DaemonError::Internal(e.clone()))
 }
 
 fn send_relay_mesh_frame(
@@ -39,6 +56,22 @@ fn send_relay_mesh_frame(
             let _ = outbound_tx.send(WsMessage::Text(text.into()));
         }
     }
+}
+
+fn relay_dispatch_result_frame(
+    dispatch_id: &str,
+    stream_id: Option<&str>,
+    response: Option<&MeshDispatchResponse>,
+    error: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "v": 1,
+        "type": "mesh.dispatch.result",
+        "dispatchId": dispatch_id,
+        "streamId": stream_id,
+        "response": response,
+        "error": error,
+    })
 }
 
 pub async fn try_handle_relay_mesh_frame(
@@ -65,16 +98,15 @@ pub async fn try_handle_relay_mesh_frame(
                 .map(ToString::to_string);
 
             let Ok(permit) = Arc::clone(relay_dispatch_semaphore()).try_acquire_owned() else {
-                let payload = serde_json::json!({
-                    "v": 1,
-                    "type": "mesh.dispatch.result",
-                    "dispatchId": dispatch_id,
-                    "streamId": stream_id,
-                    "response": null,
-                    "error": format!(
-                        "relay mesh dispatch overloaded: concurrent limit ({MAX_CONCURRENT_RELAY_DISPATCHES}) reached"
-                    ),
-                });
+                let err = format!(
+                    "relay mesh dispatch overloaded: concurrent limit ({MAX_CONCURRENT_RELAY_DISPATCHES}) reached"
+                );
+                let payload = relay_dispatch_result_frame(
+                    &dispatch_id,
+                    stream_id.as_deref(),
+                    None,
+                    Some(&err),
+                );
                 send_relay_mesh_frame(outbound_tx, &payload);
                 return true;
             };
@@ -94,33 +126,27 @@ pub async fn try_handle_relay_mesh_frame(
                         match dispatch_local_mesh(&state_cloned, req, is_control).await {
                             Ok(mut resp) => {
                                 resp.dispatch_id = dispatch_id.clone();
-                                serde_json::json!({
-                                    "v": 1,
-                                    "type": "mesh.dispatch.result",
-                                    "dispatchId": dispatch_id,
-                                    "streamId": stream_id,
-                                    "response": resp,
-                                    "error": null,
-                                })
+                                relay_dispatch_result_frame(
+                                    &dispatch_id,
+                                    stream_id.as_deref(),
+                                    Some(&resp),
+                                    None,
+                                )
                             }
-                            Err(err) => serde_json::json!({
-                                "v": 1,
-                                "type": "mesh.dispatch.result",
-                                "dispatchId": dispatch_id,
-                                "streamId": stream_id,
-                                "response": null,
-                                "error": err.to_string(),
-                            }),
+                            Err(err) => relay_dispatch_result_frame(
+                                &dispatch_id,
+                                stream_id.as_deref(),
+                                None,
+                                Some(&err.to_string()),
+                            ),
                         }
                     }
-                    Err(err) => serde_json::json!({
-                        "v": 1,
-                        "type": "mesh.dispatch.result",
-                        "dispatchId": dispatch_id,
-                        "streamId": stream_id,
-                        "response": null,
-                        "error": format!("invalid mesh dispatch payload: {err}"),
-                    }),
+                    Err(err) => relay_dispatch_result_frame(
+                        &dispatch_id,
+                        stream_id.as_deref(),
+                        None,
+                        Some(&format!("invalid mesh dispatch payload: {err}")),
+                    ),
                 };
                 send_relay_mesh_frame(&tx, &payload);
             });
@@ -134,6 +160,21 @@ pub async fn try_handle_relay_mesh_frame(
                     {
                         let _ = state.mesh.resolve_relay_dispatch(dispatch_id, resp).await;
                     }
+                } else if let Some(err_str) = val.get("error").and_then(serde_json::Value::as_str) {
+                    let failed = MeshDispatchResponse {
+                        dispatch_id: dispatch_id.to_string(),
+                        host_id: String::new(),
+                        agent_id: String::new(),
+                        provider: AcpProviderKind::Antigravity,
+                        session_id: String::new(),
+                        task_id: None,
+                        status: MeshDispatchStatus::Failed,
+                        reply: None,
+                        genui_cards: Vec::new(),
+                        error: Some(err_str.to_string()),
+                        latency_ms: 0,
+                    };
+                    let _ = state.mesh.resolve_relay_dispatch(dispatch_id, failed).await;
                 }
             }
             true
@@ -175,26 +216,11 @@ pub async fn dispatch_direct_a2a_peer(
                 peer.host_id
             ))
         })?;
-    validate_outbound_http_url(endpoint)?;
 
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(RELAY_DISPATCH_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .build()
-        .map_err(|e| DaemonError::Internal(format!("mesh HTTP client error: {e}")))?;
-
-    let (target_url, body_json) = if is_session_control {
+    let (target_url, raw_body) = if is_session_control {
         let sid = req.session_id.as_deref().unwrap_or("default");
         validate_mesh_path_segment("host_id", &peer.host_id)?;
         validate_mesh_path_segment("session_id", sid)?;
-        let url = format!(
-            "{endpoint}/api/v1/mesh/sessions/{}/{}/{}",
-            peer.host_id,
-            sid,
-            req.action.as_str()
-        );
         let ctrl = MeshSessionControlRequest {
             target_provider: Some(req.target_provider),
             target_agent_id: req.target_agent_id.clone(),
@@ -202,15 +228,22 @@ pub async fn dispatch_direct_a2a_peer(
             cwd: req.cwd.clone(),
             metadata: req.metadata.clone(),
         };
-        (url, serde_json::to_value(ctrl)?)
+        (
+            format!(
+                "{endpoint}/api/v1/mesh/sessions/{}/{}/{}",
+                peer.host_id,
+                sid,
+                req.action.as_str()
+            ),
+            serde_json::to_vec(&ctrl)?,
+        )
     } else {
         (
             format!("{endpoint}/api/v1/mesh/dispatch"),
-            serde_json::to_value(req)?,
+            serde_json::to_vec(req)?,
         )
     };
     let validated_target = validate_outbound_http_url(&target_url)?;
-    let raw_body = serde_json::to_vec(&body_json)?;
     let peer_jwt = state.identity.sign_a2a_bearer_jwt(
         &state.harness_id,
         validated_target.as_str(),
@@ -218,7 +251,7 @@ pub async fn dispatch_direct_a2a_peer(
         60,
     )?;
 
-    let mut builder = http
+    let mut builder = direct_peer_http_client()?
         .post(validated_target)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {peer_jwt}"))
@@ -259,6 +292,13 @@ pub async fn dispatch_direct_a2a_peer(
     }
 }
 
+fn first_text_part(parts: &[Part]) -> Option<String> {
+    parts.iter().find_map(|p| match &p.content {
+        PartContent::Text(t) => Some(t.clone()),
+        _ => None,
+    })
+}
+
 async fn fallback_a2a_send_message(
     state: &Arc<DaemonState>,
     peer: &MeshHostSummary,
@@ -287,41 +327,27 @@ async fn fallback_a2a_send_message(
         metadata: None,
     };
 
-    let outcome = client.send_message_http(endpoint, &send_req).await?;
-    let (task_id, reply, cards) = match outcome {
+    let (task_id, reply, cards) = match client.send_message_http(endpoint, &send_req).await? {
         SendMessageResponse::Task(task) => {
             let reply_text = task
                 .status
                 .message
                 .as_ref()
-                .and_then(|m| {
-                    m.parts.iter().find_map(|p| match &p.content {
-                        PartContent::Text(t) => Some(t.clone()),
-                        _ => None,
-                    })
-                })
+                .and_then(|m| first_text_part(&m.parts))
                 .unwrap_or_else(|| format!("A2A task {} completed", task.id));
-            let mut extracted_cards = Vec::new();
-            for art in &task.artifacts {
-                for part in &art.parts {
-                    if let PartContent::Data(val) = &part.content {
-                        if let Ok(card) = serde_json::from_value::<GenUiCard>(val.clone()) {
-                            extracted_cards.push(card);
-                        }
-                    }
-                }
-            }
-            (Some(task.id), reply_text, extracted_cards)
-        }
-        SendMessageResponse::Message(msg) => {
-            let reply_text = msg
-                .parts
+            let cards = task
+                .artifacts
                 .iter()
-                .find_map(|p| match &p.content {
-                    PartContent::Text(t) => Some(t.clone()),
+                .flat_map(|a| a.parts.iter())
+                .filter_map(|p| match &p.content {
+                    PartContent::Data(val) => serde_json::from_value::<GenUiCard>(val.clone()).ok(),
                     _ => None,
                 })
-                .unwrap_or_default();
+                .collect();
+            (Some(task.id), reply_text, cards)
+        }
+        SendMessageResponse::Message(msg) => {
+            let reply_text = first_text_part(&msg.parts).unwrap_or_default();
             (msg.task_id, reply_text, Vec::new())
         }
     };
@@ -350,8 +376,7 @@ async fn fallback_a2a_send_message(
 fn validate_mesh_path_segment(label: &str, value: &str) -> Result<(), DaemonError> {
     if value.is_empty()
         || value.len() > 128
-        || value == "."
-        || value == ".."
+        || matches!(value, "." | "..")
         || value.contains("..")
         || !value
             .bytes()
@@ -878,5 +903,52 @@ mod tests {
 
         srv_a.shutdown().await;
         srv_b.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn relay_dispatch_result_error_frame_unblocks_pending_waiter() {
+        let (_dir, state) = build_test_state();
+        let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
+        state.mesh.attach_relay_sender(ws_tx.clone()).await;
+
+        let req = MeshDispatchRequest {
+            target_host_id: "remote-err-host".to_string(),
+            target_provider: animus_protocol::AcpProviderKind::Custom,
+            target_agent_id: None,
+            session_id: None,
+            action: animus_protocol::MeshControlAction::Prompt,
+            prompt: Some("ping".to_string()),
+            cwd: None,
+            metadata: std::collections::BTreeMap::new(),
+        };
+        let state_bg = Arc::clone(&state);
+        let waiter = tokio::spawn(async move {
+            state_bg
+                .mesh
+                .forward_via_relay(&req, "disp-err-unblock", "mesh.dispatch", None)
+                .await
+        });
+
+        let _outbound = tokio::time::timeout(Duration::from_secs(2), ws_rx.recv())
+            .await
+            .expect("outbound frame")
+            .expect("some frame");
+
+        let err_frame = serde_json::json!({
+            "v": 1,
+            "type": "mesh.dispatch.result",
+            "dispatchId": "disp-err-unblock",
+            "response": null,
+            "error": "remote peer overloaded"
+        });
+        assert!(try_handle_relay_mesh_frame(&state, &err_frame, &ws_tx).await);
+
+        let resp = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("waiter should unblock immediately")
+            .expect("join ok")
+            .expect("resolved response");
+        assert_eq!(resp.status, MeshDispatchStatus::Failed);
+        assert_eq!(resp.error.as_deref(), Some("remote peer overloaded"));
     }
 }

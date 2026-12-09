@@ -1,11 +1,3 @@
-//! Layer 1 hot working attention frame compiler (`<= 3072` byte ceiling, KV-cache-stable
-//! SHA-256 `prefix_hash` ordering) and gated federated memory writeback helpers.
-//!
-//! Legacy Layer 2 (`CausalGraphStore` / `causal-graph.json` + 14-day Ebbinghaus decay) and
-//! Layer 3 (`SkillIndexStore` / `skill-index.json`) local persistence have been retired in
-//! favor of the hot-swappable [`crate::memory::MemoryProvider`] SPI and zero-dependency
-//! [`crate::memory::SessionFrameProvider`] fallback.
-
 mod compiler;
 
 use std::sync::Arc;
@@ -26,19 +18,15 @@ use crate::secret_proxy::SecretStore;
 
 pub use compiler::{
     build_active_goal_slot, build_causal_rule_slot, build_identity_slot, build_skill_pointer_slot,
-    compile_attention_frame, render_attention_frame_text,
+    compile_attention_frame, render_attention_frame_text, render_static_prefix_text,
 };
 
-/// Minimum utility score required for a non-invariant edge to promote into federated memory.
 pub const DEFAULT_FEDERATED_MIN_UTILITY: f64 = 0.50;
 
-/// Returns `true` when `edge` represents a high-value invariant (`prevented_failures >= 3`
-/// or `utility_score >= 0.85`).
 pub fn is_protected_invariant(edge: &CausalMemoryEdge) -> bool {
     edge.prevented_failures >= 3 || (edge.utility_score.is_finite() && edge.utility_score >= 0.85)
 }
 
-/// Validated federated memory writeback payload derived from a [`CausalMemoryEdge`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FederatedPromotionPayload {
@@ -49,8 +37,6 @@ pub struct FederatedPromotionPayload {
     pub promoted_at: String,
 }
 
-/// Validates and constructs a [`FederatedPromotionPayload`] from `edge` without mutating
-/// external stores or hardcoding any external endpoints, IPs, ports, or accounts.
 pub fn build_federated_payload(
     edge: &CausalMemoryEdge,
     memory_cfg: &MemoryConfig,
@@ -110,7 +96,7 @@ pub fn build_federated_payload(
         return Err(CoreError::MemoryError(reason));
     }
 
-    let target_provider_ids: Vec<String> = memory_cfg
+    let target_provider_ids = memory_cfg
         .providers
         .iter()
         .filter(|p| !p.read_only)
@@ -126,7 +112,6 @@ pub fn build_federated_payload(
     })
 }
 
-/// Dispatches a validated [`FederatedPromotionPayload`] through the configured [`MemoryRouter`].
 pub async fn dispatch_federated_promotion(
     payload: &FederatedPromotionPayload,
     memory_cfg: &MemoryConfig,
@@ -139,8 +124,6 @@ pub async fn dispatch_federated_promotion(
     router.assert_learning(&payload.write_candidate).await
 }
 
-/// Builds the [`MemoryGraphResponse`] DTO shared by `GET /api/v1/memory/graph` and CLI
-/// using in-memory skill pointers (zero local `causal-graph.json` or `skill-index.json`).
 pub fn build_memory_graph_response(skills: Vec<SkillIndexEntry>) -> MemoryGraphResponse {
     MemoryGraphResponse {
         edges: Vec::new(),
@@ -151,8 +134,6 @@ pub fn build_memory_graph_response(skills: Vec<SkillIndexEntry>) -> MemoryGraphR
     }
 }
 
-/// Compiles a Layer 1 [`AiMemoryFrame`] from identity invariants, optional active goal,
-/// optional in-memory skill pointers, and extra dynamic slots under a strict byte budget.
 pub fn compile_session_frame(
     identity_slots: Vec<AttentionFrameSlot>,
     active_goal: Option<&str>,
@@ -160,9 +141,7 @@ pub fn compile_session_frame(
     extra_dynamic_slots: Vec<AttentionFrameSlot>,
     max_bytes: usize,
 ) -> Result<AiMemoryFrame, CoreError> {
-    let mut candidates = Vec::new();
-    candidates.extend(identity_slots);
-
+    let mut candidates = identity_slots;
     if let Some(goal) = active_goal.filter(|g| !g.trim().is_empty()) {
         candidates.push(build_active_goal_slot(
             "slot-active-goal",
@@ -172,7 +151,13 @@ pub fn compile_session_frame(
         ));
     }
 
-    for (idx, skill) in skills.iter().take(4).enumerate() {
+    let mut ordered_skills: Vec<&SkillIndexEntry> = skills.iter().collect();
+    ordered_skills.sort_by(|a, b| {
+        a.skill_id
+            .cmp(&b.skill_id)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    for (idx, skill) in ordered_skills.into_iter().take(4).enumerate() {
         let prio = 60u8.saturating_sub(u8::try_from(idx.min(10)).unwrap_or(10));
         candidates.push(build_skill_pointer_slot(skill, prio));
     }
@@ -313,5 +298,88 @@ mod tests {
         .unwrap();
         assert_eq!(payload.edge_id, "e-good");
         assert_eq!(payload.target_provider_ids, vec!["nmem".to_string()]);
+    }
+
+    #[test]
+    fn static_prefix_rendering_and_skill_ordering_are_kv_cache_invariant() {
+        let s1 = SkillIndexEntry {
+            skill_id: "skill-b".to_string(),
+            name: "beta".to_string(),
+            l0_summary: "Beta summary".to_string(),
+            l1_outline: None,
+            l2_uri: None,
+            tier_loaded: 0,
+            usage_count: 2,
+            triggers: Vec::new(),
+        };
+        let s2 = SkillIndexEntry {
+            skill_id: "skill-a".to_string(),
+            name: "alpha".to_string(),
+            l0_summary: "Alpha summary".to_string(),
+            l1_outline: None,
+            l2_uri: None,
+            tier_loaded: 0,
+            usage_count: 2,
+            triggers: Vec::new(),
+        };
+        let id = build_identity_slot("id-kv", "Deterministic static prefix", 100, None);
+        let dyn_1 = AttentionFrameSlot {
+            slot_id: "dyn-1".to_string(),
+            kind: MemorySlotKind::RecentOutcome,
+            priority: 40,
+            utility_score: 0.5,
+            byte_len: 0,
+            stable_prefix: false,
+            content: "turn 1 dynamic output".to_string(),
+            source_ref: None,
+        };
+        let dyn_2 = AttentionFrameSlot {
+            slot_id: "dyn-2".to_string(),
+            kind: MemorySlotKind::RecentOutcome,
+            priority: 40,
+            utility_score: 0.5,
+            byte_len: 0,
+            stable_prefix: false,
+            content: "turn 2 totally different output".to_string(),
+            source_ref: None,
+        };
+
+        let frame_a = compile_session_frame(
+            vec![id.clone()],
+            Some("Kernel K2"),
+            &[s1.clone(), s2.clone()],
+            vec![dyn_1],
+            DEFAULT_AI_MEMORY_FRAME_MAX_BYTES,
+        )
+        .unwrap();
+        let frame_b = compile_session_frame(
+            vec![id],
+            Some("Kernel K2"),
+            &[s2, s1],
+            vec![dyn_2],
+            DEFAULT_AI_MEMORY_FRAME_MAX_BYTES,
+        )
+        .unwrap();
+
+        assert_eq!(frame_a.prefix_hash, frame_b.prefix_hash);
+        assert_eq!(
+            render_static_prefix_text(&frame_a),
+            render_static_prefix_text(&frame_b)
+        );
+        assert!(!render_static_prefix_text(&frame_a).contains("DYNAMIC"));
+        let skill_ids_a: Vec<&str> = frame_a
+            .slots
+            .iter()
+            .filter(|s| s.kind == MemorySlotKind::SkillPointer)
+            .map(|s| s.slot_id.as_str())
+            .collect();
+        let skill_ids_b: Vec<&str> = frame_b
+            .slots
+            .iter()
+            .filter(|s| s.kind == MemorySlotKind::SkillPointer)
+            .map(|s| s.slot_id.as_str())
+            .collect();
+        assert_eq!(skill_ids_a, vec!["skill-skill-a", "skill-skill-b"]);
+        assert_eq!(skill_ids_a, skill_ids_b);
     }
 }

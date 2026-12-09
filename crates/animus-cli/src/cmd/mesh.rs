@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 
-use crate::cmd::daemon_client::DaemonControlClient;
+use crate::cmd::daemon_client::{read_bounded_http_body, DaemonControlClient};
 
 const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
 const MAX_PEER_PING_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -90,13 +90,7 @@ pub enum MeshCommand {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StaticPeerEntry {
-    pub id: String,
-    pub endpoint: String,
-    pub pubkey_b64: String,
-    pub capabilities: Vec<String>,
-}
+pub type StaticPeerEntry = animus_protocol::config::StaticPeerConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,6 +131,15 @@ pub struct PeerPingOutput {
     pub signature_verified: Option<bool>,
 }
 
+fn print_json_or<T: Serialize>(json: bool, value: &T, render: impl FnOnce(&T)) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(value)?);
+    } else {
+        render(value);
+    }
+    Ok(())
+}
+
 pub async fn run(spec: &ChannelSpec, action: MeshCommand, json: bool) -> Result<()> {
     if let MeshCommand::Peer { action: peer_cmd } = action {
         return run_peer_command(spec, peer_cmd, json).await;
@@ -145,17 +148,15 @@ pub async fn run(spec: &ChannelSpec, action: MeshCommand, json: bool) -> Result<
     match action {
         MeshCommand::Hosts => {
             let resp: MeshHostsResponse = client.get_json("/api/v1/mesh/hosts").await?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else {
+            print_json_or(json, &resp, |r| {
                 println!(
                     "Animus Mesh Hosts (local={}, online={}/{}, total_agents={}):",
-                    resp.local_host_id,
-                    resp.online_hosts,
-                    resp.hosts.len(),
-                    resp.total_agents
+                    r.local_host_id,
+                    r.online_hosts,
+                    r.hosts.len(),
+                    r.total_agents
                 );
-                for h in &resp.hosts {
+                for h in &r.hosts {
                     println!(
                         "  {} ({}) [{:?}, {}] online={} agents={} sessions={}",
                         h.host_id,
@@ -167,27 +168,21 @@ pub async fn run(spec: &ChannelSpec, action: MeshCommand, json: bool) -> Result<
                         h.active_session_count
                     );
                 }
-            }
+            })
         }
         MeshCommand::Agents { host_id } => {
             let resp: MeshAgentsResponse = client
                 .get_json(&format!("/api/v1/mesh/hosts/{host_id}/agents"))
                 .await?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else {
-                println!(
-                    "ACP Agents on host '{}' ({}):",
-                    resp.host_id,
-                    resp.agents.len()
-                );
-                for a in &resp.agents {
+            print_json_or(json, &resp, |r| {
+                println!("ACP Agents on host '{}' ({}):", r.host_id, r.agents.len());
+                for a in &r.agents {
                     println!(
                         "  {} [{}] status={:?} available={} sessions={} v{}",
                         a.agent_id, a.provider, a.status, a.available, a.active_sessions, a.version
                     );
                 }
-            }
+            })
         }
         MeshCommand::Dispatch(args) => {
             let req = MeshDispatchRequest {
@@ -202,75 +197,67 @@ pub async fn run(spec: &ChannelSpec, action: MeshCommand, json: bool) -> Result<
             };
             let resp: MeshDispatchResponse =
                 client.post_json("/api/v1/mesh/dispatch", &req).await?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else {
+            print_json_or(json, &resp, |r| {
                 println!(
                     "Dispatch {} -> host={} agent={} ({}) session={} status={:?} ({}ms)",
-                    resp.dispatch_id,
-                    resp.host_id,
-                    resp.agent_id,
-                    resp.provider,
-                    resp.session_id,
-                    resp.status,
-                    resp.latency_ms
+                    r.dispatch_id,
+                    r.host_id,
+                    r.agent_id,
+                    r.provider,
+                    r.session_id,
+                    r.status,
+                    r.latency_ms
                 );
-                if let Some(ref reply) = resp.reply {
+                if let Some(ref reply) = r.reply {
                     println!("{reply}");
                 }
-                if let Some(ref err) = resp.error {
+                if let Some(ref err) = r.error {
                     println!("ERROR: {err}");
                 }
-            }
+            })
         }
-        MeshCommand::Peer { .. } => {}
+        MeshCommand::Peer { .. } => Ok(()),
     }
-    Ok(())
 }
 
 async fn run_peer_command(spec: &ChannelSpec, action: PeerCommand, json: bool) -> Result<()> {
     match action {
         PeerCommand::Pair(args) => {
             let out = build_peer_pair_output(spec, args.endpoint.as_deref())?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&out)?);
-            } else {
+            print_json_or(json, &out, |o| {
                 println!(
                     "Local Peer Pairing Credentials (public-only):\n  id: {}\n  pubkey_b64: {}\n  fingerprint: {}\n  endpoint: {}\n  add: {}",
-                    out.id, out.pubkey_b64, out.fingerprint, out.endpoint, out.add_command
+                    o.id, o.pubkey_b64, o.fingerprint, o.endpoint, o.add_command
                 );
-            }
+            })
         }
         PeerCommand::Add(args) => {
-            let e = add_static_peer_to_profile(spec, &args)?;
-            let out = to_list_entry(e);
-            if json {
-                println!("{}", serde_json::to_string_pretty(&out)?);
-            } else {
+            let out = to_list_entry(add_static_peer_to_profile(spec, &args)?);
+            print_json_or(json, &out, |o| {
                 println!(
                     "Saved static peer '{}' -> {} [{}] (fp={})",
-                    out.id,
-                    out.endpoint,
-                    out.capabilities.join(","),
-                    short_fp(&out.fingerprint)
+                    o.id,
+                    o.endpoint,
+                    o.capabilities.join(","),
+                    short_fp(&o.fingerprint)
                 );
-            }
+            })
         }
         PeerCommand::List => {
-            let entries: Vec<PeerListEntryOutput> = list_static_peers(spec)?
+            let entries: Vec<_> = list_static_peers(spec)?
                 .into_iter()
                 .map(to_list_entry)
                 .collect();
-            if json {
-                println!("{}", serde_json::to_string_pretty(&entries)?);
-            } else if entries.is_empty() {
-                println!(
-                    "No static peers configured in {}",
-                    spec.config_file.display()
-                );
-            } else {
-                println!("Configured Static Peers ({}):", entries.len());
-                for p in &entries {
+            print_json_or(json, &entries, |list| {
+                if list.is_empty() {
+                    println!(
+                        "No static peers configured in {}",
+                        spec.config_file.display()
+                    );
+                    return;
+                }
+                println!("Configured Static Peers ({}):", list.len());
+                for p in list {
                     println!(
                         "  {} -> {} caps=[{}] fp={}",
                         p.id,
@@ -279,36 +266,33 @@ async fn run_peer_command(spec: &ChannelSpec, action: PeerCommand, json: bool) -
                         short_fp(&p.fingerprint)
                     );
                 }
-            }
+            })
         }
         PeerCommand::Ping(args) => {
             let out = ping_peer(spec, &args).await?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&out)?);
-            } else {
-                let sig = match out.signature_verified {
+            print_json_or(json, &out, |o| {
+                let sig = match o.signature_verified {
                     Some(true) => "verified",
                     Some(false) => "MISMATCH",
                     None => "unpinned",
                 };
                 println!(
                     "Peer '{}' ({}) reachable={} rtt={}ms http={} probe={} sig={} fp={}",
-                    out.target,
-                    out.endpoint,
-                    out.reachable,
-                    out.rtt_ms,
-                    out.http_status,
-                    out.probe_path,
+                    o.target,
+                    o.endpoint,
+                    o.reachable,
+                    o.rtt_ms,
+                    o.http_status,
+                    o.probe_path,
                     sig,
-                    out.expected_fingerprint
+                    o.expected_fingerprint
                         .as_deref()
                         .map(short_fp)
                         .unwrap_or("-")
                 );
-            }
+            })
         }
     }
-    Ok(())
 }
 
 fn to_list_entry(p: StaticPeerEntry) -> PeerListEntryOutput {
@@ -360,11 +344,13 @@ pub fn add_static_peer_to_profile(
         pubkey_b64: validate_peer_pubkey(&args.pubkey)?.0,
         capabilities: parse_capabilities(&args.capabilities)?,
     };
-    reject_symlink_path(&spec.config_file)?;
-    if !spec.config_file.exists() {
-        init_profile(spec, false)?;
-    }
-    let existing = read_bounded_config_text(&spec.config_file)?;
+    let existing = match read_bounded_config_text(&spec.config_file)? {
+        Some(raw) => raw,
+        None => {
+            init_profile(spec, false)?;
+            read_bounded_config_text(&spec.config_file)?.unwrap_or_default()
+        }
+    };
     let updated = upsert_peer_in_toml(&existing, &entry)?;
     ProfileConfig::parse_toml(&updated)
         .context("updated config.toml failed ProfileConfig validation")?;
@@ -373,23 +359,19 @@ pub fn add_static_peer_to_profile(
 }
 
 pub fn list_static_peers(spec: &ChannelSpec) -> Result<Vec<StaticPeerEntry>> {
-    reject_symlink_path(&spec.config_file)?;
-    if !spec.config_file.exists() {
+    let Some(raw) = read_bounded_config_text(&spec.config_file)? else {
         return Ok(Vec::new());
-    }
-    Ok(parse_peers_from_toml(&read_bounded_config_text(
-        &spec.config_file,
-    )?))
+    };
+    Ok(ProfileConfig::parse_toml(&raw)
+        .map(|c| c.peers)
+        .unwrap_or_default())
 }
 
 pub async fn ping_peer(spec: &ChannelSpec, args: &PeerPingArgs) -> Result<PeerPingOutput> {
     let peers = list_static_peers(spec)?;
-    let matched = peers.iter().find(|p| p.id == args.target.trim());
-    let endpoint = validate_peer_endpoint(
-        matched
-            .map(|p| p.endpoint.as_str())
-            .unwrap_or_else(|| args.target.trim()),
-    )?;
+    let target = args.target.trim();
+    let matched = peers.iter().find(|p| p.id == target);
+    let endpoint = validate_peer_endpoint(matched.map_or(target, |p| p.endpoint.as_str()))?;
     let expected_vk = match args
         .pubkey
         .as_deref()
@@ -403,7 +385,6 @@ pub async fn ping_peer(spec: &ChannelSpec, args: &PeerPingArgs) -> Result<PeerPi
         }
         None => None,
     };
-
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(PEER_PING_CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(PEER_PING_REQUEST_TIMEOUT_SECS))
@@ -411,7 +392,18 @@ pub async fn ping_peer(spec: &ChannelSpec, args: &PeerPingArgs) -> Result<PeerPi
         .no_proxy()
         .build()
         .context("failed to build peer ping HTTP client")?;
-
+    let mut out = PeerPingOutput {
+        target: args.target.clone(),
+        endpoint: endpoint.clone(),
+        reachable: false,
+        rtt_ms: 0,
+        probe_path: AGENT_CARD_WELL_KNOWN_PATH.to_string(),
+        http_status: 0,
+        agent_name: None,
+        agent_version: None,
+        expected_fingerprint: expected_vk.as_ref().map(|(_, fp)| fp.clone()),
+        signature_verified: None,
+    };
     let started = Instant::now();
     if let Ok(resp) = client
         .get(format!("{endpoint}{AGENT_CARD_WELL_KNOWN_PATH}"))
@@ -420,95 +412,63 @@ pub async fn ping_peer(spec: &ChannelSpec, args: &PeerPingArgs) -> Result<PeerPi
         .await
     {
         let status = resp.status();
-        let bytes = read_bounded_peer_body(resp, MAX_PEER_PING_RESPONSE_BYTES).await?;
+        let bytes = read_bounded_http_body(resp, MAX_PEER_PING_RESPONSE_BYTES).await?;
         if status.is_success() {
             if let Ok(card) = serde_json::from_slice::<AgentCard>(&bytes) {
-                let (expected_fingerprint, signature_verified) = match &expected_vk {
-                    Some((vk, fp)) => (
-                        Some(fp.clone()),
-                        Some(verify_agent_card_signature(&card, vk).unwrap_or(false)),
-                    ),
-                    None => (None, None),
-                };
-                return Ok(PeerPingOutput {
-                    target: args.target.clone(),
-                    endpoint,
-                    reachable: true,
-                    rtt_ms: started.elapsed().as_millis() as u64,
-                    probe_path: AGENT_CARD_WELL_KNOWN_PATH.to_string(),
-                    http_status: status.as_u16(),
-                    agent_name: Some(card.name),
-                    agent_version: Some(card.version),
-                    expected_fingerprint,
-                    signature_verified,
-                });
+                out.reachable = true;
+                out.rtt_ms = started.elapsed().as_millis() as u64;
+                out.http_status = status.as_u16();
+                out.signature_verified = expected_vk
+                    .as_ref()
+                    .map(|(vk, _)| verify_agent_card_signature(&card, vk).unwrap_or(false));
+                out.agent_name = Some(card.name);
+                out.agent_version = Some(card.version);
+                return Ok(out);
             }
         }
     }
-
-    let health_started = Instant::now();
-    let health_resp = client
+    let started = Instant::now();
+    let resp = client
         .get(format!("{endpoint}/healthz"))
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
         .await
         .with_context(|| format!("peer '{endpoint}' unreachable"))?;
-    let status = health_resp.status();
-    let _ = read_bounded_peer_body(health_resp, MAX_PEER_PING_RESPONSE_BYTES).await?;
-    Ok(PeerPingOutput {
-        target: args.target.clone(),
-        endpoint,
-        reachable: status.is_success(),
-        rtt_ms: health_started.elapsed().as_millis() as u64,
-        probe_path: "/healthz".to_string(),
-        http_status: status.as_u16(),
-        agent_name: None,
-        agent_version: None,
-        expected_fingerprint: expected_vk.map(|(_, fp)| fp),
-        signature_verified: None,
-    })
-}
-
-async fn read_bounded_peer_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
-    if resp
-        .content_length()
-        .is_some_and(|len| len > max_bytes as u64)
-    {
-        bail!("peer HTTP response exceeds maximum allowed size of {max_bytes} bytes");
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
-        if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            bail!("peer HTTP response exceeds maximum allowed size of {max_bytes} bytes");
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
+    let status = resp.status();
+    let _ = read_bounded_http_body(resp, MAX_PEER_PING_RESPONSE_BYTES).await?;
+    out.reachable = status.is_success();
+    out.rtt_ms = started.elapsed().as_millis() as u64;
+    out.probe_path = "/healthz".to_string();
+    out.http_status = status.as_u16();
+    Ok(out)
 }
 
 fn validate_peer_id(raw: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
-        bail!("peer id must be 1..=128 characters");
-    }
-    if !trimmed
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+    let t = raw.trim();
+    if t.is_empty()
+        || t.len() > 128
+        || !t
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
     {
-        bail!("peer id contains invalid characters");
+        bail!("invalid peer id '{t}'");
     }
-    Ok(trimmed.to_string())
+    Ok(t.to_string())
 }
 
-fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
-    ip.is_link_local() || ip.is_unspecified() || ip == Ipv4Addr::new(100, 100, 100, 200)
-}
-
-fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
-    ip.is_unspecified()
-        || (ip.segments()[0] & 0xffc0) == 0xfe80
-        || ip == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
-        || ip.to_ipv4_mapped().is_some_and(is_blocked_ipv4)
+fn is_blocked_ip(ip: IpAddr) -> bool {
+    let blocked_v4 = |v4: Ipv4Addr| {
+        v4.is_link_local() || v4.is_unspecified() || v4 == Ipv4Addr::new(100, 100, 100, 200)
+    };
+    match ip {
+        IpAddr::V4(v4) => blocked_v4(v4),
+        IpAddr::V6(v6) => {
+            v6.is_unspecified()
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+                || v6.to_ipv4_mapped().is_some_and(blocked_v4)
+        }
+    }
 }
 
 fn validate_peer_endpoint(raw: &str) -> Result<String> {
@@ -522,29 +482,16 @@ fn validate_peer_endpoint(raw: &str) -> Result<String> {
         .context("peer endpoint URL must include a host")?;
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if lower.is_empty()
-        || lower == "metadata.google.internal"
-        || lower == "metadata.goog"
-        || lower.ends_with(".metadata.google.internal")
-        || lower.ends_with(".metadata.goog")
+        || ["metadata.google.internal", "metadata.goog"]
+            .iter()
+            .any(|m| lower == *m || lower.ends_with(&format!(".{m}")))
     {
         bail!("blocked metadata or invalid peer host '{host}'");
     }
-    let is_loopback = if let Ok(v4) = lower.parse::<Ipv4Addr>() {
-        if is_blocked_ipv4(v4) {
-            bail!("blocked peer IP address '{v4}'");
-        }
-        v4 == Ipv4Addr::LOCALHOST
-    } else if let Ok(v6) = lower
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse::<Ipv6Addr>()
-    {
-        if is_blocked_ipv6(v6) {
-            bail!("blocked peer IP address '{v6}'");
-        }
-        v6 == Ipv6Addr::LOCALHOST
-    } else {
-        lower == "localhost"
+    let is_loopback = match lower.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
+        Ok(ip) if is_blocked_ip(ip) => bail!("blocked peer IP address '{ip}'"),
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => lower == "localhost",
     };
     match parsed.scheme() {
         "https" => Ok(trimmed.to_string()),
@@ -555,23 +502,23 @@ fn validate_peer_endpoint(raw: &str) -> Result<String> {
 }
 
 fn validate_peer_pubkey(raw: &str) -> Result<(String, String)> {
-    let trimmed = raw.trim();
-    let vk = decode_verifying_key_b64url(trimmed)
+    let t = raw.trim();
+    let vk = decode_verifying_key_b64url(t)
         .map_err(|e| anyhow::anyhow!("invalid Ed25519 peer pubkey_b64: {e}"))?;
-    Ok((trimmed.to_string(), sha256_hex(&vk.to_bytes())))
+    Ok((t.to_string(), sha256_hex(&vk.to_bytes())))
 }
 
 fn parse_capabilities(raw: &str) -> Result<Vec<String>> {
     let mut caps = Vec::new();
-    for part in raw.split(',') {
-        let cap = part.trim().to_ascii_lowercase();
-        if cap.is_empty() {
-            continue;
-        }
+    for cap in raw
+        .split(',')
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|c| !c.is_empty())
+    {
         if cap.len() > 64
             || !cap
                 .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
         {
             bail!("invalid peer capability '{cap}'");
         }
@@ -593,115 +540,41 @@ fn short_fp(fp: &str) -> &str {
     }
 }
 
-fn reject_symlink_path(path: &Path) -> Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => bail!("refusing symlink config path"),
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err.into()),
-    }
-}
-
-fn read_bounded_config_text(path: &Path) -> Result<String> {
-    let meta = fs::symlink_metadata(path)?;
+fn read_bounded_config_text(path: &Path) -> Result<Option<String>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        bail!("config path must be a regular file");
+        bail!("config path must be a regular non-symlink file");
     }
     if meta.len() > MAX_CONFIG_FILE_BYTES as u64 {
         bail!("config file exceeds {MAX_CONFIG_FILE_BYTES} byte limit");
     }
-    Ok(fs::read_to_string(path)?)
-}
-
-fn parse_peers_from_toml(raw: &str) -> Vec<StaticPeerEntry> {
-    let mut peers = Vec::new();
-    let mut in_peer = false;
-    let (mut id, mut endpoint, mut pubkey_b64) = (String::new(), String::new(), String::new());
-    let mut capabilities = Vec::new();
-
-    for raw_line in raw.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') {
-            if in_peer && !id.is_empty() && !endpoint.is_empty() && !pubkey_b64.is_empty() {
-                peers.push(StaticPeerEntry {
-                    id: std::mem::take(&mut id),
-                    endpoint: std::mem::take(&mut endpoint),
-                    pubkey_b64: std::mem::take(&mut pubkey_b64),
-                    capabilities: std::mem::take(&mut capabilities),
-                });
-            } else {
-                id.clear();
-                endpoint.clear();
-                pubkey_b64.clear();
-                capabilities.clear();
-            }
-            in_peer = line == "[[peers]]";
-            continue;
-        }
-        if !in_peer {
-            continue;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            match k.trim() {
-                "id" => {
-                    if let Some(s) = parse_toml_string(v) {
-                        id = s;
-                    }
-                }
-                "endpoint" => {
-                    if let Some(s) = parse_toml_string(v) {
-                        endpoint = s;
-                    }
-                }
-                "pubkey_b64" => {
-                    if let Some(s) = parse_toml_string(v) {
-                        pubkey_b64 = s;
-                    }
-                }
-                "capabilities" => {
-                    if let Ok(arr) = serde_json::from_str::<Vec<String>>(v.trim()) {
-                        capabilities = arr;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    if in_peer && !id.is_empty() && !endpoint.is_empty() && !pubkey_b64.is_empty() {
-        peers.push(StaticPeerEntry {
-            id,
-            endpoint,
-            pubkey_b64,
-            capabilities,
-        });
-    }
-    peers
+    Ok(Some(fs::read_to_string(path)?))
 }
 
 fn upsert_peer_in_toml(raw: &str, entry: &StaticPeerEntry) -> Result<String> {
-    let mut peers = parse_peers_from_toml(raw);
-    if let Some(existing) = peers.iter_mut().find(|p| p.id == entry.id) {
-        *existing = entry.clone();
-    } else {
-        peers.push(entry.clone());
+    let mut peers = ProfileConfig::parse_toml(raw)
+        .map(|c| c.peers)
+        .unwrap_or_default();
+    match peers.iter_mut().find(|p| p.id == entry.id) {
+        Some(existing) => *existing = entry.clone(),
+        None => peers.push(entry.clone()),
     }
-    let mut base_lines = Vec::new();
-    let mut skipping = false;
-    let mut in_section = false;
+    let (mut base_lines, mut skipping, mut in_section) = (Vec::new(), false, false);
     for raw_line in raw.lines() {
         let trimmed = raw_line.trim();
         if trimmed.starts_with('[') {
             in_section = true;
             skipping = trimmed == "[[peers]]";
         }
-        let is_root_peers_key = !in_section
+        let is_root_peers = !in_section
             && trimmed
                 .strip_prefix("peers")
-                .is_some_and(|rest| rest.trim_start().starts_with('='));
-        if !skipping && !is_root_peers_key {
+                .is_some_and(|r| r.trim_start().starts_with('='));
+        if !skipping && !is_root_peers {
             base_lines.push(raw_line);
         }
     }
@@ -723,19 +596,6 @@ fn upsert_peer_in_toml(raw: &str, entry: &StaticPeerEntry) -> Result<String> {
     }
     Ok(out)
 }
-
-fn parse_toml_string(val: &str) -> Option<String> {
-    let trimmed = val.trim();
-    if trimmed.starts_with('"') {
-        serde_json::from_str::<String>(trimmed).ok()
-    } else {
-        trimmed
-            .strip_prefix('\'')
-            .and_then(|s| s.strip_suffix('\''))
-            .map(ToString::to_string)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use animus_core::profile::{init_profile, read_permissions_mode, FILE_MODE_PRIVATE};

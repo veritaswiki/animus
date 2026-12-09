@@ -6,7 +6,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use animus_core::ai_memory::{
+    build_identity_slot, compile_session_frame, render_static_prefix_text,
+};
 use animus_core::mcp_gateway::McpGatewayRegistry;
+use animus_protocol::normalize_lexical_path;
 use animus_protocol::security::{truncate_utf8_bytes, DEFAULT_VARLOCK_PLACEHOLDER_PREFIX};
 use animus_protocol::{
     AcpPermissionPolicy, ApprovalLane, AttributionVerdict, DaemonStreamEvent, EvolutionProposal,
@@ -42,26 +46,83 @@ pub struct OpenAiCompatTurnOptions {
     pub permission_policy: Option<AcpPermissionPolicy>,
 }
 
+fn trim_non_empty(v: Option<&str>) -> Option<&str> {
+    v.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn chat_msg(role: &str, content: Option<String>) -> ChatMessage {
+    ChatMessage {
+        role: role.to_string(),
+        content,
+        tool_calls: None,
+        tool_call_id: None,
+    }
+}
+
 pub fn resolve_api_key(cfg: &OpenAiCompatConfig) -> Result<String, DaemonError> {
     if let Some(env_key) = env_non_empty(ENV_ANIMUS_OPENAI_API_KEY) {
         return Ok(env_key);
     }
-    let env_name = cfg.api_key_env.trim();
-    if !env_name.is_empty() {
-        if let Some(val) = env_non_empty(env_name) {
-            return Ok(val);
-        }
+    if let Some(val) = trim_non_empty(Some(&cfg.api_key_env)).and_then(env_non_empty) {
+        return Ok(val);
     }
     let raw = cfg.api_key.trim();
-    if raw.is_empty() {
-        return Ok(String::new());
-    }
     if raw.starts_with(DEFAULT_VARLOCK_PLACEHOLDER_PREFIX) {
         return Err(DaemonError::ServiceUnavailable(format!(
             "openai-compat api_key contains unresolved Varlock placeholder '{raw}'"
         )));
     }
     Ok(raw.to_string())
+}
+
+pub async fn build_deterministic_system_prompt(
+    state: &DaemonState,
+    session_id: &str,
+    cwd: &str,
+    route_system_prompt: Option<&str>,
+) -> (Option<String>, String) {
+    let norm_cwd = trim_non_empty(Some(cwd))
+        .map(|c| normalize_lexical_path(Path::new(c)).display().to_string())
+        .unwrap_or_default();
+    let handoff_goal = state
+        .sessions
+        .read()
+        .await
+        .get(session_id)
+        .and_then(|s| s.handoff_summary.clone());
+    let identity = build_identity_slot(
+        "id-kernel-k2",
+        format!("channel={} workspace={norm_cwd}", state.spec.channel),
+        100,
+        None,
+    );
+    let max_bytes = state.current_config().memory.always_on_max_bytes;
+    let (prefix_block, prefix_hash) = match compile_session_frame(
+        vec![identity],
+        handoff_goal.as_deref(),
+        &[],
+        Vec::new(),
+        max_bytes,
+    ) {
+        Ok(frame) => (render_static_prefix_text(&frame), frame.prefix_hash),
+        Err(_) => (String::new(), String::new()),
+    };
+    if !prefix_hash.is_empty() {
+        if let Some(sess) = state.sessions.write().await.get_mut(session_id) {
+            sess.context_prefix_hash = Some(prefix_hash.clone());
+        }
+    }
+    let trimmed_prefix = prefix_block.trim_end();
+    let combined = match (
+        trim_non_empty(route_system_prompt),
+        trimmed_prefix.is_empty(),
+    ) {
+        (Some(sys), false) => Some(format!("{sys}\n\n{trimmed_prefix}")),
+        (Some(sys), true) => Some(sys.to_string()),
+        (None, false) => Some(trimmed_prefix.to_string()),
+        (None, true) => None,
+    };
+    (combined, prefix_hash)
 }
 
 pub async fn execute_openai_compat_turn(
@@ -79,31 +140,15 @@ pub async fn execute_openai_compat_turn(
             "ACP provider 'openai-compat' is disabled in daemon config".to_string(),
         ));
     }
-
     let (session_tier, session_model, history_messages) =
         collect_session_context(state, session_id, turn).await;
-
-    let effective_tier = options
-        .model_tier
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(session_tier.as_deref());
-    let effective_model = options
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(session_model.as_deref());
-
     let route = openai_cfg
         .resolve_route(
-            effective_tier,
-            effective_model,
+            trim_non_empty(options.model_tier.as_deref()).or(session_tier.as_deref()),
+            trim_non_empty(options.model.as_deref()).or(session_model.as_deref()),
             options.reasoning_effort.as_deref(),
         )
         .map_err(|err| DaemonError::BadRequest(err.to_string()))?;
-
     let endpoint = build_completions_url(&route.base_url)?;
     let http_client = build_http_client(openai_cfg.timeout_ms)?;
     let api_key = resolve_api_key(openai_cfg)?;
@@ -143,7 +188,6 @@ pub async fn execute_openai_compat_turn(
         .write()
         .await
         .remove(session_id);
-
     result
 }
 
@@ -168,7 +212,6 @@ async fn run_tool_loop(
     let turn_id = format!("{session_id}:turn-{turn}");
     let route_label = format_route_label(route);
     let started = Instant::now();
-
     state.emit_thinking_delta(
         session_id.to_string(),
         turn_id.clone(),
@@ -177,22 +220,15 @@ async fn run_tool_loop(
         0,
     );
 
+    let (sys_prompt, _prefix_hash) =
+        build_deterministic_system_prompt(state, session_id, cwd, route.system_prompt.as_deref())
+            .await;
     let mut messages = Vec::new();
-    if let Some(sys) = route.system_prompt.as_deref() {
-        messages.push(ChatMessage {
-            role: "system".to_string(),
-            content: Some(sys.to_string()),
-            tool_calls: None,
-            tool_call_id: None,
-        });
+    if let Some(sys) = sys_prompt {
+        messages.push(chat_msg("system", Some(sys)));
     }
     messages.extend(history_messages);
-    messages.push(ChatMessage {
-        role: "user".to_string(),
-        content: Some(prompt_text.to_string()),
-        tool_calls: None,
-        tool_call_id: None,
-    });
+    messages.push(chat_msg("user", Some(prompt_text.to_string())));
 
     let workspace_path = Path::new(cwd);
     let tools_schema = if !cwd.trim().is_empty() && workspace_path.is_dir() {
@@ -202,8 +238,7 @@ async fn run_tool_loop(
     };
 
     let mut tracker = TurnStreamTracker::new(session_id.to_string(), turn);
-    let mut total_prompt_tokens: u64 = 0;
-    let mut total_completion_tokens: u64 = 0;
+    let (mut total_prompt_tokens, mut total_completion_tokens) = (0u64, 0u64);
     let mut final_text = String::new();
     let mut final_stop_reason = "end_turn".to_string();
     let mut final_text_streamed = false;
@@ -218,7 +253,6 @@ async fn run_tool_loop(
             reasoning_effort: route.reasoning_effort.clone(),
             stream: Some(true),
         };
-
         let outcome = send_chat_completion_stream(
             http_client,
             endpoint,
@@ -227,13 +261,11 @@ async fn run_tool_loop(
             max_response_bytes,
             cancel_rx,
             |ev| match ev {
-                StreamEvent::TextDelta(delta) => {
-                    state.emit_event(DaemonStreamEvent::TextDelta {
-                        session_id: session_id.to_string(),
-                        turn,
-                        delta,
-                    });
-                }
+                StreamEvent::TextDelta(delta) => state.emit_event(DaemonStreamEvent::TextDelta {
+                    session_id: session_id.to_string(),
+                    turn,
+                    delta,
+                }),
                 StreamEvent::ThinkingDelta(chunk) => {
                     tracker.on_thinking_chunk(state, Some(route_label.clone()), chunk);
                 }
@@ -246,24 +278,16 @@ async fn run_tool_loop(
             total_completion_tokens =
                 total_completion_tokens.saturating_add(usage.completion_tokens);
         }
-
         let Some(choice) = outcome.response.choices.into_iter().next() else {
             return Err(DaemonError::ServiceUnavailable(
                 "openai-compat returned empty choices array".to_string(),
             ));
         };
-
         if !outcome.streamed_thinking {
-            if let Some(reasoning) = choice
-                .message
-                .reasoning_content
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                tracker.on_thinking_chunk(state, Some(route_label.clone()), reasoning.to_string());
+            if let Some(r) = trim_non_empty(choice.message.reasoning_content.as_deref()) {
+                tracker.on_thinking_chunk(state, Some(route_label.clone()), r.to_string());
             }
         }
-
         let tool_calls = choice.message.tool_calls.unwrap_or_default();
         if !tool_calls.is_empty() && !tools_schema.is_empty() {
             messages.push(ChatMessage {
@@ -272,7 +296,6 @@ async fn run_tool_loop(
                 tool_calls: Some(tool_calls.clone()),
                 tool_call_id: None,
             });
-
             for tc in tool_calls {
                 let raw_input = serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
                     .unwrap_or_else(|_| serde_json::json!({ "raw": tc.function.arguments }));
@@ -284,7 +307,6 @@ async fn run_tool_loop(
                     Some("running".to_string()),
                     Some(&raw_input),
                 );
-
                 let call_idx = call_counter;
                 call_counter = call_counter.saturating_add(1);
                 let output = dispatch_tool_with_approval(
@@ -300,20 +322,14 @@ async fn run_tool_loop(
                     cancel_rx,
                 )
                 .await;
-
-                let status_str = if output.ok { "completed" } else { "failed" };
-                let raw_output = serde_json::json!({
-                    "ok": output.ok,
-                    "summary": output.summary,
-                });
+                let raw_output = serde_json::json!({ "ok": output.ok, "summary": output.summary });
                 tracker.on_tool_call_updated(
                     state,
                     &tc.id,
-                    Some(status_str),
+                    Some(if output.ok { "completed" } else { "failed" }),
                     Some(&raw_output),
                     None,
                 );
-
                 messages.push(ChatMessage {
                     role: "tool".to_string(),
                     content: Some(output.content),
@@ -323,7 +339,6 @@ async fn run_tool_loop(
             }
             continue;
         }
-
         final_text = choice.message.content.unwrap_or_default();
         final_text_streamed = outcome.streamed_text;
         final_stop_reason = choice
@@ -335,7 +350,6 @@ async fn run_tool_loop(
     if final_text.is_empty() && final_stop_reason == "end_turn" {
         final_stop_reason = "max_tool_steps".to_string();
     }
-
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     tracker.finish(state);
     state.emit_thinking_summary(
@@ -345,7 +359,6 @@ async fn run_tool_loop(
         elapsed_ms,
         0,
     );
-
     if !final_text_streamed && !final_text.is_empty() {
         state.emit_event(DaemonStreamEvent::TextDelta {
             session_id: session_id.to_string(),
@@ -353,7 +366,6 @@ async fn run_tool_loop(
             delta: final_text.clone(),
         });
     }
-
     update_openai_session_meter(
         state,
         session_id,
@@ -364,7 +376,6 @@ async fn run_tool_loop(
         total_completion_tokens,
     )
     .await;
-
     Ok(ExternalTurnOutcome {
         response_text: final_text,
         stop_reason: final_stop_reason,
@@ -400,12 +411,10 @@ async fn dispatch_tool_with_approval(
     } else {
         policy
     };
-
     if tool_name == MCP_CALL_TOOL_NAME {
         return execute_mcp_call_tool(mcp_registry, workspace_path, raw_arguments, turn, call_idx)
             .await;
     }
-
     execute_workspace_tool(
         workspace_path,
         effective_policy,
@@ -427,19 +436,14 @@ async fn await_guarded_tool_approval(
         return Err("approval cancelled: turn already cancelled".to_string());
     }
     let arg_preview = truncate_utf8_bytes(raw_arguments.trim(), 160).to_string();
-    let summary = format!(
-        "OpenAI-compat tool approval '{}' ({arg_preview})",
-        tool_name
-    );
     let wait_timeout = state.acp_permission_wait_timeout();
     let ttl_secs = i64::try_from(wait_timeout.as_secs().max(30)).unwrap_or(300);
-
     let record = state
         .create_approval(
             session_id.to_string(),
             ApprovalLane::Guarded,
             format!("openai_compat.{tool_name}"),
-            summary,
+            format!("OpenAI-compat tool approval '{tool_name}' ({arg_preview})"),
             raw_arguments,
             ttl_secs,
         )
@@ -492,18 +496,15 @@ async fn await_guarded_tool_approval(
         _ = cancel_rx.changed() => ApprovalStatus::Rejected,
         status = state.wait_for_approval(&approval_id, wait_timeout) => status,
     };
-
-    let accepted = final_status == ApprovalStatus::Approved;
     state
         .record_ops_audit(OpsAuditEntry {
             timestamp: Utc::now(),
             channel: state.spec.channel,
             op: "openai_compat.permission.hitl".to_string(),
-            accepted,
+            accepted: final_status == ApprovalStatus::Approved,
             detail: format!("approval_id={approval_id} tool={tool_name} status={final_status:?}"),
         })
         .await;
-
     match final_status {
         ApprovalStatus::Approved => Ok(()),
         ApprovalStatus::Rejected => Err(format!(
@@ -524,23 +525,26 @@ async fn collect_session_context(
     let Some(sess) = sessions.get(session_id) else {
         return (None, None, Vec::new());
     };
-    let history: Vec<ChatMessage> = sess
+    let mut history: Vec<_> = sess
         .messages
         .iter()
         .filter(|m| m.turn < current_turn && matches!(m.role.as_str(), "user" | "assistant"))
         .rev()
         .take(MAX_HISTORY_MESSAGES)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .map(|m| ChatMessage {
-            role: m.role.clone(),
-            content: Some(m.text.clone()),
-            tool_calls: None,
-            tool_call_id: None,
-        })
+        .map(|m| chat_msg(&m.role, Some(m.text.clone())))
         .collect();
+    history.reverse();
     (sess.model_tier.clone(), sess.model.clone(), history)
+}
+
+fn estimate_tokens(text: &str, reported: u64, allow_zero: bool) -> u64 {
+    if reported > 0 {
+        reported
+    } else if allow_zero && text.is_empty() {
+        0
+    } else {
+        ((text.len() as u64).saturating_add(3) / 4).max(1)
+    }
 }
 
 async fn update_openai_session_meter(
@@ -552,21 +556,9 @@ async fn update_openai_session_meter(
     reported_prompt_tokens: u64,
     reported_completion_tokens: u64,
 ) {
-    let input_tokens = if reported_prompt_tokens > 0 {
-        reported_prompt_tokens
-    } else {
-        ((prompt_text.len() as u64).saturating_add(3) / 4).max(1)
-    };
-    let output_tokens = if reported_completion_tokens > 0 {
-        reported_completion_tokens
-    } else if reply_text.is_empty() {
-        0
-    } else {
-        ((reply_text.len() as u64).saturating_add(3) / 4).max(1)
-    };
-
-    let mut sessions = state.sessions.write().await;
-    if let Some(sess) = sessions.get_mut(session_id) {
+    let input_tokens = estimate_tokens(prompt_text, reported_prompt_tokens, false);
+    let output_tokens = estimate_tokens(reply_text, reported_completion_tokens, true);
+    if let Some(sess) = state.sessions.write().await.get_mut(session_id) {
         sess.meter.turn = turn;
         sess.meter.input_tokens = sess.meter.input_tokens.saturating_add(input_tokens);
         sess.meter.output_tokens = sess.meter.output_tokens.saturating_add(output_tokens);
@@ -584,14 +576,14 @@ async fn update_openai_session_meter(
 }
 
 fn format_route_label(route: &OpenAiCompatRouteTarget) -> String {
-    let mut parts = Vec::new();
-    if let Some(ref key) = route.route_key {
-        parts.push(key.clone());
-    }
-    parts.push(route.model.clone());
-    if let Some(ref effort) = route.reasoning_effort {
-        parts.push(effort.clone());
-    }
+    let parts: Vec<&str> = [
+        route.route_key.as_deref(),
+        Some(route.model.as_str()),
+        route.reasoning_effort.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     format!("openai-compat [{}]", parts.join(" · "))
 }
 
@@ -739,6 +731,68 @@ mod tests {
             assert_eq!(deltas, vec!["All ".to_string(), "done".to_string()]);
             assert_eq!(ws.join("out.txt").exists(), should_exist);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn kernel_k2_static_prefix_is_byte_identical_across_turns(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let ws = tmp.path().join("ws");
+        tokio::fs::create_dir_all(&ws).await?;
+        let state = build_test_state(
+            &tmp.path().join("profile"),
+            "http://127.0.0.1:9/v1".to_string(),
+        )?;
+        let sess = state
+            .create_session(
+                Some("sess-k2-prefix".to_string()),
+                None,
+                Some(ws.display().to_string()),
+                None,
+                Some("Maintain strict KV prefix cache stability".to_string()),
+            )
+            .await;
+
+        let (prompt_t1, hash_t1) = build_deterministic_system_prompt(
+            &state,
+            &sess.session_id,
+            &ws.display().to_string(),
+            Some("You are Animus."),
+        )
+        .await;
+
+        {
+            let mut sessions = state.sessions.write().await;
+            if let Some(s) = sessions.get_mut(&sess.session_id) {
+                s.turn = 2;
+                s.updated_at = Utc::now();
+            }
+        }
+
+        let (prompt_t2, hash_t2) = build_deterministic_system_prompt(
+            &state,
+            &sess.session_id,
+            &ws.display().to_string(),
+            Some("You are Animus."),
+        )
+        .await;
+
+        assert_eq!(prompt_t1, prompt_t2);
+        assert_eq!(hash_t1, hash_t2);
+        assert!(!hash_t1.is_empty());
+        let text = prompt_t1.expect("non-empty system prompt");
+        assert!(text.starts_with("You are Animus."));
+        assert!(text.contains("[PREFIX:identity_invariant]"));
+        assert!(text.contains("[PREFIX:active_goal]"));
+        assert!(!text.contains("[DYNAMIC:"));
+        let stored_hash = state
+            .sessions
+            .read()
+            .await
+            .get(&sess.session_id)
+            .and_then(|s| s.context_prefix_hash.clone());
+        assert_eq!(stored_hash.as_deref(), Some(hash_t1.as_str()));
         Ok(())
     }
 }

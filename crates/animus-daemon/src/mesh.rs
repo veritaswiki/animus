@@ -78,6 +78,10 @@ pub struct MeshRegistry {
     pending_relay: PendingRelayMap,
 }
 
+fn is_agent_ready(a: &MeshAgentDescriptor) -> bool {
+    a.available && matches!(a.status, MeshAgentStatus::Ready | MeshAgentStatus::Busy)
+}
+
 impl MeshRegistry {
     pub fn new(
         local_host_id: String,
@@ -118,9 +122,7 @@ impl MeshRegistry {
             .read()
             .await
             .iter()
-            .find(|a| {
-                a.available && matches!(a.status, MeshAgentStatus::Ready | MeshAgentStatus::Busy)
-            })
+            .find(|a| is_agent_ready(a))
             .map(|a| a.provider)
     }
 
@@ -129,34 +131,24 @@ impl MeshRegistry {
         preferred: &[AcpProviderKind],
     ) -> Option<AcpProviderKind> {
         let agents = self.local_agents.read().await;
-        for kind in preferred {
-            if agents.iter().any(|a| {
-                a.provider == *kind
-                    && a.available
-                    && matches!(a.status, MeshAgentStatus::Ready | MeshAgentStatus::Busy)
-            }) {
-                return Some(*kind);
-            }
-        }
-        None
+        preferred.iter().copied().find(|kind| {
+            agents
+                .iter()
+                .any(|a| a.provider == *kind && is_agent_ready(a))
+        })
     }
 
     pub async fn local_agents_snapshot(&self, state: &DaemonState) -> Vec<MeshAgentDescriptor> {
-        let sessions = state.sessions.read().await;
         let mut counts: HashMap<AcpProviderKind, u32> = HashMap::new();
-        for sess in sessions.values() {
+        for sess in state.sessions.read().await.values() {
             let entry = counts.entry(sess.provider).or_insert(0);
             *entry = entry.saturating_add(1);
         }
-        drop(sessions);
-
         let mut agents = self.local_agents.read().await.clone();
         for agent in &mut agents {
             let active = counts.get(&agent.provider).copied().unwrap_or(0);
             agent.active_sessions = active;
-            if agent.available
-                && matches!(agent.status, MeshAgentStatus::Ready | MeshAgentStatus::Busy)
-            {
+            if is_agent_ready(agent) {
                 agent.status = if active > 0 {
                     MeshAgentStatus::Busy
                 } else {
@@ -194,7 +186,7 @@ impl MeshRegistry {
         let inserted_id = host.host_id.clone();
         remotes.insert(inserted_id.clone(), host);
         while remotes.len() > MAX_MESH_REMOTE_HOSTS {
-            let evict_key = remotes
+            let Some(evict_key) = remotes
                 .iter()
                 .filter(|(k, _)| k.as_str() != inserted_id.as_str())
                 .min_by(|(_, a), (_, b)| {
@@ -202,13 +194,11 @@ impl MeshRegistry {
                         .cmp(&b.online)
                         .then_with(|| a.last_seen_at.cmp(&b.last_seen_at))
                 })
-                .map(|(k, _)| k.clone());
-            match evict_key {
-                Some(k) => {
-                    remotes.remove(&k);
-                }
-                None => break,
-            }
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            remotes.remove(&evict_key);
         }
     }
 
@@ -247,10 +237,9 @@ impl MeshRegistry {
         host_id: &str,
     ) -> Option<MeshAgentsResponse> {
         if self.is_local_host(host_id) {
-            let agents = self.local_agents_snapshot(state).await;
             return Some(MeshAgentsResponse {
                 host_id: self.local_host_id.clone(),
-                agents,
+                agents: self.local_agents_snapshot(state).await,
             });
         }
         let host = self.remote_hosts.read().await.get(host_id).cloned()?;
@@ -263,6 +252,10 @@ impl MeshRegistry {
     pub fn is_local_host(&self, host_id: &str) -> bool {
         let trimmed = host_id.trim();
         trimmed.eq_ignore_ascii_case("local") || trimmed == self.local_host_id
+    }
+
+    pub async fn is_relay_attached(&self) -> bool {
+        self.relay_outbound.read().await.is_some()
     }
 
     pub async fn attach_relay_sender(&self, tx: mpsc::UnboundedSender<WsMessage>) {
@@ -279,10 +272,11 @@ impl MeshRegistry {
         dispatch_id: &str,
         response: MeshDispatchResponse,
     ) -> bool {
-        if let Some(tx) = self.pending_relay.write().await.remove(dispatch_id) {
-            return tx.send(response).is_ok();
-        }
-        false
+        self.pending_relay
+            .write()
+            .await
+            .remove(dispatch_id)
+            .is_some_and(|tx| tx.send(response).is_ok())
     }
 
     pub async fn forward_via_relay(
@@ -309,8 +303,7 @@ impl MeshRegistry {
         let encoded = serde_json::to_string(&frame)?;
         if encoded.len() > MAX_RELAY_FRAME_BYTES {
             return Err(DaemonError::BadRequest(format!(
-                "mesh relay frame exceeds {} byte cap",
-                MAX_RELAY_FRAME_BYTES
+                "mesh relay frame exceeds {MAX_RELAY_FRAME_BYTES} byte cap"
             )));
         }
 
@@ -333,8 +326,6 @@ impl MeshRegistry {
             PendingRelayGuard::new(Arc::clone(&self.pending_relay), dispatch_id.to_string());
 
         if sender.send(WsMessage::Text(encoded.into())).is_err() {
-            self.pending_relay.write().await.remove(dispatch_id);
-            guard.disarm();
             return Err(DaemonError::ServiceUnavailable(
                 "outbound relay websocket channel closed".to_string(),
             ));
@@ -351,14 +342,10 @@ impl MeshRegistry {
                     "relay connection dropped before mesh dispatch completed".to_string(),
                 ))
             }
-            Err(_) => {
-                self.pending_relay.write().await.remove(dispatch_id);
-                guard.disarm();
-                Err(DaemonError::ServiceUnavailable(format!(
-                    "timed out waiting for remote mesh host '{}' over relay",
-                    req.target_host_id
-                )))
-            }
+            Err(_) => Err(DaemonError::ServiceUnavailable(format!(
+                "timed out waiting for remote mesh host '{}' over relay",
+                req.target_host_id
+            ))),
         }
     }
 }
@@ -371,12 +358,12 @@ pub async fn get_mesh_host_agents(
     State(state): State<Arc<DaemonState>>,
     Path(host_id): Path<String>,
 ) -> Result<Json<MeshAgentsResponse>, DaemonError> {
-    let resp = state
+    state
         .mesh
         .list_host_agents(&state, &host_id)
         .await
-        .ok_or_else(|| DaemonError::NotFound(format!("mesh host '{host_id}' not found")))?;
-    Ok(Json(resp))
+        .map(Json)
+        .ok_or_else(|| DaemonError::NotFound(format!("mesh host '{host_id}' not found")))
 }
 
 pub async fn post_mesh_dispatch(
@@ -385,8 +372,9 @@ pub async fn post_mesh_dispatch(
     Json(req): Json<MeshDispatchRequest>,
 ) -> Result<Json<MeshDispatchResponse>, DaemonError> {
     let traceparent = extract_traceparent(&headers);
-    let resp = dispatch_mesh_request(&state, req, traceparent.as_deref(), false).await?;
-    Ok(Json(resp))
+    Ok(Json(
+        dispatch_mesh_request(&state, req, traceparent.as_deref(), false).await?,
+    ))
 }
 
 pub async fn post_mesh_session_control(
@@ -398,10 +386,11 @@ pub async fn post_mesh_session_control(
     let action = MeshControlAction::parse(&raw_action)
         .map_err(|e| DaemonError::BadRequest(e.to_string()))?;
     let ctrl = body.map(|Json(v)| v).unwrap_or_default();
-    let default_provider = state.current_config().acp.default_provider;
     let req = MeshDispatchRequest {
         target_host_id: host_id,
-        target_provider: ctrl.target_provider.unwrap_or(default_provider),
+        target_provider: ctrl
+            .target_provider
+            .unwrap_or_else(|| state.current_config().acp.default_provider),
         target_agent_id: ctrl.target_agent_id,
         session_id: Some(session_id),
         action,
@@ -410,17 +399,18 @@ pub async fn post_mesh_session_control(
         metadata: ctrl.metadata,
     };
     let traceparent = extract_traceparent(&headers);
-    let resp = dispatch_mesh_request(&state, req, traceparent.as_deref(), true).await?;
-    Ok(Json(resp))
+    Ok(Json(
+        dispatch_mesh_request(&state, req, traceparent.as_deref(), true).await?,
+    ))
 }
 
 fn extract_traceparent(headers: &HeaderMap) -> Option<String> {
     let raw = headers.get(&HEADER_TRACEPARENT)?.to_str().ok()?;
-    if raw.chars().any(char::is_control) {
-        return None;
-    }
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_TRACEPARENT_BYTES {
+    if raw.chars().any(char::is_control)
+        || trimmed.is_empty()
+        || trimmed.len() > MAX_TRACEPARENT_BYTES
+    {
         return None;
     }
     Some(trimmed.to_string())
@@ -445,13 +435,12 @@ fn discover_agents_for_host(
             }
         } else if agy.available {
             let (logged_in, _) = inspect_gemini_auth_state(gemini_dir);
-            if logged_in {
-                agy.available = true;
-                agy.status = MeshAgentStatus::Ready;
+            agy.available = logged_in;
+            agy.status = if logged_in {
+                MeshAgentStatus::Ready
             } else {
-                agy.available = false;
-                agy.status = MeshAgentStatus::Degraded;
-            }
+                MeshAgentStatus::Degraded
+            };
         } else {
             agy.available = false;
             agy.status = MeshAgentStatus::Offline;
@@ -460,21 +449,25 @@ fn discover_agents_for_host(
     agents
 }
 
+fn sanitize_hostname(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty() && !trimmed.contains('/')).then(|| trimmed.chars().take(64).collect())
+}
+
 fn resolve_safe_hostname() -> String {
-    if let Ok(h) = std::env::var("HOSTNAME") {
-        let trimmed = h.trim();
-        if !trimmed.is_empty() && !trimmed.contains('/') {
-            return trimmed.chars().take(64).collect();
-        }
+    if let Some(host) = std::env::var("HOSTNAME")
+        .ok()
+        .as_deref()
+        .and_then(sanitize_hostname)
+    {
+        return host;
     }
     let host_raw = std::fs::read_to_string("/etc/hostname"); // ASYNC-SYNC-OK: startup probe
-    if let Ok(raw) = host_raw {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() && !trimmed.contains('/') {
-            return trimmed.chars().take(64).collect();
-        }
-    }
-    "animus-local".to_string()
+    host_raw
+        .ok()
+        .as_deref()
+        .and_then(sanitize_hostname)
+        .unwrap_or_else(|| "animus-local".to_string())
 }
 
 #[cfg(test)]

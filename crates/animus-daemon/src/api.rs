@@ -43,13 +43,19 @@ pub const TIER2_ARTIFACT_CSP: &str = "default-src 'none'; script-src 'unsafe-inl
 
 const MAX_HOOK_TRANSCRIPT_BYTES: u64 = 8 * 1024 * 1024;
 
+fn non_empty_owned(v: Option<&str>) -> Option<String> {
+    v.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
 async fn read_transcript_summary_bounded(path: String) -> Option<TranscriptSummary> {
     tokio::task::spawn_blocking(move || {
         let meta = std::fs::symlink_metadata(&path).ok()?; // ASYNC-SYNC-OK:
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return None;
-        }
-        if meta.len() > MAX_HOOK_TRANSCRIPT_BYTES {
+        if meta.file_type().is_symlink()
+            || !meta.file_type().is_file()
+            || meta.len() > MAX_HOOK_TRANSCRIPT_BYTES
+        {
             return None;
         }
         TranscriptReader::read_file(&path).ok()
@@ -66,30 +72,25 @@ pub async fn get_healthz() -> Json<serde_json::Value> {
 pub async fn get_readyz(
     State(state): State<Arc<DaemonState>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let profile_ok = tokio::fs::metadata(&state.spec.profile_dir)
+    let ok = tokio::fs::metadata(&state.spec.profile_dir)
         .await
         .map(|m| m.is_dir())
         .unwrap_or(false);
-    let status_code = if profile_ok {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
     (
-        status_code,
+        if ok {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
         Json(serde_json::json!({
-            "status": if profile_ok { "ready" } else { "not_ready" },
-            "profileDirAccessible": profile_ok,
+            "status": if ok { "ready" } else { "not_ready" },
+            "profileDirAccessible": ok,
         })),
     )
 }
 
 pub async fn get_metrics(State(state): State<Arc<DaemonState>>) -> Json<serde_json::Value> {
     let ops = build_ops_status(&state).await;
-    let relay_reconnect_attempts = state.relay_status.read().await.reconnect_attempts;
-    let audit_entries = state.ops_audit.read().await.len();
-    let acp_bindings = state.acp_bindings.read().await.len();
-    let approval_waiters = state.approval_waiters.read().await.len();
     let (p50_us, p95_us, p99_us, latency_samples) = state.latency_histogram.quantiles_us();
     let (inflight, adaptive_limit, rejected_total) = state.adaptive_limiter.snapshot();
     Json(serde_json::json!({
@@ -99,13 +100,13 @@ pub async fn get_metrics(State(state): State<Arc<DaemonState>>) -> Json<serde_js
         "activeSessions": ops.active_sessions,
         "activeTasks": ops.active_tasks,
         "pendingApprovals": ops.pending_approvals,
-        "approvalWaiters": approval_waiters,
+        "approvalWaiters": state.approval_waiters.read().await.len(),
         "acpPoolReady": ops.acp_pool_ready,
-        "acpActiveBindings": acp_bindings,
+        "acpActiveBindings": state.acp_bindings.read().await.len(),
         "relayConnected": ops.relay_connected,
         "relayEpoch": ops.relay_epoch,
-        "relayReconnectAttempts": relay_reconnect_attempts,
-        "opsAuditEntries": audit_entries,
+        "relayReconnectAttempts": state.relay_status.read().await.reconnect_attempts,
+        "opsAuditEntries": state.ops_audit.read().await.len(),
         "latencyP50Us": p50_us,
         "latencyP95Us": p95_us,
         "latencyP99Us": p99_us,
@@ -165,7 +166,6 @@ pub async fn create_session(
     body: Option<Json<CreateSessionRequest>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let req = body.map(|Json(v)| v).unwrap_or_default();
-    let effective_mode = req.genui_mode.unwrap_or(GenUiMode::Plain);
     let effective_provider = match req.provider {
         Some(p) => Some(p),
         None if state.acp_pool.is_none() => None,
@@ -174,7 +174,7 @@ pub async fn create_session(
     let mut sess = state
         .create_session_full(
             req.session_id,
-            Some(effective_mode),
+            Some(req.genui_mode.unwrap_or(GenUiMode::Plain)),
             req.cwd,
             None,
             None,
@@ -182,23 +182,13 @@ pub async fn create_session(
             req.title,
         )
         .await;
-    let clean_tier = req
-        .model_tier
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    let clean_model = req
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
+    let clean_tier = non_empty_owned(req.model_tier.as_deref());
+    let clean_model = non_empty_owned(req.model.as_deref());
     if clean_tier.is_some() || clean_model.is_some() {
         let mut sessions = state.sessions.write().await;
         if let Some(entry) = sessions.get_mut(&sess.session_id) {
-            entry.model_tier = clean_tier.clone();
-            entry.model = clean_model.clone();
+            entry.model_tier = clean_tier;
+            entry.model = clean_model;
             sess = entry.clone();
         }
     }
@@ -224,10 +214,9 @@ pub async fn delete_session(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, DaemonError> {
     state.delete_session(&id).await?;
-    Ok(Json(serde_json::json!({
-        "deleted": true,
-        "sessionId": id
-    })))
+    Ok(Json(
+        serde_json::json!({ "deleted": true, "sessionId": id }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -256,7 +245,19 @@ pub async fn prompt_session(
             "prompt cannot be empty".to_string(),
         ));
     }
-
+    let push_msg = |sess: &mut crate::state::SessionState, turn: u32, role: &str, text: &str| {
+        sess.updated_at = Utc::now();
+        DaemonState::push_session_message(
+            sess,
+            SessionMessage {
+                turn,
+                role: role.to_string(),
+                text: text.to_string(),
+                artifact_ref: None,
+                timestamp: sess.updated_at,
+            },
+        );
+    };
     let (turn, cwd, provider) = {
         let mut sessions = state.sessions.write().await;
         let sess = sessions
@@ -270,17 +271,7 @@ pub async fn prompt_session(
         }
         sess.turn = sess.turn.saturating_add(1);
         sess.ui_emitted = false;
-        sess.updated_at = Utc::now();
-        DaemonState::push_session_message(
-            sess,
-            SessionMessage {
-                turn: sess.turn,
-                role: "user".to_string(),
-                text: req.prompt.clone(),
-                artifact_ref: None,
-                timestamp: Utc::now(),
-            },
-        );
+        push_msg(sess, sess.turn, "user", &req.prompt);
         (sess.turn, sess.cwd.clone(), sess.provider)
     };
     state.append_journal_entry(
@@ -291,7 +282,6 @@ pub async fn prompt_session(
         truncate_utf8_bytes(req.prompt.trim(), 512).to_string(),
         Vec::new(),
     );
-
     let openai_options = OpenAiCompatTurnOptions {
         model_tier: req.model_tier.clone(),
         model: req.model.clone(),
@@ -312,42 +302,26 @@ pub async fn prompt_session(
         &openai_options,
     )
     .await?;
-    let response_text = outcome.response_text;
-    let stop_reason = outcome.stop_reason;
 
-    let updated = {
-        let mut sessions = state.sessions.write().await;
-        if let Some(sess) = sessions.get_mut(&id) {
-            DaemonState::push_session_message(
-                sess,
-                SessionMessage {
-                    turn,
-                    role: "assistant".to_string(),
-                    text: response_text.clone(),
-                    artifact_ref: None,
-                    timestamp: Utc::now(),
-                },
-            );
-            sess.updated_at = Utc::now();
-            Some(sess.clone())
-        } else {
-            None
-        }
-    };
+    let updated = state.sessions.write().await.get_mut(&id).map(|sess| {
+        push_msg(sess, turn, "assistant", &outcome.response_text);
+        sess.clone()
+    });
     state.append_journal_entry(
         &id,
         turn,
         JournalAuthor::Agent,
         JournalEntryKind::Message,
-        truncate_utf8_bytes(response_text.trim(), 512).to_string(),
+        truncate_utf8_bytes(outcome.response_text.trim(), 512).to_string(),
         Vec::new(),
     );
+    let _ = state.persist_session(&id).await;
 
     Ok(Json(serde_json::json!({
         "sessionId": id,
         "turn": turn,
-        "stopReason": stop_reason,
-        "response": response_text,
+        "stopReason": outcome.stop_reason,
+        "response": outcome.response_text,
         "session": updated
     })))
 }
@@ -361,21 +335,9 @@ pub async fn cancel_session(
     }
     let goal_cancelled = state.cancel_active_goal(&id).await;
     let external_cancelled = state.cancel_active_external_process(&id).await;
-    let acp_cancelled = {
-        let maybe_binding = state.acp_bindings.read().await.get(&id).cloned();
-        if let Some(binding) = maybe_binding {
-            if binding.client.is_alive() {
-                binding
-                    .client
-                    .session_cancel(&binding.acp_session_id)
-                    .await
-                    .is_ok()
-            } else {
-                false
-            }
-        } else {
-            false
-        }
+    let acp_cancelled = match state.acp_bindings.read().await.get(&id).cloned() {
+        Some(b) if b.client.is_alive() => b.client.session_cancel(&b.acp_session_id).await.is_ok(),
+        _ => false,
     };
     Ok(Json(serde_json::json!({
         "sessionId": id,
@@ -418,7 +380,6 @@ pub async fn rollover_session(
     let outcome = state
         .rollover_session(&id, summary, RolloverReason::OperatorRequested, false)
         .await?;
-
     Ok(Json(RolloverResponse {
         old_session_id: outcome.old_session_id,
         new_session_id: outcome.new_session.session_id.clone(),
@@ -431,7 +392,7 @@ pub async fn stream_events(
     State(state): State<Arc<DaemonState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = state.event_tx.subscribe();
-    let seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let seq = Arc::new(std::sync::atomic::AtomicU64::new(1));
     let stream = BroadcastStream::new(rx).filter_map(move |item| match item {
         Ok(event) => {
             let id = seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -440,11 +401,11 @@ pub async fn stream_events(
         }
         Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
             tracing::warn!(skipped, "SSE subscriber lagged behind broadcast channel");
-            let payload = format!(r#"{{"skipped":{skipped}}}"#);
-            Some(Ok(Event::default().event("resync_required").data(payload)))
+            Some(Ok(Event::default()
+                .event("resync_required")
+                .data(format!(r#"{{"skipped":{skipped}}}"#))))
         }
     });
-
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
@@ -463,18 +424,13 @@ pub async fn get_artifact(
         HeaderValue::from_str(&meta.content_type)
             .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
     );
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
+    for (name, val) in [
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CACHE_CONTROL, "private, no-store"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(val));
+    }
     if meta.kind == UiArtifactKind::HtmlWidget {
         headers.insert(
             header::CONTENT_SECURITY_POLICY,
@@ -489,13 +445,9 @@ pub async fn post_artifact_action(
     Path(id): Path<String>,
     body: Option<Json<WidgetActionRequest>>,
 ) -> Result<Json<WidgetActionResponse>, DaemonError> {
-    let (_meta, _bytes) = state.artifacts.get(&id)?;
+    let _ = state.artifacts.get(&id)?;
     let req = body.map(|Json(v)| v).unwrap_or_default();
-    tracing::debug!(
-        artifact_id = %id,
-        action_id = ?req.action_id,
-        "accepted Tier 2 widget action"
-    );
+    tracing::debug!(artifact_id = %id, action_id = ?req.action_id, "accepted Tier 2 widget action");
     Ok(Json(WidgetActionResponse {
         accepted: true,
         artifact_id: id,
@@ -581,7 +533,6 @@ pub async fn handle_hook(
         state.noema.touch_locus_heartbeat(locus_id).await;
     }
     let live_cfg = state.current_config();
-
     let conv_id = payload
         .conversation_id
         .clone()
@@ -610,18 +561,16 @@ pub async fn handle_hook(
             )
             .await;
             serde_json::json!({
-                "injectSteps": [
-                    {
-                        "systemMessage": {
-                            "systemMessage": system_message
-                        }
+                "injectSteps": [{
+                    "systemMessage": {
+                        "systemMessage": system_message
                     }
-                ]
+                }]
             })
         }
         HookEvent::PreInvocation => {
             let _ = state.ensure_session(&conv_id).await;
-            let transcript_summary = match payload.transcript_path.as_ref() {
+            let summary = match payload.transcript_path.as_ref() {
                 Some(path) => read_transcript_summary_bounded(path.clone()).await,
                 None => None,
             };
@@ -633,73 +582,59 @@ pub async fn handle_hook(
                 if let Some(p) = hook_provider {
                     sess.provider = p;
                 }
-
-                if let Some(summary) = transcript_summary {
-                    sess.meter = summary.to_context_meter(
+                if let Some(s) = summary {
+                    sess.meter = s.to_context_meter(
                         &sess.session_id,
                         sess.meter.context_window_tokens,
                         live_cfg.memory.rollover_fallback_tokens,
                     );
                 }
-                if let Some(inv_num) = payload.invocation_num {
-                    sess.meter.turn = inv_num;
-                    sess.turn = inv_num;
-                } else {
-                    sess.meter.turn = sess.meter.turn.saturating_add(1);
-                    sess.turn = sess.meter.turn;
-                }
+                let next_turn = payload
+                    .invocation_num
+                    .unwrap_or_else(|| sess.meter.turn.saturating_add(1));
+                sess.meter.turn = next_turn;
+                sess.turn = next_turn;
                 sess.updated_at = Utc::now();
                 sess.meter.clone()
             };
-
             state.emit_event(DaemonStreamEvent::ContextMeterUpdated {
                 meter: meter.clone(),
             });
-
             serde_json::json!({
-                "injectSteps": [
-                    {
-                        "systemMessage": {
-                            "systemMessage": meter.format_meter_line()
-                        }
-                    }
-                ],
+                "injectSteps": [{ "systemMessage": { "systemMessage": meter.format_meter_line() } }],
                 "terminationBehavior": ""
             })
         }
         HookEvent::PreToolUse => evaluate_pre_tool_use(&payload).to_json_value(),
         HookEvent::PostToolUse => {
-            if let Some(tc) = &payload.tool_call {
-                if is_render_ui_tool(&tc.name) && payload.error.is_none() {
-                    let _ = state.ensure_session(&conv_id).await;
-                    let _ = state.mark_ui_emitted(Some(&conv_id)).await;
-                }
+            if payload.error.is_none()
+                && payload
+                    .tool_call
+                    .as_ref()
+                    .is_some_and(|tc| is_render_ui_tool(&tc.name))
+            {
+                let _ = state.ensure_session(&conv_id).await;
+                let _ = state.mark_ui_emitted(Some(&conv_id)).await;
             }
             evaluate_post_tool_use(&payload).to_json_value()
         }
         HookEvent::PostInvocation => {
-            if let Some(transcript_path) = payload.transcript_path.clone() {
-                if let Some(summary) = read_transcript_summary_bounded(transcript_path).await {
-                    let meter = {
-                        let mut sessions = state.sessions.write().await;
-                        sessions.get_mut(&conv_id).map(|sess| {
-                            sess.meter = summary.to_context_meter(
-                                &sess.session_id,
-                                sess.meter.context_window_tokens,
-                                live_cfg.memory.rollover_fallback_tokens,
-                            );
-                            sess.meter.clone()
-                        })
-                    };
-                    if let Some(meter) = meter {
-                        state.emit_event(DaemonStreamEvent::ContextMeterUpdated { meter });
-                    }
+            if let Some(summary) = match payload.transcript_path.clone() {
+                Some(path) => read_transcript_summary_bounded(path).await,
+                None => None,
+            } {
+                if let Some(meter) = state.sessions.write().await.get_mut(&conv_id).map(|sess| {
+                    sess.meter = summary.to_context_meter(
+                        &sess.session_id,
+                        sess.meter.context_window_tokens,
+                        live_cfg.memory.rollover_fallback_tokens,
+                    );
+                    sess.meter.clone()
+                }) {
+                    state.emit_event(DaemonStreamEvent::ContextMeterUpdated { meter });
                 }
             }
-            serde_json::json!({
-                "injectSteps": [],
-                "terminationBehavior": ""
-            })
+            serde_json::json!({ "injectSteps": [], "terminationBehavior": "" })
         }
         HookEvent::Stop => {
             let sess = state.ensure_session(&conv_id).await;
@@ -709,7 +644,6 @@ pub async fn handle_hook(
                 sess.ui_emitted,
                 &payload,
             );
-
             if decision.decision != Some(HookDecision::Continue) {
                 if let Some(s) = state.sessions.write().await.get_mut(&conv_id) {
                     s.ui_emitted = false;
@@ -718,7 +652,6 @@ pub async fn handle_hook(
             decision.to_json_value()
         }
     };
-
     Ok(Json(response))
 }
 
@@ -730,8 +663,7 @@ pub async fn post_ops_action(
     State(state): State<Arc<DaemonState>>,
     Json(req): Json<OpsActionRequest>,
 ) -> Result<Json<OpsActionResponse>, DaemonError> {
-    let resp = execute_ops_action(&state, req).await?;
-    Ok(Json(resp))
+    Ok(Json(execute_ops_action(&state, req).await?))
 }
 
 #[cfg(test)]

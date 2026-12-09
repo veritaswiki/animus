@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -19,20 +19,38 @@ pub struct SessionStore {
     root_dir: PathBuf,
 }
 
+fn io_err(kind: ErrorKind, msg: String) -> DaemonError {
+    DaemonError::Io(std::io::Error::new(kind, msg))
+}
+
 fn reject_symlink_dir(path: &Path) -> Result<(), DaemonError> {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(DaemonError::Io(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("refusing symlink or non-directory '{}'", path.display()),
-                )));
-            }
-            Ok(())
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => Err(io_err(
+            ErrorKind::InvalidInput,
+            format!("refusing symlink or non-directory '{}'", path.display()),
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(DaemonError::Io(err)),
     }
+}
+
+fn reject_non_regular_file(path: &Path) -> Result<Option<std::fs::Metadata>, DaemonError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => Err(io_err(
+            ErrorKind::InvalidInput,
+            format!("refusing symlink or non-regular file '{}'", path.display()),
+        )),
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(DaemonError::Io(err)),
+    }
+}
+
+fn is_session_json_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| !name.starts_with('.') && name.ends_with(".json"))
 }
 
 impl SessionStore {
@@ -47,30 +65,26 @@ impl SessionStore {
         &self.root_dir
     }
 
-    fn session_file_path(&self, session_id: &str) -> Result<PathBuf, DaemonError> {
-        reject_symlink_dir(&self.root_dir)?;
-        let clean = sanitize_identifier(session_id, "default");
-        let path = self.root_dir.join(format!("{clean}.json"));
+    fn check_within_root(&self, path: &Path) -> Result<(), DaemonError> {
         let norm_root = canonical_or_lexical(&self.root_dir);
-        let norm_path = canonical_or_lexical(&path);
+        let norm_path = canonical_or_lexical(path);
         if !norm_path.starts_with(&norm_root) || norm_path == norm_root {
             return Err(DaemonError::SecurityViolation(format!(
                 "session path escapes store root: '{}'",
                 path.display()
             )));
         }
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                    return Err(DaemonError::Io(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!("refusing symlink or non-regular file '{}'", path.display()),
-                    )));
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(DaemonError::Io(err)),
-        }
+        Ok(())
+    }
+
+    fn session_file_path(&self, session_id: &str) -> Result<PathBuf, DaemonError> {
+        reject_symlink_dir(&self.root_dir)?;
+        let path = self.root_dir.join(format!(
+            "{}.json",
+            sanitize_identifier(session_id, "default")
+        ));
+        self.check_within_root(&path)?;
+        reject_non_regular_file(&path)?;
         Ok(path)
     }
 
@@ -80,13 +94,13 @@ impl SessionStore {
         let path = self.session_file_path(&session.session_id)?;
         let bytes = serde_json::to_vec(session)?;
         if bytes.len() > MAX_SESSION_FILE_BYTES {
-            return Err(DaemonError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
+            return Err(io_err(
+                ErrorKind::InvalidData,
                 format!(
-                    "session snapshot '{}' exceeds maximum size of {} bytes",
-                    session.session_id, MAX_SESSION_FILE_BYTES
+                    "session snapshot '{}' exceeds maximum size of {MAX_SESSION_FILE_BYTES} bytes",
+                    session.session_id
                 ),
-            )));
+            ));
         }
         write_private_bytes(&path, &bytes)?;
         self.prune_excess_sync(Some(&path));
@@ -95,82 +109,63 @@ impl SessionStore {
 
     pub fn remove_sync(&self, session_id: &str) -> Result<(), DaemonError> {
         let path = self.session_file_path(session_id)?;
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                    return Err(DaemonError::Io(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!("refusing symlink or non-regular file '{}'", path.display()),
-                    )));
-                }
-                std::fs::remove_file(&path)?;
-                Ok(())
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(DaemonError::Io(err)),
+        if reject_non_regular_file(&path)?.is_some() {
+            std::fs::remove_file(&path)?;
         }
+        Ok(())
     }
 
     pub fn load_file_sync(&self, path: &Path) -> Result<SessionState, DaemonError> {
         reject_symlink_dir(&self.root_dir)?;
         let path_meta = std::fs::symlink_metadata(path)?;
         if path_meta.file_type().is_symlink() || !path_meta.file_type().is_file() {
-            return Err(DaemonError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+            return Err(io_err(
+                ErrorKind::InvalidInput,
                 format!("refusing symlink or non-regular file '{}'", path.display()),
-            )));
+            ));
         }
-        let norm_root = canonical_or_lexical(&self.root_dir);
-        let norm_path = canonical_or_lexical(path);
-        if !norm_path.starts_with(&norm_root) || norm_path == norm_root {
-            return Err(DaemonError::SecurityViolation(format!(
-                "session path escapes store root: '{}'",
-                path.display()
-            )));
-        }
+        self.check_within_root(path)?;
         if path_meta.len() > MAX_SESSION_FILE_BYTES as u64 {
-            return Err(DaemonError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
+            return Err(io_err(
+                ErrorKind::InvalidData,
                 format!(
-                    "session snapshot '{}' exceeds maximum size of {} bytes",
-                    path.display(),
-                    MAX_SESSION_FILE_BYTES
+                    "session snapshot '{}' exceeds maximum size of {MAX_SESSION_FILE_BYTES} bytes",
+                    path.display()
                 ),
-            )));
+            ));
         }
 
         let file = std::fs::File::open(path)?;
         let handle_meta = file.metadata()?;
         if !handle_meta.file_type().is_file() {
-            return Err(DaemonError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+            return Err(io_err(
+                ErrorKind::InvalidInput,
                 format!("refusing non-regular file handle '{}'", path.display()),
-            )));
+            ));
         }
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             if path_meta.dev() != handle_meta.dev() || path_meta.ino() != handle_meta.ino() {
-                return Err(DaemonError::Io(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
+                return Err(io_err(
+                    ErrorKind::InvalidInput,
                     format!("file identity changed during open for '{}'", path.display()),
-                )));
+                ));
             }
         }
 
-        let limit = (MAX_SESSION_FILE_BYTES as u64).saturating_add(1);
         let mut buf = Vec::new();
-        file.take(limit).read_to_end(&mut buf)?;
+        file.take((MAX_SESSION_FILE_BYTES as u64).saturating_add(1))
+            .read_to_end(&mut buf)?;
         if buf.len() > MAX_SESSION_FILE_BYTES {
-            return Err(DaemonError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
+            return Err(io_err(
+                ErrorKind::InvalidData,
                 format!(
-                    "session snapshot '{}' exceeds maximum size of {} bytes",
-                    path.display(),
-                    MAX_SESSION_FILE_BYTES
+                    "session snapshot '{}' exceeds maximum size of {MAX_SESSION_FILE_BYTES} bytes",
+                    path.display()
                 ),
-            )));
+            ));
         }
 
         let mut session: SessionState = serde_json::from_slice(&buf)?;
@@ -192,7 +187,7 @@ impl SessionStore {
         }
         let entries = match std::fs::read_dir(&self.root_dir) {
             Ok(iter) => iter,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return HashMap::new(),
+            Err(err) if err.kind() == ErrorKind::NotFound => return HashMap::new(),
             Err(err) => {
                 tracing::warn!(
                     path = %self.root_dir.display(),
@@ -205,28 +200,17 @@ impl SessionStore {
 
         let mut loaded = Vec::new();
         for entry_res in entries {
-            let entry = match entry_res {
-                Ok(e) => e,
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed to read sessions directory entry");
-                    continue;
-                }
-            };
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            let Ok(entry) = entry_res else {
                 continue;
             };
-            if name.starts_with('.') || !name.ends_with(".json") {
+            let path = entry.path();
+            if !is_session_json_name(&path) {
                 continue;
             }
             match self.load_file_sync(&path) {
                 Ok(sess) => loaded.push(sess),
                 Err(err) => {
-                    tracing::warn!(
-                        path = %path.display(),
-                        error = %err,
-                        "skipping invalid persisted session snapshot"
-                    );
+                    tracing::warn!(path = %path.display(), error = %err, "skipping invalid persisted session snapshot")
                 }
             }
         }
@@ -247,24 +231,20 @@ impl SessionStore {
         let Ok(entries) = std::fs::read_dir(&self.root_dir) else {
             return;
         };
-        let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if name.starts_with('.') || !name.ends_with(".json") {
-                continue;
-            }
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                continue;
-            }
-            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            files.push((modified, path));
-        }
+        let mut files: Vec<(SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if !is_session_json_name(&path) {
+                    return None;
+                }
+                let meta = std::fs::symlink_metadata(&path).ok()?;
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return None;
+                }
+                Some((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path))
+            })
+            .collect();
 
         if files.len() <= MAX_PERSISTED_SESSIONS {
             return;
@@ -314,6 +294,7 @@ mod tests {
             consecutive_low_cache_turns: 0,
             rolled_over_from: None,
             handoff_summary: None,
+            context_prefix_hash: None,
             messages: Vec::new(),
             created_at: now,
             updated_at: now,

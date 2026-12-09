@@ -1,10 +1,3 @@
-//! Layer 1 — Hot Working Attention Frame compiler.
-//!
-//! Enforces strict byte budgeting (default `<= 3072` bytes), places all
-//! `stable_prefix == true` slots (`IdentityInvariant`, `ActiveGoal`) strictly at
-//! the front with a deterministic SHA-256 `prefix_hash` for zero KV-cache churn,
-//! and greedily packs remaining dynamic slots by `(priority, utility_score)`.
-
 use std::cmp::Ordering;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
@@ -16,20 +9,12 @@ use chrono::Utc;
 
 static FRAME_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Compiles an attention-budgeted [`AiMemoryFrame`] from candidate slots.
-///
-/// Hard invariants guaranteed on every returned frame:
-/// 1. `frame.used_bytes <= frame.max_bytes` and cumulative slot `byte_len <= max_bytes`.
-/// 2. All `stable_prefix == true` slots strictly precede any `stable_prefix == false` slots.
-/// 3. `frame.prefix_hash` equals `frame.compute_stable_prefix_hash()` (SHA-256 over stable slots).
-/// 4. `frame.validate_budget()` is unconditionally `true`.
 pub fn compile_attention_frame(
     candidates: Vec<AttentionFrameSlot>,
     max_bytes: usize,
 ) -> AiMemoryFrame {
-    let mut stable: Vec<AttentionFrameSlot> = Vec::new();
-    let mut dynamic: Vec<AttentionFrameSlot> = Vec::new();
-
+    let mut stable = Vec::new();
+    let mut dynamic = Vec::new();
     for mut slot in candidates {
         slot.byte_len = slot.content.len();
         slot.utility_score = sanitize_score(slot.utility_score);
@@ -46,27 +31,16 @@ pub fn compile_attention_frame(
     let mut used_bytes = 0usize;
     let mut evicted_count = 0usize;
     let mut slots = Vec::with_capacity(stable.len() + dynamic.len());
-
-    for slot in stable {
-        if let Some(next_used) = used_bytes.checked_add(slot.byte_len) {
-            if next_used <= max_bytes {
-                used_bytes = next_used;
-                slots.push(slot);
-                continue;
-            }
+    for slot in stable.into_iter().chain(dynamic) {
+        if let Some(next_used) = used_bytes
+            .checked_add(slot.byte_len)
+            .filter(|&n| n <= max_bytes)
+        {
+            used_bytes = next_used;
+            slots.push(slot);
+        } else {
+            evicted_count = evicted_count.saturating_add(1);
         }
-        evicted_count = evicted_count.saturating_add(1);
-    }
-
-    for slot in dynamic {
-        if let Some(next_used) = used_bytes.checked_add(slot.byte_len) {
-            if next_used <= max_bytes {
-                used_bytes = next_used;
-                slots.push(slot);
-                continue;
-            }
-        }
-        evicted_count = evicted_count.saturating_add(1);
     }
 
     let now = Utc::now();
@@ -84,7 +58,6 @@ pub fn compile_attention_frame(
     frame
 }
 
-/// Builds a stable-prefix [`MemorySlotKind::IdentityInvariant`] slot.
 pub fn build_identity_slot(
     slot_id: impl Into<String>,
     content: impl Into<String>,
@@ -105,7 +78,6 @@ pub fn build_identity_slot(
     }
 }
 
-/// Builds a stable-prefix [`MemorySlotKind::ActiveGoal`] slot.
 pub fn build_active_goal_slot(
     slot_id: impl Into<String>,
     goal: impl Into<String>,
@@ -126,7 +98,6 @@ pub fn build_active_goal_slot(
     }
 }
 
-/// Converts a high-value [`CausalMemoryEdge`] into a dynamic [`MemorySlotKind::CausalRule`] slot.
 pub fn build_causal_rule_slot(edge: &CausalMemoryEdge, priority: u8) -> AttentionFrameSlot {
     let raw = format!(
         "[{}] If '{}' -> invariant: {} (verify: {})",
@@ -149,15 +120,16 @@ pub fn build_causal_rule_slot(edge: &CausalMemoryEdge, priority: u8) -> Attentio
     }
 }
 
-/// Converts a [`SkillIndexEntry`] into a compact L0/L1 [`MemorySlotKind::SkillPointer`] slot.
 pub fn build_skill_pointer_slot(skill: &SkillIndexEntry, priority: u8) -> AttentionFrameSlot {
     let raw = match (&skill.l1_outline, skill.tier_loaded >= 1) {
-        (Some(outline), true) if !outline.trim().is_empty() => format!(
-            "skill:{} (L1): {} | {}",
-            skill.name,
-            skill.l0_summary.trim(),
-            outline.trim()
-        ),
+        (Some(outline), true) if !outline.trim().is_empty() => {
+            format!(
+                "skill:{} (L1): {} | {}",
+                skill.name,
+                skill.l0_summary.trim(),
+                outline.trim()
+            )
+        }
         _ => format!("skill:{} (L0): {}", skill.name, skill.l0_summary.trim()),
     };
     let content = truncate_utf8_bytes(&raw, 280).to_string();
@@ -179,7 +151,18 @@ pub fn build_skill_pointer_slot(skill: &SkillIndexEntry, priority: u8) -> Attent
     }
 }
 
-/// Renders an [`AiMemoryFrame`] into a compact deterministic prompt block preserving prefix order.
+pub fn render_static_prefix_text(frame: &AiMemoryFrame) -> String {
+    let mut out = String::new();
+    for slot in frame.slots.iter().filter(|s| s.stable_prefix) {
+        out.push_str(&format!(
+            "[PREFIX:{}] {}\n",
+            slot.kind.as_str(),
+            slot.content
+        ));
+    }
+    out
+}
+
 pub fn render_attention_frame_text(frame: &AiMemoryFrame) -> String {
     let mut out = String::new();
     for slot in &frame.slots {

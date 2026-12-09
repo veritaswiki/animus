@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use animus_protocol::daemon_api::{ApprovalDecideRequest, RolloverRequest, RolloverResponse};
 use animus_protocol::{
-    AcpPermissionPolicy, AcpProviderKind, ChannelSpec, DaemonStreamEvent, GoalRunRequest,
-    GoalRunResult, DEFAULT_GOAL_MAX_TURNS,
+    normalize_lexical_path, AcpPermissionPolicy, AcpProviderKind, ChannelSpec, DaemonStreamEvent,
+    GoalRunRequest, GoalRunResult, DEFAULT_GOAL_MAX_TURNS,
 };
 use anyhow::{bail, Context, Result};
 use clap::Args;
@@ -63,10 +63,7 @@ impl ChatArgs {
     pub fn resolved_prompt(&self) -> Option<String> {
         non_empty(self.prompt_flag.as_deref())
             .map(ToOwned::to_owned)
-            .or_else(|| {
-                let joined = self.prompt_positional.join(" ");
-                non_empty(Some(&joined)).map(ToOwned::to_owned)
-            })
+            .or_else(|| non_empty(Some(&self.prompt_positional.join(" "))).map(ToOwned::to_owned))
     }
 
     pub fn resolved_mode(&self, global_json: bool) -> Result<OutputMode> {
@@ -200,19 +197,19 @@ pub fn format_stream_event_text(ev: &DaemonStreamEvent, active_session_id: &str)
 }
 
 pub async fn expand_at_file_references(cwd: &Path, prompt: &str) -> Result<String> {
-    let mut paths: Vec<String> = Vec::new();
-    for token in prompt.split_whitespace() {
-        let Some(raw) = token.strip_prefix('@') else {
-            continue;
-        };
+    let mut paths: Vec<&str> = Vec::new();
+    for raw in prompt
+        .split_whitespace()
+        .filter_map(|t| t.strip_prefix('@'))
+    {
         let cleaned = raw.trim_end_matches([',', '.', ';', ':', ')', ']', '}']);
-        if cleaned.is_empty() || paths.iter().any(|p| p == cleaned) {
+        if cleaned.is_empty() || paths.contains(&cleaned) {
             continue;
         }
-        paths.push(cleaned.to_string());
-        if paths.len() > MAX_AT_FILES {
+        if paths.len() >= MAX_AT_FILES {
             bail!("too many @file attachments (max {MAX_AT_FILES})");
         }
+        paths.push(cleaned);
     }
     if paths.is_empty() {
         return Ok(prompt.to_string());
@@ -225,11 +222,11 @@ pub async fn expand_at_file_references(cwd: &Path, prompt: &str) -> Result<Strin
         if rel.contains('\0') {
             bail!("@file path contains forbidden NUL byte");
         }
-        let candidate = Path::new(&rel);
-        let full = if candidate.is_absolute() {
-            candidate.to_path_buf()
+        let p = Path::new(rel);
+        let full = if p.is_absolute() {
+            p.to_path_buf()
         } else {
-            canon_cwd.join(candidate)
+            canon_cwd.join(p)
         };
         let meta = tokio::fs::symlink_metadata(&full)
             .await
@@ -237,20 +234,17 @@ pub async fn expand_at_file_references(cwd: &Path, prompt: &str) -> Result<Strin
         if meta.file_type().is_symlink() || !meta.is_file() {
             bail!("@file '{rel}' must be a regular non-symlink file");
         }
-        if meta.len() > MAX_AT_FILE_BYTES as u64 {
-            bail!("@file '{rel}' exceeds {MAX_AT_FILE_BYTES} bytes");
-        }
         let canon = tokio::fs::canonicalize(&full)
             .await
             .with_context(|| format!("failed to canonicalize @file '{rel}'"))?;
         if !canon.starts_with(&canon_cwd) {
             bail!("@file '{rel}' escapes workspace boundary");
         }
-        let file = tokio::fs::File::open(&canon)
-            .await
-            .with_context(|| format!("failed to open @file '{rel}'"))?;
         let mut bytes = Vec::new();
-        file.take(MAX_AT_FILE_BYTES as u64 + 1)
+        tokio::fs::File::open(&canon)
+            .await
+            .with_context(|| format!("failed to open @file '{rel}'"))?
+            .take(MAX_AT_FILE_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .await
             .with_context(|| format!("failed to read @file '{rel}'"))?;
@@ -273,40 +267,14 @@ struct SessionInfo {
 }
 
 #[derive(Debug, Deserialize)]
-struct ListSessionsResp {
-    #[serde(default)]
-    sessions: Vec<SessionInfo>,
-}
-
-#[derive(Debug, Deserialize)]
 struct PromptResp {
-    #[serde(default, alias = "responseText", alias = "response_text")]
+    #[serde(
+        default,
+        alias = "response",
+        alias = "responseText",
+        alias = "response_text"
+    )]
     response_text: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ApprovalChallengeView {
-    approval_id: String,
-    #[serde(default)]
-    summary: String,
-    #[serde(default)]
-    diff_sha256: String,
-    #[serde(default)]
-    diff_preview: Option<String>,
-    #[serde(default)]
-    nonce: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ApprovalRecordView {
-    challenge: ApprovalChallengeView,
-    status: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ListApprovalsResp {
-    #[serde(default)]
-    approvals: Vec<ApprovalRecordView>,
 }
 
 struct ChatState {
@@ -322,6 +290,23 @@ struct ChatState {
     mode: OutputMode,
 }
 
+fn cwd_matches(session_cwd: &str, target_cwd: &Path) -> bool {
+    let trimmed = session_cwd.trim();
+    trimmed.is_empty()
+        || normalize_lexical_path(Path::new(trimmed)) == normalize_lexical_path(target_cwd)
+}
+
+fn extract_mesh_dispatch_reply(resp: &serde_json::Value) -> (String, Option<String>) {
+    let text = ["reply", "response", "responseText", "output"]
+        .into_iter()
+        .find_map(|k| resp.get(k).and_then(serde_json::Value::as_str))
+        .unwrap_or("")
+        .to_string();
+    let sid = non_empty(resp.get("sessionId").and_then(serde_json::Value::as_str))
+        .map(ToString::to_string);
+    (text, sid)
+}
+
 async fn create_session(
     client: &DaemonControlClient,
     cwd: &str,
@@ -329,8 +314,12 @@ async fn create_session(
     tier: Option<&str>,
     model: Option<&str>,
 ) -> Result<String> {
-    let body =
-        serde_json::json!({ "cwd": cwd, "provider": provider, "model_tier": tier, "model": model });
+    let body = serde_json::json!({
+        "cwd": cwd,
+        "provider": provider,
+        "model_tier": tier,
+        "model": model
+    });
     let created: SessionInfo = client
         .post_json("/api/v1/sessions", &body)
         .await
@@ -373,7 +362,6 @@ pub async fn run(spec: &ChannelSpec, args: ChatArgs, global_json: bool) -> Resul
         policy,
         mode,
     };
-
     if let Some(prompt) = args.resolved_prompt() {
         return execute_prompt_turn(&mut st, &prompt).await;
     }
@@ -389,43 +377,37 @@ async fn resolve_initial_session(
     if let Some(existing) = non_empty(args.session.as_deref()) {
         return Ok(existing.to_string());
     }
-    let cwd_str = cwd.display().to_string();
+    let mut target_cwd = cwd.display().to_string();
     if let Some(fork_id) = non_empty(args.fork.as_deref()) {
         let source: SessionInfo = client
             .get_json(&format!("/api/v1/sessions/{fork_id}"))
             .await
             .with_context(|| format!("failed to fork session '{fork_id}'"))?;
-        let fork_cwd = if source.cwd.is_empty() {
-            cwd_str
-        } else {
-            source.cwd
-        };
-        return create_session(
-            client,
-            &fork_cwd,
-            provider,
-            args.tier.as_deref(),
-            args.model.as_deref(),
-        )
-        .await;
-    }
-    if args.continue_session {
+        if !source.cwd.is_empty() {
+            target_cwd = source.cwd;
+        }
+    } else if args.continue_session {
         if let Ok(list) = client
-            .get_json::<ListSessionsResp>("/api/v1/sessions")
+            .get_json::<serde_json::Value>("/api/v1/sessions")
             .await
         {
-            if let Some(found) = list
-                .sessions
-                .into_iter()
-                .find(|s| s.cwd == cwd_str || s.cwd.is_empty())
+            if let Some(id) = list
+                .get("sessions")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find(|s| {
+                        cwd_matches(s.get("cwd").and_then(|v| v.as_str()).unwrap_or(""), cwd)
+                    })
+                })
+                .and_then(|s| s.get("session_id").and_then(serde_json::Value::as_str))
             {
-                return Ok(found.session_id);
+                return Ok(id.to_string());
             }
         }
     }
     create_session(
         client,
-        &cwd_str,
+        &target_cwd,
         provider,
         args.tier.as_deref(),
         args.model.as_deref(),
@@ -436,11 +418,9 @@ async fn resolve_initial_session(
 async fn read_stdin_line() -> Result<Option<String>> {
     let res = tokio::task::spawn_blocking(|| {
         let mut line = String::new();
-        match std::io::stdin().read_line(&mut line) {
-            Ok(0) => Ok(None),
-            Ok(_) => Ok(Some(line)),
-            Err(err) => Err(err),
-        }
+        std::io::stdin()
+            .read_line(&mut line)
+            .map(|n| (n > 0).then_some(line))
     })
     .await
     .context("stdin reader task failed")?;
@@ -517,9 +497,13 @@ async fn handle_slash_command(st: &mut ChatState, cmd: SlashCommand) -> Result<(
             println!("resumed -> {}", st.session_id);
         }
         SlashCommand::Resume(None) => {
-            let list: ListSessionsResp = st.client.get_json("/api/v1/sessions").await?;
-            for sess in list.sessions.iter().take(10) {
-                println!("  {}  {}", sess.session_id, sess.cwd);
+            let list: serde_json::Value = st.client.get_json("/api/v1/sessions").await?;
+            for sess in list["sessions"].as_array().into_iter().flatten().take(10) {
+                println!(
+                    "  {}  {}",
+                    sess["session_id"].as_str().unwrap_or(""),
+                    sess["cwd"].as_str().unwrap_or("")
+                );
             }
         }
         SlashCommand::Model(spec) => {
@@ -584,21 +568,28 @@ async fn handle_slash_command(st: &mut ChatState, cmd: SlashCommand) -> Result<(
             );
         }
         SlashCommand::Approve(target_id) => {
-            let list: ListApprovalsResp = st.client.get_json("/api/v1/approvals").await?;
-            let Some(rec) = list.approvals.into_iter().find(|a| {
-                a.status == "pending"
-                    && target_id
-                        .as_deref()
-                        .map_or(true, |id| a.challenge.approval_id == id)
-            }) else {
+            let list: serde_json::Value = st.client.get_json("/api/v1/approvals").await?;
+            let Some(rec) = list["approvals"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|a| {
+                    a["status"].as_str() == Some("pending")
+                        && target_id.as_deref().map_or(true, |id| {
+                            a["challenge"]["approval_id"].as_str() == Some(id)
+                        })
+                })
+            else {
                 println!("no matching pending approval");
                 return Ok(());
             };
+            let ch = &rec["challenge"];
+            let aid = ch["approval_id"].as_str().unwrap_or("");
             println!(
-                "\x1b[1;33m[{}]\x1b[0m {}",
-                rec.challenge.approval_id, rec.challenge.summary
+                "\x1b[1;33m[{aid}]\x1b[0m {}",
+                ch["summary"].as_str().unwrap_or("")
             );
-            if let Some(ref preview) = rec.challenge.diff_preview {
+            if let Some(preview) = ch["diff_preview"].as_str() {
                 println!("{}", safe_prefix(preview, 1024));
             }
             print!("Approve? [y/n]: ");
@@ -616,12 +607,14 @@ async fn handle_slash_command(st: &mut ChatState, cmd: SlashCommand) -> Result<(
             };
             let body = build_approval_decide_request(
                 decision,
-                &rec.challenge.diff_sha256,
-                non_empty(Some(&rec.challenge.nonce)),
+                ch["diff_sha256"].as_str().unwrap_or(""),
+                non_empty(ch["nonce"].as_str()),
             );
-            let path = format!("/api/v1/approvals/{}/decide", rec.challenge.approval_id);
-            let _: serde_json::Value = st.client.post_json(&path, &body).await?;
-            println!("approval {} -> {decision}", rec.challenge.approval_id);
+            let _: serde_json::Value = st
+                .client
+                .post_json(&format!("/api/v1/approvals/{aid}/decide"), &body)
+                .await?;
+            println!("approval {aid} -> {decision}");
         }
         SlashCommand::Quit => {}
     }
@@ -631,52 +624,41 @@ async fn handle_slash_command(st: &mut ChatState, cmd: SlashCommand) -> Result<(
 async fn execute_prompt_turn(st: &mut ChatState, raw_prompt: &str) -> Result<()> {
     let prompt = expand_at_file_references(&st.cwd, raw_prompt).await?;
     let mut sse_rx = st.client.subscribe_events_sse("/api/v1/events").await.ok();
+    let is_mesh = st.host != "local";
+    let (url, body) = if is_mesh {
+        (
+            "/api/v1/mesh/dispatch".to_string(),
+            serde_json::json!({
+                "targetHostId": st.host,
+                "targetProvider": st.provider.unwrap_or_default(),
+                "action": "prompt",
+                "sessionId": st.session_id,
+                "prompt": prompt,
+                "cwd": st.cwd.display().to_string(),
+            }),
+        )
+    } else {
+        (
+            format!("/api/v1/sessions/{}/prompt", st.session_id),
+            serde_json::json!({
+                "prompt": prompt,
+                "provider": st.provider,
+                "modelTier": st.tier,
+                "model": st.model,
+                "reasoningEffort": st.thinking,
+            }),
+        )
+    };
     let client = st.client.clone();
-    let (session_id, host, provider, tier, model, thinking, cwd) = (
-        st.session_id.clone(),
-        st.host.clone(),
-        st.provider,
-        st.tier.clone(),
-        st.model.clone(),
-        st.thinking.clone(),
-        st.cwd.display().to_string(),
-    );
-
     let mut prompt_fut = Box::pin(async move {
-        if host != "local" {
-            let body = serde_json::json!({
-                "targetHostId": host,
-                "targetProvider": provider,
-                "sessionId": session_id,
-                "prompt": prompt,
-                "cwd": cwd,
-            });
-            let resp: serde_json::Value = client
-                .post_json_with_timeout("/api/v1/mesh/dispatch", &body, PROMPT_TURN_TIMEOUT)
-                .await?;
-            Ok::<String, anyhow::Error>(
-                resp.get("output")
-                    .or_else(|| resp.get("responseText"))
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-            )
+        let resp: serde_json::Value = client
+            .post_json_with_timeout(&url, &body, PROMPT_TURN_TIMEOUT)
+            .await?;
+        if is_mesh {
+            Ok::<(String, Option<String>), anyhow::Error>(extract_mesh_dispatch_reply(&resp))
         } else {
-            let body = serde_json::json!({
-                "prompt": prompt,
-                "provider": provider,
-                "modelTier": tier,
-                "model": model,
-                "reasoningEffort": thinking,
-            });
-            let resp: PromptResp = client
-                .post_json_with_timeout(
-                    &format!("/api/v1/sessions/{session_id}/prompt"),
-                    &body,
-                    PROMPT_TURN_TIMEOUT,
-                )
-                .await?;
-            Ok(resp.response_text)
+            let parsed: PromptResp = serde_json::from_value(resp)?;
+            Ok((parsed.response_text, None))
         }
     });
 
@@ -695,16 +677,23 @@ async fn execute_prompt_turn(st: &mut ChatState, raw_prompt: &str) -> Result<()>
                 return Ok(());
             }
             res = &mut prompt_fut => {
-                let final_text = res?;
-                if st.mode == OutputMode::Json {
-                    if !saw_text_delta && !final_text.is_empty() {
-                        let ev = DaemonStreamEvent::TextDelta { session_id: st.session_id.clone(), turn: 0, delta: final_text };
+                let (final_text, remote_sid) = res?;
+                if let Some(sid) = remote_sid {
+                    st.session_id = sid;
+                }
+                if !saw_text_delta && !final_text.is_empty() {
+                    if st.mode == OutputMode::Json {
+                        let ev = DaemonStreamEvent::TextDelta {
+                            session_id: st.session_id.clone(),
+                            turn: 0,
+                            delta: final_text,
+                        };
                         println!("{}", serde_json::to_string(&ev)?);
-                    }
-                } else {
-                    if !saw_text_delta && !final_text.is_empty() {
+                    } else {
                         print!("{final_text}");
                     }
+                }
+                if st.mode == OutputMode::Text {
                     println!();
                 }
                 return Ok(());
@@ -855,5 +844,31 @@ mod tests {
             let symlink_err = expand_at_file_references(tmp.path(), "read @link.txt").await;
             assert!(symlink_err.is_err());
         }
+    }
+
+    #[test]
+    fn prompt_resp_and_mesh_dispatch_reply_parse_daemon_wire_formats() {
+        let local: PromptResp =
+            serde_json::from_str(r#"{"response":"hello from daemon"}"#).unwrap();
+        assert_eq!(local.response_text, "hello from daemon");
+
+        let remote_val = serde_json::json!({
+            "dispatchId": "disp-1",
+            "sessionId": "remote-sess-42",
+            "reply": "hello from peer"
+        });
+        let (reply, remote_sid) = extract_mesh_dispatch_reply(&remote_val);
+        assert_eq!(reply, "hello from peer");
+        assert_eq!(remote_sid.as_deref(), Some("remote-sess-42"));
+    }
+
+    #[test]
+    fn cwd_matches_normalizes_lexical_paths() {
+        assert!(cwd_matches(
+            "/tmp/work/./repo/",
+            Path::new("/tmp/work/repo")
+        ));
+        assert!(cwd_matches("", Path::new("/tmp/work/repo")));
+        assert!(!cwd_matches("/tmp/other", Path::new("/tmp/work/repo")));
     }
 }
