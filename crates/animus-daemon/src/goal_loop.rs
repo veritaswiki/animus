@@ -22,6 +22,7 @@ use crate::acp_session::{
     get_or_create_session_binding_with_lifecycle, reap_ephemeral_session,
     sweep_acp_session_bindings, AgentLifecycle, SessionLifecyclePolicy,
 };
+use crate::context_inject::inject_prompt_for_session;
 use crate::error::DaemonError;
 use crate::openai_compat::OpenAiCompatTurnOptions;
 use crate::state::{DaemonState, SessionMessage};
@@ -401,10 +402,12 @@ async fn run_goal_turns(
         )
         .await;
 
+        let effective_prompt =
+            inject_prompt_for_session(state, session_id, cwd, &prompt, Some(goal_text)).await;
         let exec_res = tokio::select! {
             biased;
             _ = wait_for_cancel(cancel_rx) => None,
-            res = execute_goal_provider_turn(state, session_id, session_turn, cwd, provider, &prompt, opts) => Some(res),
+            res = execute_goal_provider_turn(state, session_id, session_turn, cwd, provider, &effective_prompt, opts) => Some(res),
         };
         let (stop_reason, response_text) = match exec_res {
             Some(Ok(pair)) => pair,

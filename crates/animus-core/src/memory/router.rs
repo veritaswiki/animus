@@ -2,6 +2,7 @@
 //! `hot_swap()`, automatic circuit-breaker degradation to [`SessionFrameProvider`], and
 //! mandatory attribution + redaction writeback gating.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -106,11 +107,29 @@ impl MemoryRouter {
         secret_store: &SecretStore,
         fallback: Arc<SessionFrameProvider>,
     ) -> Result<Self, CoreError> {
+        Self::from_configs_with_config(
+            configs,
+            varlock_cfg,
+            secret_store,
+            fallback,
+            MemoryRouterConfig::default(),
+        )
+    }
+
+    pub fn from_configs_with_config(
+        configs: &[MemoryProviderConfig],
+        varlock_cfg: &VarlockProxyConfig,
+        secret_store: &SecretStore,
+        fallback: Arc<SessionFrameProvider>,
+        mut router_cfg: MemoryRouterConfig,
+    ) -> Result<Self, CoreError> {
         let mut primary: Option<Arc<dyn MemoryProvider>> = None;
+        let mut matched_cfg: Option<&MemoryProviderConfig> = None;
         for cfg in configs {
             if ExternalMemoryProvider::matches_config(cfg) {
                 let provider = ExternalMemoryProvider::from_config(cfg, varlock_cfg, secret_store)?;
                 primary = Some(Arc::new(provider));
+                matched_cfg = Some(cfg);
                 break;
             }
         }
@@ -119,11 +138,35 @@ impl MemoryRouter {
                 if matches!(cfg.kind, MemoryProviderKind::HttpMemory) {
                     let provider = HttpMemoryProvider::from_config(cfg, varlock_cfg, secret_store)?;
                     primary = Some(Arc::new(provider));
+                    matched_cfg = Some(cfg);
                     break;
                 }
             }
         }
-        Ok(Self::new(primary, fallback, MemoryRouterConfig::default()))
+        if let Some(cfg) = matched_cfg {
+            if let Some(op_timeout) =
+                parse_duration_ms_extra(&cfg.extra, &["op_timeout_ms", "opTimeoutMs"], 50, 30_000)
+            {
+                router_cfg.op_timeout = op_timeout;
+            }
+            if let Some(health_timeout) = parse_duration_ms_extra(
+                &cfg.extra,
+                &["health_check_timeout_ms", "healthCheckTimeoutMs"],
+                50,
+                15_000,
+            ) {
+                router_cfg.health_check_timeout = health_timeout;
+            }
+        }
+        Ok(Self::new(primary, fallback, router_cfg))
+    }
+
+    pub fn has_primary(&self) -> bool {
+        self.binding.load().primary.is_some()
+    }
+
+    pub fn op_timeout(&self) -> Duration {
+        self.config.op_timeout
     }
 
     /// Returns the currently active primary provider ID, or the fallback provider ID if unbound.
@@ -463,4 +506,23 @@ impl MemoryRouter {
         guard.open_until = None;
         guard.last_error = None;
     }
+}
+
+fn parse_duration_ms_extra(
+    extra: &BTreeMap<String, serde_json::Value>,
+    keys: &[&str],
+    min_ms: u64,
+    max_ms: u64,
+) -> Option<Duration> {
+    for key in keys {
+        if let Some(val) = extra.get(*key) {
+            let parsed = val
+                .as_u64()
+                .or_else(|| val.as_str().and_then(|raw| raw.trim().parse::<u64>().ok()));
+            if let Some(ms) = parsed {
+                return Some(Duration::from_millis(ms.clamp(min_ms, max_ms)));
+            }
+        }
+    }
+    None
 }

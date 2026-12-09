@@ -14,6 +14,7 @@ pub(crate) mod acp_permission_parse;
 pub mod acp_permissions;
 pub mod acp_session;
 pub mod api;
+pub mod context_inject;
 pub mod crypto;
 pub mod error;
 pub mod goal_loop;
@@ -54,6 +55,10 @@ pub use a2a_client::A2aClient;
 pub use acp_permissions::{build_daemon_permission_handler, evaluate_acp_permission};
 pub use acp_session::{
     execute_external_provider_prompt, execute_live_acp_turn, LiveAcpTurnOutcome, SessionAcpBinding,
+};
+pub use context_inject::{
+    build_memory_router, compile_phase_locked_context, inject_prompt_for_session,
+    ContextInjectOptions, PhaseLockedContext, CONTEXT_INJECT_SCHEMA_VERSION,
 };
 pub use crypto::{
     canonicalize_json_jcs, decode_verifying_key_b64url, verify_agent_card_signature,
