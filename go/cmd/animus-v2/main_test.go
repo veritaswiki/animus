@@ -530,3 +530,59 @@ func TestTUISnapshotExitsZero(t *testing.T) {
 		t.Fatalf("expected non-empty snapshot frame output")
 	}
 }
+
+func TestTUILiveExecutorFlagsAndSnapshot(t *testing.T) {
+	execSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/status" {
+			_ = json.NewEncoder(w).Encode(flywheel.ExecutorPoolStatus{
+				ActiveCount:  2,
+				QueuedCount:  3,
+				MaxSlots:     6,
+				CircuitState: flywheel.CircuitClosed,
+				Healthy:      true,
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer execSrv.Close()
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "flywheel.jsonl")
+	queuePath := writeTempJSON(t, dir, "queue.json", map[string]any{"items": []any{}})
+	sessDir := filepath.Join(dir, "sessions")
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"tui",
+		"--log", logPath,
+		"--executor-url", "https://executor.example.com",
+		"--snapshot",
+	}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatalf("expected non-loopback --executor-url to be rejected without --allow-non-loopback")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"tui",
+		"--log", logPath,
+		"--executor-url", execSrv.URL,
+		"--queue", queuePath,
+		"--session-dir", sessDir,
+		"--max-slots", "6",
+		"--dry-run",
+		"--snapshot",
+		"--width", "100",
+		"--height", "26",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("tui live snapshot exited %d: stderr=%s", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "2/6") || !strings.Contains(out, "q:3") {
+		t.Fatalf("expected live executor metrics 2/6 q:3 in snapshot, got:\n%s", out)
+	}
+}

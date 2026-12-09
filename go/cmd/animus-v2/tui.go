@@ -17,6 +17,12 @@ func runTUI(args []string, stdout, stderr io.Writer) int {
 	envelopePath := fs.String("envelope", "", "path to policy envelope JSON")
 	legacyDir := fs.String("legacy-dir", "", "optional directory containing legacy runtime snapshots")
 	sessionDir := fs.String("session-dir", "", "optional directory containing session snapshots")
+	executorURL := fs.String("executor-url", "", "optional loopback/HTTPS executor endpoint URL")
+	queuePath := fs.String("queue", "", "optional path to frontier queue JSON for live AutoPump")
+	tokenEnv := fs.String("token-env", "", "optional env var holding executor bearer token")
+	allowNonLoopback := fs.Bool("allow-non-loopback", false, "explicitly permit non-loopback HTTPS executor URL")
+	maxSlots := fs.Int("max-slots", 0, "optional concurrency cap override")
+	dryRun := fs.Bool("dry-run", false, "evaluate policy and locks without dispatching")
 	hmacKeyEnv := fs.String("hmac-key-env", "", "optional env var holding HMAC receipt verification key")
 	overlayPath := fs.String("overlay", "", "optional path to private policy overlay")
 	owner := fs.String("owner", "tui-cp", "control plane owner identifier")
@@ -53,6 +59,31 @@ func runTUI(args []string, stdout, stderr io.Writer) int {
 	cp.SetStateClassOwner(flywheel.ClassControlPlane, cpOwner)
 	cp.SetStateClassOwner(flywheel.ClassApprover, appOwner)
 
+	var execProvider flywheel.PumpExecutor
+	if strings.TrimSpace(*executorURL) != "" {
+		provider, err := buildHTTPExecutor(*executorURL, *tokenEnv, *allowNonLoopback)
+		if err != nil {
+			return writeErr(stderr, err)
+		}
+		execProvider = provider
+	}
+
+	var pumpBridge *tui.AutoPumpBridge
+	var onPump func(context.Context) error
+	if strings.TrimSpace(*queuePath) != "" {
+		autoPump, err := flywheel.NewAutoPump(cp, execProvider, flywheel.AutoPumpConfig{
+			QueuePath: strings.TrimSpace(*queuePath),
+			Owner:     cpOwner,
+			MaxSlots:  *maxSlots,
+			DryRun:    *dryRun,
+		})
+		if err != nil {
+			return writeErr(stderr, err)
+		}
+		pumpBridge = tui.NewAutoPumpBridge(autoPump)
+		onPump = pumpBridge.Tick
+	}
+
 	if err := tui.Run(context.Background(), tui.Config{
 		ControlPlane:      cp,
 		LegacyDir:         strings.TrimSpace(*legacyDir),
@@ -64,6 +95,10 @@ func runTUI(args []string, stdout, stderr io.Writer) int {
 		RefreshInterval:   *refresh,
 		Snapshot:          *snapshot,
 		Out:               stdout,
+		Executor:          execProvider,
+		DryRun:            *dryRun,
+		OnPump:            onPump,
+		PumpBridge:        pumpBridge,
 	}); err != nil {
 		return writeErr(stderr, err)
 	}
