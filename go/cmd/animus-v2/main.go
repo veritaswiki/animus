@@ -20,9 +20,21 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		return writeErr(stderr, errors.New("usage: animus-v2 <flywheel|kguard|serve> [flags]"))
+		return writeErr(stderr, errors.New("usage: animus-v2 <status|pump|run|watch|approve|reject|enqueue|flywheel|kguard|serve> [flags]"))
 	}
 	switch args[0] {
+	case "status":
+		return runHarnessStatus(args[1:], stdout, stderr)
+	case "pump", "run":
+		return runHarnessPump(args[1:], stdout, stderr)
+	case "approve":
+		return runHarnessApprove(args[1:], stdout, stderr)
+	case "reject":
+		return runHarnessReject(args[1:], stdout, stderr)
+	case "watch":
+		return runHarnessWatch(args[1:], stdout, stderr)
+	case "enqueue":
+		return runHarnessEnqueue(args[1:], stdout, stderr)
 	case "flywheel":
 		return runFlywheel(args[1:], stdout, stderr)
 	case "kguard":
