@@ -297,3 +297,29 @@ func TestServeRejectsMissingLogAndNonLoopback(t *testing.T) {
 		t.Fatalf("expected non-zero exit for non-loopback listen addr")
 	}
 }
+
+func TestTUISnapshotExitsZero(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "flywheel.jsonl")
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"tui"}, &stdout, &stderr); code == 0 {
+		t.Fatalf("expected non-zero exit when --log missing for tui")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code := run([]string{
+		"tui",
+		"--log", logPath,
+		"--snapshot",
+		"--width", "80",
+		"--height", "24",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("tui --snapshot exited %d: stderr=%s", code, stderr.String())
+	}
+	if stdout.Len() == 0 {
+		t.Fatalf("expected non-empty snapshot frame output")
+	}
+}

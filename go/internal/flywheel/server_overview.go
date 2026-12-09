@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/veritaswiki/animus/go/internal/kguard"
 )
@@ -154,16 +155,20 @@ func (s *CockpitServer) broadcastOverview() {
 }
 
 func (s *CockpitServer) snapshotControlPlaneSummary() ([]WriteLockEntry, uint64, string) {
-	s.cp.mu.Lock()
-	defer s.cp.mu.Unlock()
-	repos := make([]string, 0, len(s.cp.locks))
-	for repo := range s.cp.locks {
+	return s.cp.SnapshotSummary(s.cfg.ControlPlaneOwner)
+}
+
+func (cp *ControlPlane) SnapshotSummary(defaultOwner string) ([]WriteLockEntry, uint64, string) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	repos := make([]string, 0, len(cp.locks))
+	for repo := range cp.locks {
 		repos = append(repos, repo)
 	}
 	sort.Strings(repos)
 	locks := make([]WriteLockEntry, 0)
 	for _, repo := range repos {
-		snap := s.cp.locks[repo].Snapshot()
+		snap := cp.locks[repo].Snapshot()
 		owners := make([]string, 0, len(snap))
 		for id := range snap {
 			owners = append(owners, id)
@@ -173,31 +178,50 @@ func (s *CockpitServer) snapshotControlPlaneSummary() ([]WriteLockEntry, uint64,
 			locks = append(locks, WriteLockEntry{Repo: repo, TaskID: id, Prefixes: snap[id]})
 		}
 	}
-	owner := s.cp.owners[ClassControlPlane]
+	owner := cp.owners[ClassControlPlane]
 	if owner == "" {
-		owner = s.cfg.ControlPlaneOwner
+		owner = defaultOwner
 	}
-	return locks, s.cp.state.LastSeq, owner
+	return locks, cp.state.LastSeq, owner
+}
+
+func (cp *ControlPlane) EvaluateAdmissionGate(req AdmitRequest) kguard.GateVerdict {
+	cp.mu.Lock()
+	gate := cp.gate
+	cp.mu.Unlock()
+	if gate == nil {
+		return kguard.AllowVerdict()
+	}
+	admitGate := *gate
+	admitGate.Envelope.RequireSignedReceipt = false
+	return admitGate.Evaluate(kguard.PolicyEvaluationRequest{
+		Repo: req.Repo, PublicEgress: req.PublicEgress, ModifiedPaths: req.WriteDomains,
+		InlineText: req.InlineText, Argv: req.Argv, NowUTC: time.Now().UTC().Format(time.RFC3339),
+	})
 }
 
 func (s *CockpitServer) buildOverview() OverviewResponse {
-	tasks := s.cp.Status()
+	return s.cp.BuildOverview(s.cfg.LegacyDir, s.cfg.ControlPlaneOwner)
+}
+
+func (cp *ControlPlane) BuildOverview(legacyDir, defaultOwner string) OverviewResponse {
+	tasks := cp.Status()
 	if tasks == nil {
 		tasks = []TaskRecord{}
 	}
-	locks, lastSeq, owner := s.snapshotControlPlaneSummary()
-	s.cp.mu.Lock()
-	eventCount := s.cp.state.EventCount
-	requireReceipt := s.cp.gate != nil && s.cp.gate.Envelope.RequireSignedReceipt
-	s.cp.mu.Unlock()
+	locks, lastSeq, owner := cp.SnapshotSummary(defaultOwner)
+	cp.mu.Lock()
+	eventCount := cp.state.EventCount
+	requireReceipt := cp.gate != nil && cp.gate.Envelope.RequireSignedReceipt
+	cp.mu.Unlock()
 
-	recent, _ := s.cp.log.ReadAll()
+	recent, _ := cp.log.ReadAll()
 	if recent == nil {
 		recent = []Event{}
 	} else if len(recent) > maxRecentEvents {
 		recent = recent[len(recent)-maxRecentEvents:]
 	}
-	legacy, legacyErr := ReadLegacySnapshot(s.cfg.LegacyDir)
+	legacy, legacyErr := ReadLegacySnapshot(legacyDir)
 	warnings := append([]string(nil), legacy.Warnings...)
 	if legacyErr != nil && len(warnings) == 0 {
 		warnings = append(warnings, legacyErr.Error())

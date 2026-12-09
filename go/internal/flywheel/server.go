@@ -353,18 +353,7 @@ func (s *CockpitServer) handleAssets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *CockpitServer) evaluateAdmissionGate(req AdmitRequest) kguard.GateVerdict {
-	s.cp.mu.Lock()
-	gate := s.cp.gate
-	s.cp.mu.Unlock()
-	if gate == nil {
-		return kguard.AllowVerdict()
-	}
-	admitGate := *gate
-	admitGate.Envelope.RequireSignedReceipt = false
-	return admitGate.Evaluate(kguard.PolicyEvaluationRequest{
-		Repo: req.Repo, PublicEgress: req.PublicEgress, ModifiedPaths: req.WriteDomains,
-		InlineText: req.InlineText, Argv: req.Argv, NowUTC: time.Now().UTC().Format(time.RFC3339),
-	})
+	return s.cp.EvaluateAdmissionGate(req)
 }
 
 func decodeStrictJSON(body io.Reader, dst any) error {
