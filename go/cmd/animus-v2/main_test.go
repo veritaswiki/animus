@@ -284,3 +284,16 @@ func TestKguardCheckAllowAndDeny(t *testing.T) {
 		t.Fatalf("kguard check deny expected exit 2, got %d: stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
 }
+
+func TestServeRejectsMissingLogAndNonLoopback(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"serve"}, &stdout, &stderr); code == 0 {
+		t.Fatalf("expected non-zero exit when --log missing")
+	}
+	stdout.Reset()
+	stderr.Reset()
+	logPath := filepath.Join(t.TempDir(), "events.jsonl")
+	if code := run([]string{"serve", "--log", logPath, "--listen", "0.0.0.0:17422"}, &stdout, &stderr); code == 0 {
+		t.Fatalf("expected non-zero exit for non-loopback listen addr")
+	}
+}

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Animus 飞轮主控台</title>
+  <link rel="stylesheet" href="/assets/cockpit.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar" role="banner">
+      <div class="topbar-row">
+        <div class="brand-block">
+          <div class="brand-line">
+            <h1 class="brand-title" id="brand-title">Animus 飞轮主控台</h1>
+            <span class="harness-tag" id="harness-tag">HARNESS — CLI / TUI / WEB</span>
+          </div>
+          <div class="meta-bar" id="header-meta" aria-live="polite">
+            <span class="meta-cell">
+              <span class="dot dot-unconfigured" id="sse-dot" aria-hidden="true"></span>
+              <span id="sse-label">连接中</span>
+            </span>
+            <span class="meta-cell" id="owner-meta">主控 —</span>
+            <span class="meta-cell" id="executor-meta">槽位 0/0</span>
+            <span class="meta-cell" id="circuit-meta">熔断 未配置</span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-secondary" id="lang-toggle" aria-label="Switch language">EN</button>
+          <button type="button" class="btn btn-secondary" id="theme-toggle" aria-label="切换主题">深色</button>
+          <button type="button" class="btn btn-primary" id="admit-open" aria-controls="admit-drawer" aria-expanded="false">准入任务</button>
+        </div>
+      </div>
+      <nav class="rings-strip" id="rings-strip" aria-label="飞轮四环"></nav>
+      <div class="kpi-strip" id="metrics-strip" aria-label="飞轮核心指标"></div>
+    </header>
+
+    <main class="main-grid" id="main-content">
+      <section class="panel panel-wide" aria-labelledby="tasks-heading">
+        <div class="panel-head">
+          <h2 class="panel-title" id="tasks-heading">运行任务与写域互斥锁</h2>
+          <span class="panel-meta" id="tasks-meta">0 任务 / 0 写锁</span>
+        </div>
+        <div class="table-wrap" id="tasks-container"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="approvals-heading">
+        <div class="panel-head">
+          <h2 class="panel-title" id="approvals-heading">红灯审批与去重告警</h2>
+          <span class="panel-meta" id="approvals-meta">0 待处理</span>
+        </div>
+        <div class="stack-list" id="approvals-container"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="events-heading">
+        <div class="panel-head">
+          <h2 class="panel-title" id="events-heading">实时事件流 EventLog</h2>
+          <span class="panel-meta" id="events-meta">0 条</span>
+        </div>
+        <div class="stack-list" id="events-container"></div>
+      </section>
+    </main>
+  </div>
+
+  <div class="drawer-backdrop hidden" id="drawer-backdrop" aria-hidden="true"></div>
+  <aside class="drawer hidden" id="admit-drawer" role="dialog" aria-modal="true" aria-labelledby="admit-title">
+    <div class="drawer-head">
+      <h2 class="panel-title" id="admit-title">准入新任务</h2>
+      <button type="button" class="btn btn-secondary" id="admit-close" aria-label="关闭抽屉">关闭</button>
+    </div>
+    <form class="drawer-form" id="admit-form" novalidate>
+      <label class="field">
+        <span class="field-label" id="lbl-task-id">任务 ID</span>
+        <input class="input" type="text" name="taskId" id="input-task-id" required autocomplete="off" placeholder="task-001">
+      </label>
+      <label class="field">
+        <span class="field-label" id="lbl-repo">目标仓库</span>
+        <input class="input" type="text" name="repo" id="input-repo" required autocomplete="off" placeholder="animus">
+      </label>
+      <label class="field">
+        <span class="field-label" id="lbl-owner">单写者 Owner</span>
+        <input class="input" type="text" name="owner" id="input-owner" autocomplete="off" placeholder="cockpit-cp">
+      </label>
+      <label class="field">
+        <span class="field-label" id="lbl-domains">写域路径（逗号分隔）</span>
+        <input class="input" type="text" name="writeDomains" id="input-domains" required autocomplete="off" placeholder="go/internal/flywheel">
+      </label>
+      <label class="field">
+        <span class="field-label" id="lbl-token">写操作令牌（未配置可留空）</span>
+        <input class="input" type="password" name="authToken" id="input-token" autocomplete="off" placeholder="可选 Bearer Token">
+      </label>
+      <div class="form-feedback hidden" id="admit-feedback" role="alert"></div>
+      <div class="drawer-actions">
+        <button type="button" class="btn btn-secondary" id="admit-cancel">取消</button>
+        <button type="submit" class="btn btn-primary" id="admit-submit">提交准入</button>
+      </div>
+    </form>
+  </aside>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <script src="/assets/cockpit.js" defer></script>
+</body>
+</html>
