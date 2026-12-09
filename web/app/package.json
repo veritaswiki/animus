@@ -1,6 +1,6 @@
 {
   "name": "animus-web-app",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "private": true,
   "type": "module",
   "description": "Local-first Animus Web Console & shared A2A v1.0.1 / Mesh / NOEMA contracts (optional CF Relay Worker archived under archive/cf-relay-worker)",

@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-09
+
+### Added
+- **Embedded Web Console in `animus-daemon` (`crates/animus-daemon`, `web/app`, `web/shared`)**: Retired `animus-ui-gpui` and unified `web/app/public` + `web/shared` directly inside `animus-daemon` via compile-time asset embedding (`build.rs` + `web_ui.rs`) with SHA-256 ETag/304 caching, strict CSP/COOP/CORP headers, traversal-safe path normalization, scoped local auth cookies, Ed25519 approval crypto (`web/app/src/shared/approval-crypto.ts`), and daemon route parity tests.
+- **Zero-Relay Direct P2P Mesh & NOEMA E2EE (Waves 1-A–1-D)**: Implemented direct peer-to-peer mesh without requiring a cloud relay, including identity deduplication and static `[[peers]]` config (Wave 1-A), Ed25519 peer JWT authentication and modular `security_mw` walls (Wave 1-B), direct A2A mesh execution and peer approvals (Wave 1-C), and direct NOEMA E2EE transport, `peer_bind_addr` listener, `/.well-known/agent.json` discovery, and `animus peer` CLI commands (Wave 1-D).
+- **Kernel K1 Session Persistence & Runtime Capabilities (`animus-daemon`, `animus-cli`, `animus-core`)**: Added atomic `SessionState` persistence with restart recovery, interactive `animus chat` CLI, OpenAI-compatible MCP tool bridge (`openai_compat/mcp_bridge.rs`) with bounded file-read tools, phase-locked context/skill injection (`context_inject.rs`), and structured daemon logging (`logging.rs`).
+
+### Changed & Fixed
+- **Full-Workspace Security & Async Hygiene Hardening**: Hardened `fs_util`, `context`, `skills`, `memory`, `noema`, `secret-proxy`, `mcp-gateway`, `self-improve`, `hook`, `acp`, `cli`, and `daemon` against symlink/TOCTOU escapes, path traversal, unbounded file/stream reads, ACP version-probe pipe deadlocks, and SSRF/smuggling vectors; offloaded blocking persistence/hot-reload/transcript I/O to `spawn_blocking` and zeroized Ed25519 key material and secrets.
+- **Repository Consolidation & Modularity**: Archived the optional Cloudflare Relay Worker under `archive/cf-relay-worker` (decoupled from default CI), split `security_mw.rs` into focused submodules (`host_origin`, `local_auth`, `peer_wall`, `problem`) under the LOC ceiling, and removed unused dead exports (`feature_flags`, `animus_core::dag`).
+
 ## [0.7.1] - 2026-12-08
 
 ### Fixed
