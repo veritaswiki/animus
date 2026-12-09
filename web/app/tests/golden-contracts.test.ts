@@ -116,7 +116,6 @@ import {
   type NoemaTopologyResponse,
   type SovereigntyLease,
 } from "../src/shared/noema.ts";
-import { extractApprovalChallenge } from "../../../archive/cf-relay-worker/src/worker/do/session/approval.ts";
 import {
   APPROVAL_ATTESTATION_DOMAIN,
   HubSigner,
@@ -124,11 +123,12 @@ import {
   base64UrlDecode,
   buildApprovalAttestationTranscript,
   canonicalizeJson,
+  extractApprovalChallenge,
   sha256Hex,
   utf8ToBytes,
   verifyApprovalAttestationWithPublicKey,
   verifyEd25519,
-} from "../../../archive/cf-relay-worker/src/worker/security/crypto.ts";
+} from "../src/shared/approval-crypto.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const GOLDEN_DIR = resolve(REPO_ROOT, "contracts/golden");

@@ -1,5 +1,4 @@
-// Searchable Settings Center (`⌘,` + Sidebar Gear).
-
+import { getLocalAuthToken, postLocalAuthSession, setLocalAuthToken } from "../api.js";
 import { t } from "../i18n/index.js";
 import { $, el, state } from "../store.js";
 import { createIcon } from "./icons.js";
@@ -19,9 +18,15 @@ function makeSegmented(options, activeValue, onSelect) {
   return seg;
 }
 
-export function isSettingsOpen() {
-  return Boolean($("settings-modal")?.classList?.contains("open"));
+function makeRow(label, desc, control, descClass = "settings-row-desc") {
+  const row = el("div", "settings-row");
+  const copy = el("div", "settings-row-copy");
+  copy.append(el("div", "settings-row-label", label), el("div", descClass, desc));
+  row.append(copy, control);
+  return row;
 }
+
+export const isSettingsOpen = () => Boolean($("settings-modal")?.classList?.contains("open"));
 
 export function openSettingsModal(handlers) {
   const modal = $("settings-modal");
@@ -33,9 +38,7 @@ export function openSettingsModal(handlers) {
   setTimeout(() => search?.focus(), 40);
 }
 
-export function closeSettingsModal() {
-  $("settings-modal")?.classList.remove("open");
-}
+export const closeSettingsModal = () => $("settings-modal")?.classList.remove("open");
 
 export function renderSettingsBody(query = "", handlers = {}) {
   const body = $("settings-body");
@@ -43,123 +46,83 @@ export function renderSettingsBody(query = "", handlers = {}) {
   body.textContent = "";
 
   const q = String(query || "").trim().toLowerCase();
-  const matches = (keywords) => {
-    if (!q) return true;
-    return keywords.toLowerCase().includes(q);
-  };
-
+  const matches = (keywords) => !q || keywords.toLowerCase().includes(q);
   const pendingCount = getPendingApprovalCount();
   const prefs = state.preferences;
-  let renderedRows = 0;
+
+  const makePrefItem = (labelKey, descKey, extraKw, options, activeVal, onSelect) => ({
+    keywords: `${t(labelKey)} ${t(descKey)} ${extraKw}`,
+    render: () => makeRow(t(labelKey), t(descKey), makeSegmented(options, activeVal, onSelect)),
+  });
 
   const groups = [
     {
       title: t("settings.secAppearance"),
       items: [
-        {
-          keywords: `${t("settings.themeLabel")} ${t("settings.themeDesc")} theme dark light system 主题 深色 浅色 外观`,
-          render: () => {
-            const row = el("div", "settings-row");
-            const copy = el("div", "settings-row-copy");
-            copy.append(
-              el("div", "settings-row-label", t("settings.themeLabel")),
-              el("div", "settings-row-desc", t("settings.themeDesc")),
-            );
-            const seg = makeSegmented(
-              [
-                { value: "system", label: t("settings.themeSystem") },
-                { value: "dark", label: t("settings.themeDark") },
-                { value: "light", label: t("settings.themeLight") },
-              ],
-              prefs.theme,
-              (val) => {
-                handlers.onUpdatePreference?.({ theme: val });
-                renderSettingsBody(query, handlers);
-              },
-            );
-            row.append(copy, seg);
-            return row;
+        makePrefItem(
+          "settings.themeLabel",
+          "settings.themeDesc",
+          "theme dark light system 主题 深色 浅色 外观",
+          [
+            { value: "system", label: t("settings.themeSystem") },
+            { value: "dark", label: t("settings.themeDark") },
+            { value: "light", label: t("settings.themeLight") },
+          ],
+          prefs.theme,
+          (val) => {
+            handlers.onUpdatePreference?.({ theme: val });
+            renderSettingsBody(query, handlers);
           },
-        },
-        {
-          keywords: `${t("settings.langLabel")} ${t("settings.langDesc")} language locale chinese english i18n 语言 中文 英文`,
-          render: () => {
-            const row = el("div", "settings-row");
-            const copy = el("div", "settings-row-copy");
-            copy.append(
-              el("div", "settings-row-label", t("settings.langLabel")),
-              el("div", "settings-row-desc", t("settings.langDesc")),
-            );
-            const seg = makeSegmented(
-              [
-                { value: "system", label: t("settings.langSystem") },
-                { value: "zh-CN", label: t("settings.langZh") },
-                { value: "en", label: t("settings.langEn") },
-              ],
-              prefs.language,
-              async (val) => {
-                await handlers.onUpdatePreference?.({ language: val });
-                renderSettingsBody($("settings-search")?.value || "", handlers);
-              },
-            );
-            row.append(copy, seg);
-            return row;
+        ),
+        makePrefItem(
+          "settings.langLabel",
+          "settings.langDesc",
+          "language locale chinese english i18n 语言 中文 英文",
+          [
+            { value: "system", label: t("settings.langSystem") },
+            { value: "zh-CN", label: t("settings.langZh") },
+            { value: "en", label: t("settings.langEn") },
+          ],
+          prefs.language,
+          async (val) => {
+            await handlers.onUpdatePreference?.({ language: val });
+            renderSettingsBody($("settings-search")?.value || "", handlers);
           },
-        },
+        ),
       ],
     },
     {
       title: t("settings.secOutput"),
       items: [
-        {
-          keywords: `${t("settings.thinkingLabel")} ${t("settings.thinkingDesc")} thinking reasoning collapse hide expand 思考 推理 折叠 隐藏 展开`,
-          render: () => {
-            const row = el("div", "settings-row");
-            const copy = el("div", "settings-row-copy");
-            copy.append(
-              el("div", "settings-row-label", t("settings.thinkingLabel")),
-              el("div", "settings-row-desc", t("settings.thinkingDesc")),
-            );
-            const seg = makeSegmented(
-              [
-                { value: "auto_collapse", label: t("settings.thinkingAuto") },
-                { value: "always_hide", label: t("settings.thinkingHide") },
-                { value: "always_expand", label: t("settings.thinkingExpand") },
-              ],
-              prefs.thinkingDisplay,
-              (val) => {
-                handlers.onUpdatePreference?.({ thinkingDisplay: val });
-                renderSettingsBody(query, handlers);
-              },
-            );
-            row.append(copy, seg);
-            return row;
+        makePrefItem(
+          "settings.thinkingLabel",
+          "settings.thinkingDesc",
+          "thinking reasoning collapse hide expand 思考 推理 折叠 隐藏 展开",
+          [
+            { value: "auto_collapse", label: t("settings.thinkingAuto") },
+            { value: "always_hide", label: t("settings.thinkingHide") },
+            { value: "always_expand", label: t("settings.thinkingExpand") },
+          ],
+          prefs.thinkingDisplay,
+          (val) => {
+            handlers.onUpdatePreference?.({ thinkingDisplay: val });
+            renderSettingsBody(query, handlers);
           },
-        },
-        {
-          keywords: `${t("settings.inspectorLabel")} ${t("settings.inspectorDesc")} workbench inspector sidebar panel 右侧 工作台 侧栏`,
-          render: () => {
-            const row = el("div", "settings-row");
-            const copy = el("div", "settings-row-copy");
-            copy.append(
-              el("div", "settings-row-label", t("settings.inspectorLabel")),
-              el("div", "settings-row-desc", t("settings.inspectorDesc")),
-            );
-            const seg = makeSegmented(
-              [
-                { value: "true", label: t("settings.show") },
-                { value: "false", label: t("settings.hide") },
-              ],
-              String(Boolean(prefs.inspectorVisible)),
-              (val) => {
-                handlers.onUpdatePreference?.({ inspectorVisible: val === "true" });
-                renderSettingsBody(query, handlers);
-              },
-            );
-            row.append(copy, seg);
-            return row;
+        ),
+        makePrefItem(
+          "settings.inspectorLabel",
+          "settings.inspectorDesc",
+          "workbench inspector sidebar panel 右侧 工作台 侧栏",
+          [
+            { value: "true", label: t("settings.show") },
+            { value: "false", label: t("settings.hide") },
+          ],
+          String(Boolean(prefs.inspectorVisible)),
+          (val) => {
+            handlers.onUpdatePreference?.({ inspectorVisible: val === "true" });
+            renderSettingsBody(query, handlers);
           },
-        },
+        ),
       ],
     },
     {
@@ -168,30 +131,58 @@ export function renderSettingsBody(query = "", handlers = {}) {
         {
           keywords: `${t("settings.endpointLabel")} ${t("settings.statusLabel")} connection channel host endpoint 连接 通道 地址 主机`,
           render: () => {
-            const row = el("div", "settings-row");
-            const copy = el("div", "settings-row-copy");
-            copy.append(
-              el("div", "settings-row-label", t("settings.endpointLabel")),
-              el("div", "mono muted", typeof location !== "undefined" ? location.origin : "https://app.example.com"),
-            );
             const status = el("div", "meta-inline");
-            status.appendChild(el("span", `status-dot ${state.connOnline ? "online" : ""}`.trim()));
-            status.appendChild(
+            status.append(
+              el("span", `status-dot ${state.connOnline ? "online" : ""}`.trim()),
               el("span", "", t(state.connLabelKey || "conn.connecting", state.connLabelParams || undefined)),
             );
-            row.append(copy, status);
-            return row;
+            return makeRow(
+              t("settings.endpointLabel"),
+              typeof location !== "undefined" ? location.origin : "http://127.0.0.1:17421",
+              status,
+              "mono muted",
+            );
           },
         },
         {
-          keywords: `${t("settings.demoLabel")} ${t("settings.demoDesc")} demo preview pair device 演示 配对 设备`,
+          keywords: `${t("settings.tokenLabel")} ${t("settings.tokenDesc")} bearer token auth daemon 令牌 认证`,
           render: () => {
-            const row = el("div", "settings-row");
-            const copy = el("div", "settings-row-copy");
-            copy.append(
-              el("div", "settings-row-label", t("settings.demoLabel")),
-              el("div", "settings-row-desc", t("settings.demoDesc")),
-            );
+            const hasToken = Boolean(getLocalAuthToken());
+            const acts = el("div", "action-bar");
+            const input = document.createElement("input");
+            input.type = "password";
+            input.className = "input";
+            input.autocomplete = "off";
+            input.placeholder = hasToken ? t("settings.tokenSaved") : t("banner.tokenPlaceholder");
+            input.setAttribute("aria-label", t("banner.tokenAria"));
+            const applyBtn = el("button", "btn btn-sm", t("banner.tokenSubmit"));
+            applyBtn.type = "button";
+            applyBtn.addEventListener("click", async () => {
+              const val = input.value.trim();
+              if (!val) return;
+              setLocalAuthToken(val);
+              const res = await postLocalAuthSession();
+              if (!res.ok && res.status === 401) setLocalAuthToken("");
+              await handlers.onAuthRefresh?.();
+              renderSettingsBody(query, handlers);
+            });
+            acts.append(input, applyBtn);
+            if (hasToken) {
+              const clearBtn = el("button", "btn btn-sm", t("settings.tokenClear"));
+              clearBtn.type = "button";
+              clearBtn.addEventListener("click", async () => {
+                setLocalAuthToken("");
+                await handlers.onAuthRefresh?.();
+                renderSettingsBody(query, handlers);
+              });
+              acts.appendChild(clearBtn);
+            }
+            return makeRow(t("settings.tokenLabel"), t("settings.tokenDesc"), acts);
+          },
+        },
+        {
+          keywords: `${t("settings.demoLabel")} ${t("settings.demoDesc")} demo preview pair peer device 演示 配对 设备`,
+          render: () => {
             const acts = el("div", "action-bar");
             const demoBtn = el(
               "button",
@@ -210,8 +201,7 @@ export function renderSettingsBody(query = "", handlers = {}) {
               handlers.onOpenPair?.();
             });
             acts.append(demoBtn, pairBtn);
-            row.append(copy, acts);
-            return row;
+            return makeRow(t("settings.demoLabel"), t("settings.demoDesc"), acts);
           },
         },
       ],
@@ -222,42 +212,21 @@ export function renderSettingsBody(query = "", handlers = {}) {
         {
           keywords: `${t("settings.policyLabel")} ${t("settings.policyDesc")} security approval guarded 安全 审批 策略`,
           render: () => {
-            const r1 = el("div", "settings-row");
-            const c1 = el("div", "settings-row-copy");
-            c1.append(
-              el("div", "settings-row-label", t("settings.policyLabel")),
-              el("div", "settings-row-desc", t("settings.policyDesc")),
-            );
-            const jumpBtn = el(
-              "button",
-              "btn btn-sm",
-              t("settings.pendingCount", { count: pendingCount }),
-            );
+            const jumpBtn = el("button", "btn btn-sm", t("settings.pendingCount", { count: pendingCount }));
             jumpBtn.type = "button";
             jumpBtn.addEventListener("click", () => {
               closeSettingsModal();
               handlers.onJumpApprovals?.();
             });
-            r1.append(c1, jumpBtn);
-            return r1;
+            return makeRow(t("settings.policyLabel"), t("settings.policyDesc"), jumpBtn);
           },
         },
         {
           keywords: `${t("settings.sandboxLabel")} ${t("settings.sandboxDesc")} sandbox isolation preview 安全 沙箱 隔离`,
           render: () => {
-            const r2 = el("div", "settings-row");
-            const c2 = el("div", "settings-row-copy");
-            c2.append(
-              el("div", "settings-row-label", t("settings.sandboxLabel")),
-              el("div", "settings-row-desc", t("settings.sandboxDesc")),
-            );
             const badge = el("span", "settings-status");
-            badge.append(
-              el("span", "status-dot ok"),
-              el("span", "", t("settings.sandboxEnforced")),
-            );
-            r2.append(c2, badge);
-            return r2;
+            badge.append(el("span", "status-dot ok"), el("span", "", t("settings.sandboxEnforced")));
+            return makeRow(t("settings.sandboxLabel"), t("settings.sandboxDesc"), badge);
           },
         },
       ],
@@ -271,31 +240,25 @@ export function renderSettingsBody(query = "", handlers = {}) {
             const details = el("details", "tech-details");
             if (q) details.open = true;
             const advSum = el("summary", "");
-            advSum.append(
-              createIcon("chevronRight", 13, "ui-icon tech-details-chev"),
-              el("span", "", t("settings.advancedSummary")),
-            );
+            advSum.append(createIcon("chevronRight", 13, "ui-icon tech-details-chev"), el("span", "", t("settings.advancedSummary")));
             details.appendChild(advSum);
             const inner = el("div", "tech-details-body");
 
-            // Cross-host delegation tester
             inner.appendChild(el("strong", "", t("settings.federateHeading")));
-            const srcSel = document.createElement("select");
-            srcSel.className = "select";
-            srcSel.id = "a2a-source";
-            const tgtSel = document.createElement("select");
-            tgtSel.className = "select";
-            tgtSel.id = "a2a-target";
-            for (const h of state.harnesses) {
-              const hostLabel = h.displayName || h.harnessId || t("composer.noHost");
-              const optText = h.channel ? `${hostLabel} (${h.channel})` : hostLabel;
-              const o1 = el("option", "", optText);
-              o1.value = h.harnessId || "";
-              const o2 = el("option", "", optText);
-              o2.value = h.harnessId || "";
-              srcSel.appendChild(o1);
-              tgtSel.appendChild(o2);
-            }
+            const mkSel = (id) => {
+              const s = document.createElement("select");
+              s.className = "select";
+              s.id = id;
+              for (const h of state.harnesses) {
+                const label = h.displayName || h.harnessId || t("composer.noHost");
+                const opt = el("option", "", h.channel ? `${label} (${h.channel})` : label);
+                opt.value = h.harnessId || "";
+                s.appendChild(opt);
+              }
+              return s;
+            };
+            const srcSel = mkSel("a2a-source");
+            const tgtSel = mkSel("a2a-target");
             if (state.harnesses.length > 1) tgtSel.value = state.harnesses[1].harnessId;
             const promptEl = document.createElement("textarea");
             promptEl.id = "a2a-prompt";
@@ -305,9 +268,7 @@ export function renderSettingsBody(query = "", handlers = {}) {
             runBtn.type = "button";
             const sseLog = el("div", "sse-log");
             sseLog.id = "a2a-sse-log";
-            runBtn.addEventListener("click", () =>
-              handlers.onRunFederation?.(srcSel.value, tgtSel.value, promptEl.value.trim()),
-            );
+            runBtn.addEventListener("click", () => handlers.onRunFederation?.(srcSel.value, tgtSel.value, promptEl.value.trim()));
             inner.append(
               el("div", "subtle", t("settings.federateSource")),
               srcSel,
@@ -318,7 +279,6 @@ export function renderSettingsBody(query = "", handlers = {}) {
               sseLog,
             );
 
-            // Capability Manifest
             inner.appendChild(el("strong", "", t("settings.agentCardHeading")));
             const activeHost = state.harnesses.find((x) => x.harnessId === state.selectedHarnessId);
             if (activeHost?.agentCard) {
@@ -329,19 +289,12 @@ export function renderSettingsBody(query = "", handlers = {}) {
               inner.appendChild(el("div", "muted", t("settings.agentCardEmpty")));
             }
 
-            // Cross-host ACL list
             inner.appendChild(el("strong", "", t("settings.aclHeading")));
             if (state.aclRules.length === 0) {
               inner.appendChild(el("div", "muted", t("settings.aclEmpty")));
             } else {
               for (const r of state.aclRules) {
-                inner.appendChild(
-                  el(
-                    "div",
-                    "mono subtle",
-                    `${r.callerHarnessId} → ${r.targetHarnessId} · ${(r.allowedSkills || []).join(", ")}`,
-                  ),
-                );
+                inner.appendChild(el("div", "mono subtle", `${r.callerHarnessId} → ${r.targetHarnessId} · ${(r.allowedSkills || []).join(", ")}`));
               }
             }
 
@@ -353,18 +306,13 @@ export function renderSettingsBody(query = "", handlers = {}) {
     },
   ];
 
-  const rowMatches = groups.map((grp) => ({
-    grp,
-    items: grp.items.filter((it) => matches(it.keywords)),
-  }));
+  const rowMatches = groups.map((grp) => ({ grp, items: grp.items.filter((it) => matches(it.keywords)) }));
   const anyDirectMatch = rowMatches.some((entry) => entry.items.length > 0);
   const resolvedGroups = anyDirectMatch
     ? rowMatches
-    : groups.map((grp) => ({
-        grp,
-        items: matches(grp.title) ? grp.items : [],
-      }));
+    : groups.map((grp) => ({ grp, items: matches(grp.title) ? grp.items : [] }));
 
+  let renderedRows = 0;
   for (const { grp, items: visibleItems } of resolvedGroups) {
     if (visibleItems.length === 0) continue;
     const sec = el("section", "settings-group");
@@ -375,8 +323,5 @@ export function renderSettingsBody(query = "", handlers = {}) {
     }
     body.appendChild(sec);
   }
-
-  if (renderedRows === 0) {
-    body.appendChild(el("div", "muted", t("settings.noResults", { query })));
-  }
+  if (renderedRows === 0) body.appendChild(el("div", "muted", t("settings.noResults", { query })));
 }

@@ -1,8 +1,24 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { extname, resolve } from "node:path";
 import test from "node:test";
-import { resolve } from "node:path";
 
-const DIST_DIR = resolve(import.meta.dirname, "../dist");
+const WEB_APP_DIR = resolve(import.meta.dirname, "..");
+const DIST_DIR = resolve(WEB_APP_DIR, "dist");
+
+function collectSourceFiles(dir: string, exts: string[]): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "dist" || entry.name === "node_modules") continue;
+    const full = resolve(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectSourceFiles(full, exts));
+    } else if (exts.includes(extname(full).toLowerCase())) {
+      out.push(full);
+    }
+  }
+  return out;
+}
 
 test("api.js routes mesh, hot-reload, and noema calls cleanly across daemon and hub modes", async () => {
   const storeMod = (await import(resolve(DIST_DIR, "store.js"))) as {
@@ -138,5 +154,68 @@ test("api.js attaches Bearer auth with Headers instances and exchanges local aut
     globalThis.fetch = origFetch;
     if (origStorage === undefined) delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
     else (globalThis as { sessionStorage?: Storage }).sessionStorage = origStorage;
+  }
+});
+
+test("api.js buildPeerPairCommand builds zero-relay animus peer commands", async () => {
+  const apiMod = (await import(resolve(DIST_DIR, "api.js"))) as {
+    buildPeerPairCommand: (channel: string, peerId?: string, origin?: string) => string;
+  };
+  const cmdWithPeer = apiMod.buildPeerPairCommand("stable", "studio-mac", "http://127.0.0.1:17421/");
+  assert.equal(cmdWithPeer, "animus peer pair --endpoint http://127.0.0.1:17421 --channel stable --peer studio-mac");
+  const cmdDefault = apiMod.buildPeerPairCommand("dev", "", "http://127.0.0.1:17421");
+  assert.equal(cmdDefault, "animus peer pair --endpoint http://127.0.0.1:17421 --channel dev");
+  assert.equal(cmdWithPeer.includes("relay " + "enroll"), false);
+});
+
+test("Zero-Relay Convergence Gate: web/app forbids archive imports, workers-types/wrangler config, and legacy relay enroll strings", () => {
+  const archiveNeedle = "archive/" + "cf-relay-worker";
+  const workersTypesNeedle = "@cloudflare/" + "workers-types";
+  const wranglerNeedle = "wran" + "gler";
+  const relayEnrollNeedle = "animus relay " + "enroll";
+
+  const codeFiles = [
+    ...collectSourceFiles(resolve(WEB_APP_DIR, "src"), [".ts", ".js", ".mjs"]),
+    ...collectSourceFiles(resolve(WEB_APP_DIR, "public"), [".js", ".mjs", ".html", ".css"]),
+    ...collectSourceFiles(resolve(WEB_APP_DIR, "tests"), [".ts", ".js", ".mjs"]),
+  ];
+
+  for (const file of codeFiles) {
+    const content = readFileSync(file, "utf8");
+    assert.equal(
+      content.includes(archiveNeedle),
+      false,
+      `Forbidden archive import/reference found in ${file}`,
+    );
+  }
+
+  const runtimeAndConfigFiles = [
+    resolve(WEB_APP_DIR, "tsconfig.json"),
+    resolve(WEB_APP_DIR, "tsconfig.check.json"),
+    ...collectSourceFiles(resolve(WEB_APP_DIR, "src"), [".ts", ".js", ".mjs"]),
+    ...collectSourceFiles(resolve(WEB_APP_DIR, "public"), [".js", ".mjs", ".html"]),
+  ];
+
+  for (const file of runtimeAndConfigFiles) {
+    const content = readFileSync(file, "utf8");
+    assert.equal(
+      content.includes(workersTypesNeedle),
+      false,
+      `Forbidden workers-types reference found in ${file}`,
+    );
+    assert.equal(
+      content.toLowerCase().includes(wranglerNeedle),
+      false,
+      `Forbidden wrangler reference found in ${file}`,
+    );
+  }
+
+  for (const file of collectSourceFiles(resolve(WEB_APP_DIR, "public"), [".js", ".mjs", ".html"])) {
+    const content = readFileSync(file, "utf8");
+    assert.equal(
+      content.includes(relayEnrollNeedle),
+      false,
+      `Forbidden legacy relay enroll string found in ${file}`,
+    );
   }
 });
