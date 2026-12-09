@@ -25,8 +25,8 @@ mod context_test;
 
 pub use output::{spill_and_truncate_output, truncate_middle, ContextMeterTracker, SpilledOutput};
 pub use skills::{
-    parse_skill_front_matter, read_skill_section, scan_trusted_skills, DirectoryTrustGate,
-    SkillFrontMatter, MAX_SKILL_FILE_BYTES,
+    compile_skill_index, parse_skill_front_matter, read_skill_section, scan_trusted_skills,
+    CompiledSkillIndex, DirectoryTrustGate, SkillFrontMatter, MAX_SKILL_FILE_BYTES,
 };
 pub use trace_store::{
     OutOfBandTraceStore, SessionTraceSummary, TraceBlobRecord, TraceRequestRecord,

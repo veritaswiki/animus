@@ -288,6 +288,9 @@ pub async fn prompt_session(
         reasoning_effort: req.reasoning_effort.clone(),
         permission_policy: None,
     };
+    let effective_prompt =
+        crate::context_inject::inject_prompt_for_api_turn(&state, &id, &cwd, provider, &req.prompt)
+            .await;
     let outcome = execute_session_prompt_turn_with_options(
         &state,
         &id,
@@ -295,7 +298,7 @@ pub async fn prompt_session(
         &cwd,
         provider,
         req.provider,
-        &req.prompt,
+        &effective_prompt,
         &openai_options,
     )
     .await?;
@@ -551,13 +554,16 @@ pub async fn handle_hook(
                 .as_deref()
                 .map(|l| format!(" noema_locus={l}"))
                 .unwrap_or_default();
+            let system_message = crate::context_inject::build_session_start_inject_message(
+                &state,
+                &sess,
+                &locus_suffix,
+            )
+            .await;
             serde_json::json!({
                 "injectSteps": [{
                     "systemMessage": {
-                        "systemMessage": format!(
-                            "[animus-session] channel={} provider={} session={} genui_mode={:?}{locus_suffix}",
-                            sess.channel, sess.provider, sess.session_id, sess.genui_mode
-                        )
+                        "systemMessage": system_message
                     }
                 }]
             })
