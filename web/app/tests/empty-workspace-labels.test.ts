@@ -581,3 +581,53 @@ test("openHarnessWebSocket handles fetch errors safely and connectHarnessWebSock
     g.clearTimeout = prevClearTimeout;
   }
 });
+
+test("loadLiveFleet keeps demoMode false and harnesses empty when local daemon is unreachable", async () => {
+  ensureDistBuilt();
+  installMiniDom();
+  const { state } = await import(resolve(DIST_DIR, "store.js"));
+  const { createFleetRuntime } = await import(resolve(DIST_DIR, "controllers/fleet-runtime.js"));
+
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevFetch = g.fetch;
+  let mode: "http503" | "network" = "http503";
+
+  g.fetch = async () => {
+    if (mode === "network") throw new Error("ECONNREFUSED");
+    return new Response(JSON.stringify({ detail: "daemon unavailable" }), {
+      status: 503,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  try {
+    const runtime = createFleetRuntime({
+      appendMessage: () => {},
+      handleGenUiAction: () => {},
+      pacedStreamFlush: { schedule: () => {}, flushNow: () => {} },
+      getStickyScroll: () => null,
+      refreshSidebar: () => {},
+      refreshComposer: () => {},
+      refreshWorkbench: () => {},
+      getNoemaActions: () => null,
+    });
+
+    state.demoMode = false;
+    state.harnesses = [];
+    state.sessions = [];
+    await runtime.loadLiveFleet();
+    assert.equal(state.demoMode, false, "HTTP 503 must not silently enable demoMode");
+    assert.equal(state.harnesses.length, 0, "HTTP 503 must not inject synthetic harnesses");
+
+    mode = "network";
+    state.demoMode = false;
+    state.harnesses = [];
+    state.sessions = [];
+    await runtime.loadLiveFleet();
+    assert.equal(state.demoMode, false, "Network error must not silently enable demoMode");
+    assert.equal(state.harnesses.length, 0, "Network error must not inject synthetic harnesses");
+  } finally {
+    if (prevFetch === undefined) delete g.fetch;
+    else g.fetch = prevFetch;
+  }
+});

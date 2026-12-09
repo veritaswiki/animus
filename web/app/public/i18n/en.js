@@ -1,8 +1,3 @@
-/**
- * Default English (en) locale catalog — bundled synchronously as fallback.
- * All non-English catalogs load lazily via dynamic `import()` in `./index.js`.
- */
-
 export const locale = "en";
 
 export const messages = Object.freeze({
@@ -210,7 +205,7 @@ export const messages = Object.freeze({
   "field.upgradeReclaimed": "Primary restored",
   "field.upgradeFailover": "Standby active",
   "field.techDetails": "Animus Sovereign Cipher details",
-  "field.techCipher": "Animus Sovereign Cipher: end-to-end encrypted relay channel with forward-secret key rotation and monotonic epoch fencing.",
+  "field.techCipher": "Animus Sovereign Cipher: end-to-end encrypted direct peer channel with forward-secret key rotation and monotonic epoch fencing.",
   "field.rolePrime": "Primary",
   "field.roleActing": "Acting Primary",
   "field.roleShadow": "Standby",
@@ -284,9 +279,13 @@ export const messages = Object.freeze({
   "settings.secConnection": "Connection & Channel",
   "settings.endpointLabel": "Workspace endpoint",
   "settings.statusLabel": "Connection status",
+  "settings.tokenLabel": "Local daemon Bearer token",
+  "settings.tokenDesc": "Authenticate directly with this local daemon using your session Bearer token.",
+  "settings.tokenSaved": "Bearer token active (enter new to replace)…",
+  "settings.tokenClear": "Clear",
   "settings.demoLabel": "Interactive demo mode",
   "settings.demoDesc": "Explore streaming output, tool groups, and approvals with sample data.",
-  "settings.pairBtn": "Pair new device",
+  "settings.pairBtn": "Pair peer device",
   "settings.secSecurity": "Security & Approvals",
   "settings.policyLabel": "Change approval policy",
   "settings.policyDesc": "Guarded edits, self-improvements, and stable deployments require explicit approval.",
@@ -330,7 +329,7 @@ export const messages = Object.freeze({
   "cmd.toggleSidebar": "Toggle sessions sidebar",
   "cmd.toggleWorkbench": "Toggle context workbench",
   "cmd.openSettings": "Open settings",
-  "cmd.openPair": "Pair new device",
+  "cmd.openPair": "Pair peer device",
   "cmd.agentOnHost": "{agent} on {host}",
   "cmd.statusReady": "Ready",
   "cmd.statusBusy": "Busy",
@@ -338,13 +337,13 @@ export const messages = Object.freeze({
   "cmd.stateOn": "On",
   "cmd.stateOff": "Off",
 
-  "pair.title": "Pair a Private Device",
-  "pair.desc": "Create a 5-minute single-use enrollment token. Your local daemon connects outbound securely with zero open ports.",
+  "pair.title": "Pair a Peer Device",
+  "pair.desc": "Generate a direct zero-relay animus peer command to link another local daemon over your private network.",
   "pair.channelLabel": "Isolation Channel",
-  "pair.hostIdLabel": "Device name (optional)",
+  "pair.hostIdLabel": "Peer name (optional)",
   "pair.hostIdPlaceholder": "e.g. studio-dev or laptop-stable",
-  "pair.generate": "Generate 5-Min Token",
-  "pair.commandLabel": "Run on your device",
+  "pair.generate": "Generate Peer Command",
+  "pair.commandLabel": "Run on your peer device",
   "pair.close": "Close",
 
   "banner.retry": "Retry",

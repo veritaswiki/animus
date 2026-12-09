@@ -1,15 +1,9 @@
-/**
- * Animus Web Console SPA entry point (zero-bundler native ES Modules).
- * Thin orchestrator connecting preferences/i18n, layout drawers, fleet runtime,
- * dual sidebars, streaming chat, inline approvals, Settings, and ⌘K palette.
- */
-
 import {
+  buildPeerPairCommand,
   createRemoteSession,
   deleteRemoteSession,
   fetchPreferences,
   patchPreferences,
-  postCreateEnrollment,
 } from "./api.js";
 import { createFleetRuntime } from "./controllers/fleet-runtime.js";
 import {
@@ -50,23 +44,15 @@ import { copyTextWithFallback } from "./views/feedback.js";
 import { renderComposerDock, renderComposerThinkingToggle } from "./views/mesh.js";
 import { closeSessionMenu, refreshConnIndicator, renderSessionsSidebar } from "./views/sidebar.js";
 import { createPacedStreamer } from "./views/streaming.js";
-import {
-  applyWorkbenchTab,
-  renderAllWorkbenchPanels,
-  renderChangesPanel,
-} from "./views/workbench.js";
+import { applyWorkbenchTab, renderAllWorkbenchPanels, renderChangesPanel } from "./views/workbench.js";
 
 let stickyScroll = null;
-let noemaActionsPromise = null;
-let meshActionsPromise = null;
-let settingsModPromise = null;
-let cmdModPromise = null;
-let artifactModPromise = null;
-let cmdListenersReady = false;
+const lazyCache = Object.create(null);
+const loadLazy = (key, loader) => (lazyCache[key] ||= loader());
 
-function loadMeshActions() {
-  if (!meshActionsPromise) {
-    meshActionsPromise = import("./views/mesh-actions.js").then((mod) =>
+const loadMeshActions = () =>
+  loadLazy("mesh", () =>
+    import("./views/mesh-actions.js").then((mod) =>
       mod.createMeshActions({
         appendMessage,
         decideApproval: runtime.decideApproval,
@@ -78,75 +64,54 @@ function loadMeshActions() {
         onRetryLive: () => void runtime.loadLiveFleet(),
         onOpenDemo: () => void runtime.enableDemoMode(true),
       }),
-    );
-  }
-  return meshActionsPromise;
-}
-
-function loadSettingsMod() {
-  if (!settingsModPromise) settingsModPromise = import("./views/settings.js");
-  return settingsModPromise;
-}
-
-function loadCmdMod() {
-  if (!cmdModPromise) {
-    cmdModPromise = import("./views/command-palette.js").then((mod) => {
-      if (!cmdListenersReady) {
-        mod.initCommandPaletteListeners();
-        cmdListenersReady = true;
-      }
+    ),
+  );
+const loadSettingsMod = () => loadLazy("settings", () => import("./views/settings.js"));
+const loadArtifactMod = () => loadLazy("artifact", () => import("./views/artifact-drawer.js"));
+const loadCmdMod = () =>
+  loadLazy("cmd", () =>
+    import("./views/command-palette.js").then((mod) => {
+      mod.initCommandPaletteListeners();
       return mod;
-    });
-  }
-  return cmdModPromise;
-}
-
-function loadArtifactMod() {
-  if (!artifactModPromise) artifactModPromise = import("./views/artifact-drawer.js");
-  return artifactModPromise;
-}
-
-function loadNoemaActions() {
-  if (!noemaActionsPromise) {
-    noemaActionsPromise = import("./views/noema-actions.js").then((mod) =>
+    }),
+  );
+const loadNoemaActions = () =>
+  loadLazy("noema", () =>
+    import("./views/noema-actions.js").then((mod) =>
       mod.createNoemaActions({
         appendMessage,
         refreshFieldView: () => refreshWorkbench(),
         onRetryLive: () => void runtime.loadLiveFleet(),
         onOpenDemo: () => void runtime.enableDemoMode(true),
       }),
-    );
-  }
-  return noemaActionsPromise;
-}
+    ),
+  );
 
-const pacedStreamFlush = createPacedStreamer(() => {
-  renderChatStream(handleGenUiAction);
-});
-
-function appendMessage(entry) {
+const pacedStreamFlush = createPacedStreamer(() => renderChatStream(handleGenUiAction));
+const appendMessage = (entry) => {
   appendChatMessage(entry, handleGenUiAction);
   syncActiveSessionSnapshot();
-}
-
-function persistInspectorVisible(next) {
-  void updatePreference({ inspectorVisible: next });
-}
-
-function getSelfPrHandlers() {
-  return {
-    onApprove: (run) => void loadMeshActions().then((a) => a.handleSelfPrDecision(run, "approve")),
-    onReject: (run) => void loadMeshActions().then((a) => a.handleSelfPrDecision(run, "reject")),
-    onHotReload: (run) => void loadMeshActions().then((a) => a.handleHotReload(run)),
-  };
-}
+};
+const persistInspectorVisible = (next) => void updatePreference({ inspectorVisible: next });
+const ensureWorkbenchOpen = (tab) => {
+  applyWorkbenchTab(tab);
+  if (isNarrowDesktop() || !state.preferences.inspectorVisible) toggleRightWorkbench(persistInspectorVisible, true);
+};
+const closeArtifactOrDrawers = () => {
+  if (lazyCache.artifact) void lazyCache.artifact.then((m) => m.closeArtifactDrawer());
+  else closeDrawers();
+};
 
 function refreshWorkbench() {
   renderAllWorkbenchPanels({
     onRollover: runtime.handleContextRollover,
     onDecideApproval: runtime.decideApproval,
     onRefreshChanges: () => void runtime.refreshWorkspaceChanges(state.activeSessionId),
-    selfPrHandlers: getSelfPrHandlers(),
+    selfPrHandlers: {
+      onApprove: (run) => void loadMeshActions().then((a) => a.handleSelfPrDecision(run, "approve")),
+      onReject: (run) => void loadMeshActions().then((a) => a.handleSelfPrDecision(run, "reject")),
+      onHotReload: (run) => void loadMeshActions().then((a) => a.handleHotReload(run)),
+    },
     noemaHandlers: {
       onSpawn: (count, role) => void loadNoemaActions().then((a) => a.onSpawn(count, role)),
       onPromote: (locus) => void loadNoemaActions().then((a) => a.onPromote(locus)),
@@ -175,14 +140,11 @@ function refreshComposer() {
 
 async function handleDeleteSession(sess) {
   if (!sess) return;
-  if (!state.demoMode && sess.remotePersisted !== false) {
-    void deleteRemoteSession(sess.id);
-  }
+  if (!state.demoMode && sess.remotePersisted !== false) void deleteRemoteSession(sess.id);
   state.sessions = state.sessions.filter((s) => s.id !== sess.id);
   if (state.activeSessionId === sess.id) {
-    if (state.sessions.length > 0) {
-      await switchToSession(state.sessions[0]);
-    } else {
+    if (state.sessions.length > 0) await switchToSession(state.sessions[0]);
+    else {
       state.activeSessionId = `sess-${Date.now().toString(36)}`;
       clearChatStream(handleGenUiAction);
     }
@@ -202,9 +164,7 @@ function refreshSidebar() {
       refreshSidebar();
       updateTopbarContext();
     },
-    onForkSession: (sess) => {
-      void switchToSession(sess).then(() => loadMeshActions().then((a) => a.executeMeshAction("fork", "")));
-    },
+    onForkSession: (sess) => void switchToSession(sess).then(() => loadMeshActions().then((a) => a.executeMeshAction("fork", ""))),
     onHotReloadSession: () => void loadMeshActions().then((a) => a.handleHotReload(null)),
     onOpsStatusSession: (sess) => {
       const h = state.harnesses.find((x) => x.harnessId === (sess.hostId || state.selectedHarnessId));
@@ -232,28 +192,19 @@ const runtime = createFleetRuntime({
 async function updatePreference(patch, { syncServer = true } = {}) {
   state.preferences = { ...state.preferences, ...patch };
   saveLocalPreferences(state.preferences, { touch: syncServer });
-
-  if (syncServer) {
-    void patchPreferences(patch);
-  }
-
+  if (syncServer) void patchPreferences(patch);
   if (patch.theme !== undefined) {
     applyThemeMode(state.preferences.theme);
     syncTier2WidgetsTheme(resolveEffectiveTheme(state.preferences.theme));
   }
-  if (patch.language !== undefined) {
-    await setLanguagePreference(state.preferences.language);
-  }
+  if (patch.language !== undefined) await setLanguagePreference(state.preferences.language);
   if (patch.thinkingDisplay !== undefined) {
     document.documentElement.setAttribute("data-thinking-display", state.preferences.thinkingDisplay);
     refreshAllThinkingBlocks();
     renderComposerThinkingToggle();
   }
   if (patch.inspectorVisible !== undefined) {
-    document.documentElement.setAttribute(
-      "data-inspector",
-      state.preferences.inspectorVisible ? "visible" : "hidden",
-    );
+    document.documentElement.setAttribute("data-inspector", state.preferences.inspectorVisible ? "visible" : "hidden");
     syncLayoutVisibility();
   }
 }
@@ -266,17 +217,13 @@ async function switchToSession(sess) {
   state.touchedFiles = Array.isArray(sess.touchedFiles) ? sess.touchedFiles : [];
   state.memoryItems = Array.isArray(sess.memoryItems) ? sess.memoryItems : [];
   if (sess.contextMeter) state.contextMeter = { ...sess.contextMeter };
-  if (sess.hostId && state.harnesses.some((h) => h.harnessId === sess.hostId)) {
-    state.selectedHarnessId = sess.hostId;
-  }
+  if (sess.hostId && state.harnesses.some((h) => h.harnessId === sess.hostId)) state.selectedHarnessId = sess.hostId;
   if (isMobileViewport()) closeDrawers();
   refreshSidebar();
   refreshComposer();
   refreshWorkbench();
   rebuildChatForLocale(handleGenUiAction);
-  if (!state.demoMode) {
-    void runtime.refreshWorkspaceChanges(sess.id);
-  }
+  if (!state.demoMode) void runtime.refreshWorkspaceChanges(sess.id);
 }
 
 async function createNewSession() {
@@ -285,17 +232,13 @@ async function createNewSession() {
   const host = state.harnesses.find((h) => h.harnessId === hostId);
   let id = `sess-${Date.now().toString(36)}`;
   let remotePersisted = false;
-
   if (!state.demoMode && state.apiMode === "daemon") {
-    const created = await createRemoteSession({
-      provider: state.selectedProvider || "antigravity",
-    });
+    const created = await createRemoteSession({ provider: state.selectedProvider || "antigravity" });
     if (created.ok && (created.data?.sessionId || created.data?.session_id)) {
       id = created.data.sessionId || created.data.session_id;
       remotePersisted = true;
     }
   }
-
   const sess = {
     id,
     title: t("sidebar.newSession"),
@@ -317,80 +260,46 @@ async function createNewSession() {
 }
 
 async function handleGenUiAction(evt) {
-  if (evt.actionId === "app.openDemo") return runtime.enableDemoMode(true);
-  if (evt.actionId === "app.openPair") return openPairModal();
-  if (evt.actionId === "demo.stream") return runtime.triggerDemoStream();
-  if (evt.actionId === "chat.starter" && evt.payload?.prompt) {
+  const { actionId, payload } = evt;
+  if (actionId === "app.openDemo") return runtime.enableDemoMode(true);
+  if (actionId === "app.openPair") return openPairModal();
+  if (actionId === "demo.stream") return runtime.triggerDemoStream();
+  if ((actionId === "chat.starter" || actionId === "chat.retry") && payload?.prompt) {
     stickyScroll?.pinAndScroll({ smooth: false });
     const actions = await loadMeshActions();
-    await actions.executeMeshAction("prompt", evt.payload.prompt);
-    return;
+    return actions.executeMeshAction("prompt", payload.prompt, actionId === "chat.retry" ? { skipUserAppend: true } : undefined);
   }
-  if (evt.actionId === "chat.retry" && evt.payload?.prompt) {
-    stickyScroll?.pinAndScroll({ smooth: false });
-    const actions = await loadMeshActions();
-    await actions.executeMeshAction("prompt", evt.payload.prompt, { skipUserAppend: true });
-    return;
+  if (actionId === "artifact.open") {
+    return (await loadArtifactMod()).openArtifactDrawer(payload, handleGenUiAction);
   }
-  if (evt.actionId === "artifact.open") {
-    const mod = await loadArtifactMod();
-    mod.openArtifactDrawer(evt.payload, handleGenUiAction);
-    return;
-  }
-  if (evt.actionId === "tool.inspect") {
-    const step = evt.payload?.step || null;
+  if (actionId === "tool.inspect") {
+    const step = payload?.step || null;
     state.selectedToolStep = step;
     if (step?.target && Array.isArray(state.touchedFiles)) {
       const cleanTarget = String(step.target).split("#")[0];
       for (const file of state.touchedFiles) {
-        if (file.path === cleanTarget || cleanTarget.endsWith(file.path) || file.path.endsWith(cleanTarget)) {
-          file.expanded = true;
-        }
+        if (file.path === cleanTarget || cleanTarget.endsWith(file.path) || file.path.endsWith(cleanTarget)) file.expanded = true;
       }
     }
-    applyWorkbenchTab("changes");
+    ensureWorkbenchOpen("changes");
     renderChangesPanel({ onRefreshChanges: () => void runtime.refreshWorkspaceChanges(state.activeSessionId) });
-    if (isNarrowDesktop() || !state.preferences.inspectorVisible) {
-      toggleRightWorkbench(persistInspectorVisible, true);
-    }
     return;
   }
-  if (evt.actionId === "demo.tier2") {
-    let widget = runtime.getCachedDemoTier2();
-    if (!widget) {
-      const mod = await import("./demo-fixtures.js");
-      widget = mod.createDemoFixtures(location.origin, getLocale()).tier2Widget;
-    }
-    const mod = await loadArtifactMod();
-    mod.openArtifactDrawer({ kind: "widget", widget }, handleGenUiAction);
+  if (actionId === "demo.tier2") {
+    const widget = runtime.getCachedDemoTier2() || (await import("./demo-fixtures.js")).createDemoFixtures(location.origin, getLocale()).tier2Widget;
+    return (await loadArtifactMod()).openArtifactDrawer({ kind: "widget", widget }, handleGenUiAction);
+  }
+  if (actionId.startsWith("selfpr.inspect:")) return ensureWorkbenchOpen("approvals");
+  if (actionId.startsWith("selfpr.approve:") || actionId.startsWith("selfpr.reject:")) {
+    if (payload?.run) await (await loadMeshActions()).handleSelfPrDecision(payload.run, actionId.startsWith("selfpr.approve:") ? "approve" : "reject");
     return;
   }
-  if (evt.actionId.startsWith("selfpr.inspect:")) {
-    applyWorkbenchTab("approvals");
-    if (isNarrowDesktop() || !state.preferences.inspectorVisible) {
-      toggleRightWorkbench(persistInspectorVisible, true);
-    }
-    return;
+  if (actionId.startsWith("selfpr.hot_reload:")) return (await loadMeshActions()).handleHotReload(payload?.run || null);
+  if (actionId.startsWith("approve:") || actionId.startsWith("reject:")) {
+    const [decision, id] = actionId.split(":");
+    return runtime.decideApproval(id, decision === "approve" ? "approve" : "reject", "");
   }
-  if (evt.actionId.startsWith("selfpr.approve:") || evt.actionId.startsWith("selfpr.reject:")) {
-    const decision = evt.actionId.startsWith("selfpr.approve:") ? "approve" : "reject";
-    if (evt.payload?.run) {
-      const actions = await loadMeshActions();
-      await actions.handleSelfPrDecision(evt.payload.run, decision);
-    }
-    return;
-  }
-  if (evt.actionId.startsWith("selfpr.hot_reload:")) {
-    const actions = await loadMeshActions();
-    await actions.handleHotReload(evt.payload?.run || null);
-    return;
-  }
-  if (evt.actionId.startsWith("approve:") || evt.actionId.startsWith("reject:")) {
-    const [decision, id] = evt.actionId.split(":");
-    await runtime.decideApproval(id, decision === "approve" ? "approve" : "reject", "");
-    return;
-  }
-  if (evt.actionId === "ops.status") {
+  if (actionId === "ops.status") {
     const h = state.harnesses.find((x) => x.harnessId === state.selectedHarnessId);
     if (h) await runtime.triggerOpsControl(h, "ops.status");
     return;
@@ -398,90 +307,68 @@ async function handleGenUiAction(evt) {
   appendMessage({
     role: "ROLE_AGENT",
     authorLabel: state.selectedHarnessId || t("chat.assistant"),
-    text: t("demo.actionAck", { action: evt.actionId, target: state.selectedHarnessId || "workspace" }),
+    text: t("demo.actionAck", { action: actionId, target: state.selectedHarnessId || "workspace" }),
     ts: Date.now(),
   });
 }
 
-function getSettingsHandlers() {
-  return {
-    onUpdatePreference: (patch) => updatePreference(patch),
-    onToggleDemo: () => runtime.enableDemoMode(!state.demoMode),
-    onOpenPair: openPairModal,
-    onJumpApprovals: () => {
-      applyWorkbenchTab("approvals");
-      toggleRightWorkbench(persistInspectorVisible, true);
-    },
-    onRunFederation: runtime.handleRunFederation,
-  };
-}
+const getSettingsHandlers = () => ({
+  onUpdatePreference: (patch) => updatePreference(patch),
+  onToggleDemo: () => runtime.enableDemoMode(!state.demoMode),
+  onOpenPair: openPairModal,
+  onAuthRefresh: () => runtime.loadLiveFleet(),
+  onJumpApprovals: () => {
+    applyWorkbenchTab("approvals");
+    toggleRightWorkbench(persistInspectorVisible, true);
+  },
+  onRunFederation: runtime.handleRunFederation,
+});
 
-function getCommandPaletteHandlers() {
-  return {
-    onNewSession: () => void createNewSession(),
-    onSelectSession: (sess) => void switchToSession(sess),
-    onSelectHost: (hostId) => void runtime.selectHarness(hostId),
-    onSelectHostAgent: (hostId, ag) => {
-      state.selectedAgentId = ag.agentId;
-      state.selectedProvider = ag.provider;
-      void runtime.selectHarness(hostId, ag);
-    },
-    onRunStreamDemo: () => void runtime.triggerDemoStream(),
-    onToggleDemo: () => void runtime.enableDemoMode(!state.demoMode),
-    onHotReload: () => void loadMeshActions().then((a) => a.handleHotReload(null)),
-    onMitosisUpgrade: () => void loadNoemaActions().then((a) => a.onMitosis(false)),
-    onSpawnUnit: () => void loadNoemaActions().then((a) => a.onSpawn(1, "fork")),
-    onToggleStress: () => void runtime.enableDemoMode(true, { stress: !state.stressMode }),
-    onUpdatePreference: (patch) => void updatePreference(patch),
-    onToggleLeftSidebar: toggleLeftSidebar,
-    onToggleWorkbench: () => toggleRightWorkbench(persistInspectorVisible),
-    onOpenSettings: () => void loadSettingsMod().then((m) => m.openSettingsModal(getSettingsHandlers())),
-    onOpenPair: openPairModal,
-  };
-}
+const getCommandPaletteHandlers = () => ({
+  onNewSession: () => void createNewSession(),
+  onSelectSession: (sess) => void switchToSession(sess),
+  onSelectHost: (hostId) => void runtime.selectHarness(hostId),
+  onSelectHostAgent: (hostId, ag) => {
+    state.selectedAgentId = ag.agentId;
+    state.selectedProvider = ag.provider;
+    void runtime.selectHarness(hostId, ag);
+  },
+  onRunStreamDemo: () => void runtime.triggerDemoStream(),
+  onToggleDemo: () => void runtime.enableDemoMode(!state.demoMode),
+  onHotReload: () => void loadMeshActions().then((a) => a.handleHotReload(null)),
+  onMitosisUpgrade: () => void loadNoemaActions().then((a) => a.onMitosis(false)),
+  onSpawnUnit: () => void loadNoemaActions().then((a) => a.onSpawn(1, "fork")),
+  onToggleStress: () => void runtime.enableDemoMode(true, { stress: !state.stressMode }),
+  onUpdatePreference: (patch) => void updatePreference(patch),
+  onToggleLeftSidebar: toggleLeftSidebar,
+  onToggleWorkbench: () => toggleRightWorkbench(persistInspectorVisible),
+  onOpenSettings: () => void loadSettingsMod().then((m) => m.openSettingsModal(getSettingsHandlers())),
+  onOpenPair: openPairModal,
+});
 
 function wireEvents() {
   stickyScroll = initChatStickyScroll();
+  const onClick = (id, fn) => $(id)?.addEventListener("click", fn);
+  const onBackdrop = (id, fn) => $(id)?.addEventListener("click", (ev) => { if (ev.target === $(id)) fn(); });
+  const openSettings = () => void loadSettingsMod().then((m) => m.openSettingsModal(getSettingsHandlers()));
 
-  $("sidebar-toggle-btn")?.addEventListener("click", toggleLeftSidebar);
-  $("workbench-toggle-btn")?.addEventListener("click", () => toggleRightWorkbench(persistInspectorVisible));
-  $("workbench-close-btn")?.addEventListener("click", () => {
-    closeDrawers();
-    syncLayoutVisibility();
-  });
-  $("drawer-backdrop")?.addEventListener("click", () => {
-    closeDrawers();
-    if (artifactModPromise) void artifactModPromise.then((m) => m.closeArtifactDrawer());
-  });
-  $("artifact-close-btn")?.addEventListener("click", () => {
-    if (artifactModPromise) void artifactModPromise.then((m) => m.closeArtifactDrawer());
-    else closeDrawers();
-  });
-  $("new-session-btn")?.addEventListener("click", () => void createNewSession());
-  $("demo-toggle-btn")?.addEventListener("click", () => void runtime.enableDemoMode(!state.demoMode));
-  $("stream-demo-btn")?.addEventListener("click", () => void runtime.triggerDemoStream());
-  $("cmd-open-btn")?.addEventListener("click", () =>
-    void loadCmdMod().then((m) => m.openCommandPalette(getCommandPaletteHandlers())),
-  );
-  $("settings-open-btn")?.addEventListener("click", () =>
-    void loadSettingsMod().then((m) => m.openSettingsModal(getSettingsHandlers())),
-  );
-  $("settings-close-btn")?.addEventListener("click", () =>
-    $("settings-modal")?.classList.remove("open"),
-  );
-  $("conn-status-btn")?.addEventListener("click", () =>
-    void loadSettingsMod().then((m) => m.openSettingsModal(getSettingsHandlers())),
-  );
+  onClick("sidebar-toggle-btn", toggleLeftSidebar);
+  onClick("workbench-toggle-btn", () => toggleRightWorkbench(persistInspectorVisible));
+  onClick("workbench-close-btn", () => { closeDrawers(); syncLayoutVisibility(); });
+  onClick("drawer-backdrop", () => { closeDrawers(); if (lazyCache.artifact) void lazyCache.artifact.then((m) => m.closeArtifactDrawer()); });
+  onClick("artifact-close-btn", closeArtifactOrDrawers);
+  onClick("new-session-btn", () => void createNewSession());
+  onClick("demo-toggle-btn", () => void runtime.enableDemoMode(!state.demoMode));
+  onClick("stream-demo-btn", () => void runtime.triggerDemoStream());
+  onClick("cmd-open-btn", () => void loadCmdMod().then((m) => m.openCommandPalette(getCommandPaletteHandlers())));
+  onClick("settings-open-btn", openSettings);
+  onClick("conn-status-btn", openSettings);
+  onClick("settings-close-btn", () => $("settings-modal")?.classList.remove("open"));
+  onClick("pair-close-btn", closePairModal);
+  onBackdrop("settings-modal", () => $("settings-modal")?.classList.remove("open"));
+  onBackdrop("cmd-modal", () => $("cmd-modal")?.classList.remove("open"));
+  onBackdrop("pair-modal", closePairModal);
 
-  $("settings-modal")?.addEventListener("click", (ev) => {
-    if (ev.target === $("settings-modal")) $("settings-modal")?.classList.remove("open");
-  });
-  $("cmd-modal")?.addEventListener("click", (ev) => {
-    if (ev.target === $("cmd-modal")) $("cmd-modal")?.classList.remove("open");
-  });
-  $("pair-modal")?.addEventListener("click", (ev) => {
-    if (ev.target === $("pair-modal")) closePairModal();
-  });
   $("settings-search")?.addEventListener("input", (ev) => {
     void loadSettingsMod().then((m) => m.renderSettingsBody(ev.target.value, getSettingsHandlers()));
   });
@@ -502,35 +389,23 @@ function wireEvents() {
     btn.addEventListener("click", () => {
       const tab = btn.dataset.animusPanel;
       applyWorkbenchTab(tab);
-      if (tab === "field" && !state.demoMode && !state.noemaTopology) {
-        void loadNoemaActions().then((a) => a.refreshNoemaTopology());
-      } else if (tab === "changes" && !state.demoMode) {
-        void runtime.refreshWorkspaceChanges(state.activeSessionId);
-      } else if (tab === "approvals" && !state.demoMode) {
-        void runtime.refreshApprovals(state.selectedHarnessId);
-      }
+      if (state.demoMode) return;
+      if (tab === "field" && !state.noemaTopology) void loadNoemaActions().then((a) => a.refreshNoemaTopology());
+      else if (tab === "changes") void runtime.refreshWorkspaceChanges(state.activeSessionId);
+      else if (tab === "approvals") void runtime.refreshApprovals(state.selectedHarnessId);
     });
   });
 
-  $("composer-thinking-btn")?.addEventListener("click", () => {
+  onClick("composer-thinking-btn", () => {
     const order = ["auto_collapse", "always_hide", "always_expand"];
-    const next = order[(order.indexOf(state.preferences.thinkingDisplay) + 1) % order.length];
-    void updatePreference({ thinkingDisplay: next });
+    void updatePreference({ thinkingDisplay: order[(order.indexOf(state.preferences.thinkingDisplay) + 1) % order.length] });
   });
-
-  $("composer-send-btn")?.addEventListener("click", () => {
-    if (state.activeRun) {
-      void loadMeshActions().then((a) => a.stopActiveRun());
-    }
-  });
+  onClick("composer-send-btn", () => { if (state.activeRun) void loadMeshActions().then((a) => a.stopActiveRun()); });
 
   $("chat-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const actions = await loadMeshActions();
-    if (state.activeRun) {
-      await actions.stopActiveRun();
-      return;
-    }
+    if (state.activeRun) return actions.stopActiveRun();
     const input = $("chat-input");
     const text = input?.value?.trim() || "";
     if (!text) return;
@@ -547,9 +422,7 @@ function wireEvents() {
       if (!state.activeRun) $("chat-form")?.requestSubmit?.();
     }
   });
-  window.matchMedia?.("(max-width: 768px)")?.addEventListener?.("change", () => {
-    setComposerMode(state.composerMode);
-  });
+  window.matchMedia?.("(max-width: 768px)")?.addEventListener?.("change", () => setComposerMode(state.composerMode));
 
   document.querySelectorAll("[data-mesh-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -558,8 +431,7 @@ function wireEvents() {
     });
   });
 
-  $("pair-close-btn")?.addEventListener("click", closePairModal);
-  $("pair-copy-btn")?.addEventListener("click", async () => {
+  onClick("pair-copy-btn", async () => {
     const cmdEl = $("pair-command");
     const cmd = cmdEl?.textContent || "";
     if (!cmd) return;
@@ -567,30 +439,18 @@ function wireEvents() {
     const btn = $("pair-copy-btn");
     if (!btn || outcome === "empty") return;
     btn.textContent = outcome === "copied" ? t("chat.copied") : t("chat.copyManual");
-    setTimeout(() => {
-      btn.textContent = t("chat.copy");
-    }, 1500);
+    setTimeout(() => { btn.textContent = t("chat.copy"); }, 1500);
   });
-  $("pair-generate-btn")?.addEventListener("click", async () => {
-    const channel = $("pair-channel").value;
-    const suggestedId = $("pair-suggested-id").value.trim() || undefined;
-    if (state.demoMode) {
-      $("pair-command").textContent =
-        `animus relay enroll --hub ${location.origin} --channel ${channel}${suggestedId ? ` --id ${suggestedId}` : ""} --token <one-time-demo-token>`;
-      $("pair-result").classList.remove("hidden");
-      return;
-    }
-    const { ok, status, data } = await postCreateEnrollment(channel, suggestedId);
-    $("pair-command").textContent = ok
-      ? `animus relay enroll --hub ${location.origin} --channel ${data.channel}${data.suggestedId ? ` --id ${data.suggestedId}` : ""} --token ${data.token}`
-      : `ERROR (${status}): ${data.error || "failed"}`;
-    $("pair-result").classList.remove("hidden");
+  onClick("pair-generate-btn", () => {
+    const channel = $("pair-channel")?.value || "dev";
+    const suggestedId = $("pair-suggested-id")?.value?.trim() || "";
+    const cmdEl = $("pair-command");
+    if (cmdEl) cmdEl.textContent = buildPeerPairCommand(channel, suggestedId, location.origin);
+    $("pair-result")?.classList.remove("hidden");
   });
 
   document.addEventListener("click", (ev) => {
-    if (!ev.target.closest?.("#session-menu") && !ev.target.closest?.(".session-more-btn")) {
-      closeSessionMenu();
-    }
+    if (!ev.target.closest?.("#session-menu") && !ev.target.closest?.(".session-more-btn")) closeSessionMenu();
   });
 
   document.addEventListener("keydown", (ev) => {
@@ -604,7 +464,7 @@ function wireEvents() {
     if (mod && ev.key === ",") {
       ev.preventDefault();
       if ($("settings-modal")?.classList.contains("open")) $("settings-modal")?.classList.remove("open");
-      else void loadSettingsMod().then((m) => m.openSettingsModal(getSettingsHandlers()));
+      else openSettings();
       return;
     }
     if (mod && ev.shiftKey && (ev.key === "\\" || ev.key === "|")) {
@@ -618,7 +478,7 @@ function wireEvents() {
       $("settings-modal")?.classList.remove("open");
       closePairModal();
       closeDrawers();
-      if (artifactModPromise) void artifactModPromise.then((m) => m.closeArtifactDrawer());
+      if (lazyCache.artifact) void lazyCache.artifact.then((m) => m.closeArtifactDrawer());
     }
   });
 
@@ -634,13 +494,9 @@ function wireEvents() {
       refreshWorkbench();
       rebuildChatForLocale(handleGenUiAction);
     }
-    if (artifactModPromise) {
-      void artifactModPromise.then((m) => m.refreshArtifactDrawerLocale(handleGenUiAction));
-    }
-    if ($("settings-modal")?.classList.contains("open") && settingsModPromise) {
-      void settingsModPromise.then((m) =>
-        m.renderSettingsBody($("settings-search")?.value || "", getSettingsHandlers()),
-      );
+    if (lazyCache.artifact) void lazyCache.artifact.then((m) => m.refreshArtifactDrawerLocale(handleGenUiAction));
+    if ($("settings-modal")?.classList.contains("open") && lazyCache.settings) {
+      void lazyCache.settings.then((m) => m.renderSettingsBody($("settings-search")?.value || "", getSettingsHandlers()));
     }
   });
 }
@@ -659,7 +515,6 @@ async function boot() {
   const params = new URLSearchParams(location.search);
   const wantStress = params.get("break_ui") === "1";
   const wantDemo = params.get("demo") === "1" || wantStress;
-
   if (wantDemo) {
     await runtime.enableDemoMode(true, { stress: wantStress });
     document.documentElement.removeAttribute("data-i18n-loading");
@@ -670,19 +525,13 @@ async function boot() {
   void fetchPreferences().then(async (remote) => {
     if (!remote || typeof remote !== "object") return;
     const patch = {};
-    if (remote.language && remote.language !== state.preferences.language) patch.language = remote.language;
-    if (remote.theme && remote.theme !== state.preferences.theme) patch.theme = remote.theme;
-    if (remote.thinkingDisplay && remote.thinkingDisplay !== state.preferences.thinkingDisplay) {
-      patch.thinkingDisplay = remote.thinkingDisplay;
+    for (const k of ["language", "theme", "thinkingDisplay"]) {
+      if (remote[k] && remote[k] !== state.preferences[k]) patch[k] = remote[k];
     }
-    if (
-      typeof remote.inspectorVisible === "boolean" &&
-      remote.inspectorVisible !== state.preferences.inspectorVisible
-    ) {
+    if (typeof remote.inspectorVisible === "boolean" && remote.inspectorVisible !== state.preferences.inspectorVisible) {
       patch.inspectorVisible = remote.inspectorVisible;
     }
-    if (Object.keys(patch).length === 0) return;
-
+    if (!Object.keys(patch).length) return;
     const localTs = getLocalPreferencesTimestamp();
     const remoteTs = remote.updatedAt ? Date.parse(remote.updatedAt) : 0;
     if (localTs > 0 && (!Number.isFinite(remoteTs) || remoteTs <= localTs)) {
@@ -694,7 +543,6 @@ async function boot() {
       });
       return;
     }
-
     await updatePreference(patch, { syncServer: false });
   });
 

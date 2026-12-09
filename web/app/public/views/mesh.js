@@ -1,5 +1,3 @@
-// Bottom Composer Dock Controls: host/agent selectors, readiness, Prompt/Steer & Thinking toggle.
-
 import { t } from "../i18n/index.js";
 import { $, cleanLabel, state } from "../store.js";
 
@@ -26,10 +24,7 @@ export function classifyAgentReadiness(agent) {
   const tags = Array.isArray(agent.tags) ? agent.tags.map((x) => String(x).toLowerCase()) : [];
 
   if (
-    rawStatus === "needs_login" ||
-    rawStatus === "auth_required" ||
-    rawStatus === "unauthenticated" ||
-    rawStatus === "degraded" ||
+    ["needs_login", "auth_required", "unauthenticated", "degraded"].includes(rawStatus) ||
     agent.authenticated === false ||
     agent.loggedIn === false ||
     tags.includes("needs-login") ||
@@ -40,8 +35,7 @@ export function classifyAgentReadiness(agent) {
   }
 
   if (
-    rawStatus === "not_installed" ||
-    rawStatus === "missing" ||
+    ["not_installed", "missing"].includes(rawStatus) ||
     agent.installed === false ||
     tags.includes("not-installed") ||
     tags.includes("not_installed") ||
@@ -50,14 +44,10 @@ export function classifyAgentReadiness(agent) {
     return { state: "not_installed", isReady: false, label: t("agent.statusNotInstalled") };
   }
 
-  if (rawStatus === "busy") {
-    return { state: "busy", isReady: true, label: t("cmd.statusBusy") };
-  }
-
+  if (rawStatus === "busy") return { state: "busy", isReady: true, label: t("cmd.statusBusy") };
   if (agent.available === false || rawStatus === "offline") {
     return { state: "offline", isReady: false, label: t("agent.statusOffline") };
   }
-
   return { state: "ready", isReady: true, label: t("agent.statusReady") };
 }
 
@@ -65,16 +55,16 @@ export function pickDefaultReadyAgent(agents, preferredAgentId = null, preferred
   if (!Array.isArray(agents) || agents.length === 0) return null;
   const byId = preferredAgentId ? agents.find((a) => a.agentId === preferredAgentId) : null;
   if (byId && classifyAgentReadiness(byId).isReady) return byId;
-
   const byProvider = preferredProvider
     ? agents.find((a) => a.provider === preferredProvider && classifyAgentReadiness(a).isReady)
     : null;
-  if (byProvider) return byProvider;
-
-  const firstReady = agents.find((a) => classifyAgentReadiness(a).isReady);
-  if (firstReady) return firstReady;
-
-  return byId || (preferredProvider ? agents.find((a) => a.provider === preferredProvider) : null) || agents[0];
+  return (
+    byProvider ||
+    agents.find((a) => classifyAgentReadiness(a).isReady) ||
+    byId ||
+    (preferredProvider ? agents.find((a) => a.provider === preferredProvider) : null) ||
+    agents[0]
+  );
 }
 
 export function getHostAgents(hostId) {
@@ -86,17 +76,19 @@ export function getHostAgents(hostId) {
 }
 
 export function getSelectedAgentDescriptor() {
-  const agents = getHostAgents(state.selectedHarnessId);
-  return pickDefaultReadyAgent(agents, state.selectedAgentId, state.selectedProvider);
+  return pickDefaultReadyAgent(getHostAgents(state.selectedHarnessId), state.selectedAgentId, state.selectedProvider);
 }
 
 export function renderComposerThinkingToggle() {
   const btn = $("composer-thinking-btn");
   if (!btn) return;
   const mode = state.preferences.thinkingDisplay || "auto_collapse";
-  if (mode === "always_hide") btn.textContent = t("composer.thinkingHide");
-  else if (mode === "always_expand") btn.textContent = t("composer.thinkingExpand");
-  else btn.textContent = t("composer.thinkingAuto");
+  btn.textContent =
+    mode === "always_hide"
+      ? t("composer.thinkingHide")
+      : mode === "always_expand"
+        ? t("composer.thinkingExpand")
+        : t("composer.thinkingAuto");
   btn.dataset.thinkingMode = mode;
 }
 
@@ -106,41 +98,36 @@ export function formatHostOptionLabel(h) {
   return cleanLabel(h?.channel) ? `${h.channel} · ${hostLabel}` : hostLabel;
 }
 
-export function renderComposerDock({ onSelectHost, onSelectAgent }) {
-  const hostSelect = $("mesh-host-select");
-  const agentSelect = $("mesh-agent-select");
-  const steerBtn = $("mesh-action-steer");
-
-  if (hostSelect) {
-    hostSelect.textContent = "";
-    if (state.harnesses.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = t("composer.noHost");
-      hostSelect.appendChild(opt);
-      hostSelect.disabled = true;
-    } else {
-      hostSelect.disabled = false;
-      for (const h of state.harnesses) {
-        const opt = document.createElement("option");
-        opt.value = h.harnessId || h.hostId || "";
-        opt.textContent = formatHostOptionLabel(h);
-        hostSelect.appendChild(opt);
-      }
-      if (state.selectedHarnessId) {
-        hostSelect.value = state.selectedHarnessId;
-      }
-    }
-    const syncHostTitle = () => {
-      const opt = hostSelect.options?.[hostSelect.selectedIndex];
-      hostSelect.title = opt ? opt.textContent : "";
-    };
-    syncHostTitle();
-    hostSelect.onchange = () => {
-      syncHostTitle();
-      if (hostSelect.value) onSelectHost?.(hostSelect.value);
-    };
+function populateSelect(sel, options, selectedValue, disabled, onChange) {
+  if (!sel) return;
+  sel.textContent = "";
+  sel.disabled = disabled;
+  for (const item of options) {
+    const opt = document.createElement("option");
+    opt.value = item.value;
+    opt.textContent = item.label;
+    sel.appendChild(opt);
   }
+  if (selectedValue) sel.value = selectedValue;
+  const syncTitle = () => {
+    const opt = sel.options?.[sel.selectedIndex];
+    sel.title = opt ? opt.textContent : "";
+  };
+  syncTitle();
+  sel.onchange = () => {
+    syncTitle();
+    onChange(sel.value);
+  };
+}
+
+export function renderComposerDock({ onSelectHost, onSelectAgent }) {
+  const hostOptions =
+    state.harnesses.length === 0
+      ? [{ value: "", label: t("composer.noHost") }]
+      : state.harnesses.map((h) => ({ value: h.harnessId || h.hostId || "", label: formatHostOptionLabel(h) }));
+  populateSelect($("mesh-host-select"), hostOptions, state.selectedHarnessId, state.harnesses.length === 0, (val) => {
+    if (val) onSelectHost?.(val);
+  });
 
   const agents = getHostAgents(state.selectedHarnessId);
   const selected = getSelectedAgentDescriptor();
@@ -149,42 +136,24 @@ export function renderComposerDock({ onSelectHost, onSelectAgent }) {
     state.selectedProvider = selected.provider;
   }
 
-  if (agentSelect) {
-    agentSelect.textContent = "";
-    if (agents.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "antigravity";
-      opt.textContent = formatProviderLabel("antigravity");
-      agentSelect.appendChild(opt);
-      agentSelect.disabled = state.harnesses.length === 0;
-    } else {
-      agentSelect.disabled = false;
-      for (const ag of agents) {
-        const opt = document.createElement("option");
-        opt.value = ag.agentId;
-        const readiness = classifyAgentReadiness(ag);
-        opt.textContent = `${formatProviderLabel(ag.provider)} · ${readiness.label}`;
-        agentSelect.appendChild(opt);
-      }
-      if (selected) agentSelect.value = selected.agentId;
+  const agentOptions =
+    agents.length === 0
+      ? [{ value: "antigravity", label: formatProviderLabel("antigravity") }]
+      : agents.map((ag) => ({
+          value: ag.agentId,
+          label: `${formatProviderLabel(ag.provider)} · ${classifyAgentReadiness(ag).label}`,
+        }));
+  populateSelect($("mesh-agent-select"), agentOptions, selected?.agentId || "", agents.length === 0 && state.harnesses.length === 0, (val) => {
+    const chosen = agents.find((a) => a.agentId === val);
+    if (chosen) {
+      state.selectedAgentId = chosen.agentId;
+      state.selectedProvider = chosen.provider;
+      onSelectAgent?.(chosen);
+      renderComposerDock({ onSelectHost, onSelectAgent });
     }
-    const syncAgentTitle = () => {
-      const opt = agentSelect.options?.[agentSelect.selectedIndex];
-      agentSelect.title = opt ? opt.textContent : "";
-    };
-    syncAgentTitle();
-    agentSelect.onchange = () => {
-      syncAgentTitle();
-      const chosen = agents.find((a) => a.agentId === agentSelect.value);
-      if (chosen) {
-        state.selectedAgentId = chosen.agentId;
-        state.selectedProvider = chosen.provider;
-        onSelectAgent?.(chosen);
-        renderComposerDock({ onSelectHost, onSelectAgent });
-      }
-    };
-  }
+  });
 
+  const steerBtn = $("mesh-action-steer");
   if (steerBtn) {
     const canSteer = selected ? selected.capabilities?.interactiveSteer !== false : true;
     steerBtn.disabled = !canSteer;
@@ -201,9 +170,7 @@ export function renderComposerDock({ onSelectHost, onSelectAgent }) {
       const input = $("chat-input");
       if (input) {
         const mobile = typeof window !== "undefined" && window.innerWidth <= 768;
-        input.placeholder = mobile
-          ? t("composer.placeholderPromptMobile")
-          : t("composer.placeholderPrompt");
+        input.placeholder = mobile ? t("composer.placeholderPromptMobile") : t("composer.placeholderPrompt");
       }
     }
   }

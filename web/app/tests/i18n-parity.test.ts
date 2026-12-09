@@ -167,6 +167,7 @@ test("Zero Jargon & Docs i18n Parity: forbids raw engineering banners in UI and 
     "NOEMA-CIPHER",
     "TASK_STATE_WORKING",
     "TASK_STATE_COMPLETED",
+    "animus relay enroll",
   ]) {
     assert.equal(enSrc.includes(forbidden), false, `en.js must not expose jargon '${forbidden}'`);
     assert.equal(zhSrc.includes(forbidden), false, `zh-CN.js must not expose jargon '${forbidden}'`);

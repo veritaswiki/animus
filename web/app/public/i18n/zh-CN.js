@@ -1,8 +1,3 @@
-/**
- * Simplified Chinese (zh-CN) locale catalog — loaded dynamically on demand via `import()`.
- * Guaranteed 100% key and interpolation parity with `./en.js` (enforced by CI parity test).
- */
-
 export const locale = "zh-CN";
 
 export const messages = Object.freeze({
@@ -210,7 +205,7 @@ export const messages = Object.freeze({
   "field.upgradeReclaimed": "主节点已恢复",
   "field.upgradeFailover": "热备节点接管中",
   "field.techDetails": "Animus 认知端到端加密详情",
-  "field.techCipher": "Animus 认知端到端加密：中继盲转发通道，启用前向保密密钥棘轮与单调世代栅栏保护。",
+  "field.techCipher": "Animus 认知端到端加密：直连对等加密通道，启用前向保密密钥棘轮与单调世代栅栏保护。",
   "field.rolePrime": "主节点",
   "field.roleActing": "代理主节点",
   "field.roleShadow": "热备",
@@ -284,9 +279,13 @@ export const messages = Object.freeze({
   "settings.secConnection": "连接与通道",
   "settings.endpointLabel": "当前接入地址",
   "settings.statusLabel": "连接状态",
+  "settings.tokenLabel": "本地 Daemon Bearer Token",
+  "settings.tokenDesc": "使用会话 Bearer Token 直接认证本地守护进程。",
+  "settings.tokenSaved": "Bearer Token 已生效（输入新令牌以替换）…",
+  "settings.tokenClear": "清除",
   "settings.demoLabel": "交互演示模式",
   "settings.demoDesc": "使用本地示例数据完整体验流式输出、工具归组与审批流程。",
-  "settings.pairBtn": "配对新设备",
+  "settings.pairBtn": "配对对等设备",
   "settings.secSecurity": "安全与审批",
   "settings.policyLabel": "变更审批策略",
   "settings.policyDesc": "受控代码修改、自主改进与稳定版发布均需人工明确确认。",
@@ -330,7 +329,7 @@ export const messages = Object.freeze({
   "cmd.toggleSidebar": "显示 / 隐藏左侧会话栏",
   "cmd.toggleWorkbench": "显示 / 隐藏右侧工作台",
   "cmd.openSettings": "打开设置",
-  "cmd.openPair": "配对新设备",
+  "cmd.openPair": "配对对等设备",
   "cmd.agentOnHost": "{host} · {agent}",
   "cmd.statusReady": "就绪",
   "cmd.statusBusy": "忙碌",
@@ -338,13 +337,13 @@ export const messages = Object.freeze({
   "cmd.stateOn": "已开启",
   "cmd.stateOff": "未开启",
 
-  "pair.title": "配对私有设备",
-  "pair.desc": "生成 5 分钟一次性配对令牌。本地守护进程主动出站加密连接，无需开放任何公网端口。",
+  "pair.title": "配对对等设备",
+  "pair.desc": "生成零中继直连 animus peer 配对命令，在私有网络中直接连接另一台本地守护进程。",
   "pair.channelLabel": "隔离通道",
-  "pair.hostIdLabel": "设备名称（可选）",
+  "pair.hostIdLabel": "对等设备名称（可选）",
   "pair.hostIdPlaceholder": "例如 studio-dev 或 laptop-stable",
-  "pair.generate": "生成 5 分钟令牌",
-  "pair.commandLabel": "在目标设备终端运行",
+  "pair.generate": "生成直连配对命令",
+  "pair.commandLabel": "在目标对等设备终端运行",
   "pair.close": "关闭",
 
   "banner.retry": "重试",
