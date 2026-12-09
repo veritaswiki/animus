@@ -71,6 +71,8 @@ pub struct SessionState {
     pub rolled_over_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_prefix_hash: Option<String>,
     #[serde(default)]
     pub messages: Vec<SessionMessage>,
     pub created_at: DateTime<Utc>,
@@ -86,18 +88,18 @@ fn bound_rollover_summary(handoff_summary: Option<String>, session_id: &str, tur
 
 fn collect_bounded_active_artifacts(messages: &[SessionMessage]) -> Vec<String> {
     let mut seen = HashSet::new();
-    let mut active_artifacts = Vec::new();
+    let mut active = Vec::new();
     for msg in messages {
         if let Some(artifact) = msg.artifact_ref.as_ref() {
             if seen.insert(artifact.ui_artifact_id.as_str()) {
-                active_artifacts.push(artifact.ui_artifact_id.clone());
-                if active_artifacts.len() >= MAX_ROLLOVER_ACTIVE_ARTIFACTS {
+                active.push(artifact.ui_artifact_id.clone());
+                if active.len() >= MAX_ROLLOVER_ACTIVE_ARTIFACTS {
                     break;
                 }
             }
         }
     }
-    active_artifacts
+    active
 }
 
 fn resolve_rollover_workspace_paths(
@@ -149,11 +151,13 @@ impl DaemonState {
     }
 
     pub async fn persist_session(&self, session_id: &str) -> Result<(), DaemonError> {
-        let Some(snapshot) = self.sessions.read().await.get(session_id).cloned() else {
-            return Err(DaemonError::NotFound(format!(
-                "session '{session_id}' not found"
-            )));
-        };
+        let snapshot = self
+            .sessions
+            .read()
+            .await
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| DaemonError::NotFound(format!("session '{session_id}' not found")))?;
         self.persist_session_snapshot(snapshot).await
     }
 
@@ -173,13 +177,13 @@ impl DaemonState {
             return None;
         }
         let target = normalize_lexical_path(Path::new(trimmed));
-        let sessions = self.sessions.read().await;
-        sessions
+        self.sessions
+            .read()
+            .await
             .values()
             .filter(|sess| {
-                let sess_trimmed = sess.cwd.trim();
-                !sess_trimmed.is_empty()
-                    && normalize_lexical_path(Path::new(sess_trimmed)) == target
+                let s = sess.cwd.trim();
+                !s.is_empty() && normalize_lexical_path(Path::new(s)) == target
             })
             .max_by_key(|sess| (sess.updated_at, sess.created_at))
             .cloned()
@@ -194,7 +198,6 @@ impl DaemonState {
         summary: String,
         artifact_refs: Vec<UiArtifactRef>,
     ) {
-        let now = Utc::now();
         let entry = JournalEntry {
             entry_id: format!("jr-{}", uuid::Uuid::new_v4().simple()),
             session_id: session_id.to_string(),
@@ -203,7 +206,7 @@ impl DaemonState {
             kind,
             summary,
             artifact_refs,
-            timestamp: now,
+            timestamp: Utc::now(),
         };
         if let Err(err) = self
             .trace_store
@@ -226,12 +229,13 @@ impl DaemonState {
         rolled_over_from: Option<String>,
         handoff_summary: Option<String>,
     ) -> SessionState {
-        self.create_session_with_provider(
+        self.create_session_full(
             session_id,
             genui_mode,
             cwd,
             rolled_over_from,
             handoff_summary,
+            None,
             None,
         )
         .await
@@ -272,26 +276,15 @@ impl DaemonState {
         let cfg = self.current_config();
         let id = session_id.unwrap_or_else(|| format!("sess-{}", uuid::Uuid::new_v4().simple()));
         let mode = genui_mode.unwrap_or(cfg.genui.mode);
-        let active_provider = provider.unwrap_or(cfg.acp.default_provider);
-        let clean_title = title
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty());
         let (resolved_cwd, cwd_explicit) = self.resolve_session_cwd(cwd);
         let now = Utc::now();
-        let meter = ContextMeter {
-            session_id: id.clone(),
-            turn: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_read_tokens: 0,
-            context_window_tokens: 1_000_000,
-            rollover_recommended: false,
-        };
         let state = SessionState {
             session_id: id.clone(),
             acp_session_id: None,
-            title: clean_title,
-            provider: active_provider,
+            title: title
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty()),
+            provider: provider.unwrap_or(cfg.acp.default_provider),
             model_tier: None,
             model: None,
             channel: self.spec.channel,
@@ -300,10 +293,19 @@ impl DaemonState {
             genui_mode: mode,
             turn: 0,
             ui_emitted: false,
-            meter,
+            meter: ContextMeter {
+                session_id: id.clone(),
+                turn: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                context_window_tokens: 1_000_000,
+                rollover_recommended: false,
+            },
             consecutive_low_cache_turns: 0,
             rolled_over_from,
             handoff_summary,
+            context_prefix_hash: None,
             messages: Vec::new(),
             created_at: now,
             updated_at: now,
@@ -314,18 +316,16 @@ impl DaemonState {
             let mut sessions = self.sessions.write().await;
             sessions.insert(id.clone(), state.clone());
             while sessions.len() > MAX_IN_MEMORY_SESSIONS {
-                let evict_key = sessions
+                let Some(key) = sessions
                     .iter()
                     .filter(|(k, _)| k.as_str() != id.as_str())
                     .min_by_key(|(_, s)| s.updated_at)
-                    .map(|(k, _)| k.clone());
-                match evict_key {
-                    Some(key) => {
-                        sessions.remove(&key);
-                        evicted_keys.push(key);
-                    }
-                    None => break,
-                }
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                sessions.remove(&key);
+                evicted_keys.push(key);
             }
         }
         if let Err(err) = self.persist_session_snapshot(state.clone()).await {
@@ -365,7 +365,7 @@ impl DaemonState {
             None => {
                 return Err(DaemonError::NotFound(format!(
                     "session '{session_id}' not found"
-                )));
+                )))
             }
         };
 
@@ -386,7 +386,6 @@ impl DaemonState {
                 )
             })
             .collect();
-        let active_artifacts = collect_bounded_active_artifacts(&old.messages);
         let working_ctx = WorkingContext {
             session_id: old.session_id.clone(),
             goal: summary.clone(),
@@ -397,39 +396,40 @@ impl DaemonState {
             )],
             open_questions: Vec::new(),
             next_steps: vec![format!("Continue cleanly in session {new_session_id}")],
-            active_artifacts,
+            active_artifacts: collect_bounded_active_artifacts(&old.messages),
             updated_at: Utc::now(),
         };
 
-        let core = self.core.clone();
-        let profile_dir = self.spec.profile_dir.clone();
-        let traces_dir = self.spec.traces_dir.clone();
-        let old_session_id = old.session_id.clone();
-        let old_cwd = old.cwd.clone();
-        let old_cwd_explicit = old.cwd_explicit;
-        let old_meter = old.meter.clone();
-        let blocking_new_session_id = new_session_id.clone();
-
+        let (core, profile_dir, traces_dir) = (
+            self.core.clone(),
+            self.spec.profile_dir.clone(),
+            self.spec.traces_dir.clone(),
+        );
+        let (old_sid, old_cwd, old_cwd_explicit, old_meter, blocking_new_sid) = (
+            old.session_id.clone(),
+            old.cwd.clone(),
+            old.cwd_explicit,
+            old.meter.clone(),
+            new_session_id.clone(),
+        );
         let handoff =
             tokio::task::spawn_blocking(move || -> Result<RolloverHandoff, DaemonError> {
-                let workspace_dir = resolve_rollover_workspace_paths(
+                let ws = resolve_rollover_workspace_paths(
                     &profile_dir,
                     &traces_dir,
-                    &old_session_id,
+                    &old_sid,
                     &old_cwd,
                     old_cwd_explicit,
                 );
-                let isolated_traces = core.open_trace_store(Some(&workspace_dir))?;
-                let journal = isolated_traces.journal_for(&old_session_id)?;
-                let handoff = perform_context_rollover(
-                    &workspace_dir,
+                let journal = core.open_trace_store(Some(&ws))?.journal_for(&old_sid)?;
+                Ok(perform_context_rollover(
+                    &ws,
                     &journal,
                     working_ctx,
-                    blocking_new_session_id,
+                    blocking_new_sid,
                     reason,
                     old_meter,
-                )?;
-                Ok(handoff)
+                )?)
             })
             .await
             .map_err(|err| {
@@ -467,11 +467,12 @@ impl DaemonState {
     }
 
     fn resolve_session_cwd(&self, cwd: Option<String>) -> (String, bool) {
-        if let Some(raw) = cwd {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() && trimmed != "." {
-                return (trimmed.to_string(), true);
-            }
+        if let Some(trimmed) = cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != ".")
+        {
+            return (trimmed.to_string(), true);
         }
         let fallback = std::env::current_dir()
             .ok()
@@ -526,33 +527,23 @@ impl DaemonState {
     pub async fn mark_ui_emitted(&self, session_id: Option<&str>) -> Option<(String, u32)> {
         let (result, snapshot) = {
             let mut sessions = self.sessions.write().await;
-            let target_key = if let Some(id) = session_id {
-                if sessions.contains_key(id) {
-                    Some(id.to_string())
-                } else {
-                    None
-                }
-            } else {
-                sessions
+            let key = match session_id {
+                Some(id) if sessions.contains_key(id) => Some(id.to_string()),
+                Some(_) => None,
+                None => sessions
                     .iter()
                     .max_by_key(|(_, s)| s.updated_at)
-                    .map(|(k, _)| k.clone())
+                    .map(|(k, _)| k.clone()),
             };
-
-            if let Some(key) = target_key {
-                if let Some(sess) = sessions.get_mut(&key) {
+            key.and_then(|k| sessions.get_mut(&k))
+                .map_or((None, None), |sess| {
                     sess.ui_emitted = true;
                     sess.updated_at = Utc::now();
                     (
                         Some((sess.session_id.clone(), sess.turn)),
                         Some(sess.clone()),
                     )
-                } else {
-                    (None, None)
-                }
-            } else {
-                (None, None)
-            }
+                })
         };
 
         if let Some(snap) = snapshot {
@@ -604,6 +595,7 @@ mod tests {
             consecutive_low_cache_turns: 0,
             rolled_over_from: None,
             handoff_summary: None,
+            context_prefix_hash: None,
             messages: Vec::new(),
             created_at: now,
             updated_at: now,

@@ -58,6 +58,18 @@ use crate::workspace_changes::get_workspace_changes;
 
 pub const MAX_CONCURRENT_UDS_CONNECTIONS: usize = 128;
 
+fn noema_subrouter() -> Router<Arc<DaemonState>> {
+    Router::new()
+        .route("/topology", get(get_noema_topology))
+        .route("/loci/spawn", post(post_noema_loci_spawn))
+        .route("/loci/{locus_id}/promote", post(post_noema_locus_promote))
+        .route("/loci/{locus_id}/retire", post(post_noema_locus_retire))
+        .route("/loci/{locus_id}/execute", post(post_noema_locus_execute))
+        .route("/mitosis", post(post_noema_mitosis))
+        .route("/handshake", post(post_noema_handshake))
+        .route("/envelopes", post(post_noema_envelopes))
+}
+
 pub fn control_plane_router() -> Router<Arc<DaemonState>> {
     Router::new()
         .route("/healthz", get(get_healthz))
@@ -89,40 +101,8 @@ pub fn control_plane_router() -> Router<Arc<DaemonState>> {
             post(post_mesh_session_control),
         )
         .route("/api/v1/hot-reload", post(post_hot_reload))
-        .route("/api/v1/noema/topology", get(get_noema_topology))
-        .route("/api/v1/noema/loci/spawn", post(post_noema_loci_spawn))
-        .route(
-            "/api/v1/noema/loci/{locus_id}/promote",
-            post(post_noema_locus_promote),
-        )
-        .route(
-            "/api/v1/noema/loci/{locus_id}/retire",
-            post(post_noema_locus_retire),
-        )
-        .route(
-            "/api/v1/noema/loci/{locus_id}/execute",
-            post(post_noema_locus_execute),
-        )
-        .route("/api/v1/noema/mitosis", post(post_noema_mitosis))
-        .route("/api/v1/noema/handshake", post(post_noema_handshake))
-        .route("/api/v1/noema/envelopes", post(post_noema_envelopes))
-        .route("/api/v1/field/topology", get(get_noema_topology))
-        .route("/api/v1/field/loci/spawn", post(post_noema_loci_spawn))
-        .route(
-            "/api/v1/field/loci/{locus_id}/promote",
-            post(post_noema_locus_promote),
-        )
-        .route(
-            "/api/v1/field/loci/{locus_id}/retire",
-            post(post_noema_locus_retire),
-        )
-        .route(
-            "/api/v1/field/loci/{locus_id}/execute",
-            post(post_noema_locus_execute),
-        )
-        .route("/api/v1/field/mitosis", post(post_noema_mitosis))
-        .route("/api/v1/field/handshake", post(post_noema_handshake))
-        .route("/api/v1/field/envelopes", post(post_noema_envelopes))
+        .nest("/api/v1/noema", noema_subrouter())
+        .nest("/api/v1/field", noema_subrouter())
 }
 
 pub fn data_plane_router() -> Router<Arc<DaemonState>> {
@@ -203,28 +183,24 @@ pub fn resolve_owner_uid_safe(owned_path: &Path) -> Result<u32, DaemonError> {
 }
 
 pub fn parse_proc_status_effective_uid(status_text: &str) -> Option<u32> {
-    for line in status_text.lines() {
-        if let Some(rest) = line.strip_prefix("Uid:") {
-            let mut cols = rest.split_whitespace();
-            let real = cols.next().and_then(|s| s.parse::<u32>().ok());
-            let effective = cols.next().and_then(|s| s.parse::<u32>().ok());
-            return effective.or(real);
-        }
-    }
-    None
+    status_text.lines().find_map(|line| {
+        let mut cols = line.strip_prefix("Uid:")?.split_whitespace();
+        let real = cols.next().and_then(|s| s.parse::<u32>().ok());
+        let effective = cols.next().and_then(|s| s.parse::<u32>().ok());
+        effective.or(real)
+    })
 }
 
 #[cfg(unix)]
 fn read_proc_self_effective_uid() -> Option<u32> {
-    let text = fs::read_to_string("/proc/self/status").ok()?;
-    parse_proc_status_effective_uid(&text)
+    parse_proc_status_effective_uid(&fs::read_to_string("/proc/self/status").ok()?)
 }
 
 pub fn verify_uds_stream_peer_cred(stream: &UnixStream, expected_uid: u32) -> Result<u32, String> {
-    let cred = stream
+    let peer_uid = stream
         .peer_cred()
-        .map_err(|err| format!("failed to query UDS peer_cred: {err}"))?;
-    let peer_uid = cred.uid();
+        .map_err(|err| format!("failed to query UDS peer_cred: {err}"))?
+        .uid();
     if !verify_uds_peer_uid(peer_uid, expected_uid) {
         return Err(format!(
             "rejected UDS connection from peer uid={peer_uid} (expected owner uid={expected_uid})"
@@ -237,9 +213,8 @@ fn build_peer_direct_security_config(
     state: &DaemonState,
     peer_addr: SocketAddr,
 ) -> Arc<PeerDirectSecurityConfig> {
-    let live_cfg = state.current_config();
     let mut trusted_peers = HashMap::new();
-    for peer in &live_cfg.peers {
+    for peer in &state.current_config().peers {
         let peer_id = peer.id.trim();
         if peer_id.is_empty() {
             continue;
@@ -260,6 +235,21 @@ fn build_peer_direct_security_config(
     })
 }
 
+async fn drain_task(mut handle: JoinHandle<()>, drain: Duration, label: &str) {
+    if tokio::time::timeout(drain, &mut handle).await.is_err() {
+        handle.abort();
+        tracing::debug!("{label} graceful shutdown drain elapsed; closing");
+    }
+}
+
+async fn remove_if_exists(path: &Path, label: &str) {
+    if let Err(err) = tokio::fs::remove_file(path).await {
+        if err.kind() != ErrorKind::NotFound {
+            tracing::debug!(error = %err, path = %path.display(), "failed to remove {label} on shutdown");
+        }
+    }
+}
+
 pub struct RunningDaemonServer {
     pub http_addr: SocketAddr,
     pub peer_http_addr: Option<SocketAddr>,
@@ -278,42 +268,30 @@ impl RunningDaemonServer {
         self.state.noema.shutdown_all().await;
         let _ = self.shutdown_tx.send(true);
         let drain = Duration::from_secs(2);
-        let mut tcp = self.tcp_task;
-        let mut peer_tcp = self.peer_tcp_task;
-        let mut uds = self.uds_task;
-        if tokio::time::timeout(drain, &mut tcp).await.is_err() {
-            tcp.abort();
-            tracing::debug!("TCP graceful shutdown drain elapsed (active SSE client); closing");
+        drain_task(self.tcp_task, drain, "TCP").await;
+        if let Some(handle) = self.peer_tcp_task {
+            drain_task(handle, drain, "peer TCP").await;
         }
-        if let Some(mut handle) = peer_tcp.take() {
-            if tokio::time::timeout(drain, &mut handle).await.is_err() {
-                handle.abort();
-                tracing::debug!("peer TCP graceful shutdown drain elapsed; closing");
-            }
-        }
-        if tokio::time::timeout(drain, &mut uds).await.is_err() {
-            uds.abort();
-            tracing::debug!("UDS graceful shutdown drain elapsed; closing");
-        }
-        if let Err(err) = tokio::fs::remove_file(&self.uds_path).await {
-            if err.kind() != ErrorKind::NotFound {
-                tracing::debug!(
-                    error = %err,
-                    path = %self.uds_path.display(),
-                    "failed to remove UDS socket on shutdown"
-                );
-            }
-        }
-        if let Err(err) = tokio::fs::remove_file(&self.token_path).await {
-            if err.kind() != ErrorKind::NotFound {
-                tracing::debug!(
-                    error = %err,
-                    path = %self.token_path.display(),
-                    "failed to remove local auth token on shutdown"
-                );
-            }
-        }
+        drain_task(self.uds_task, drain, "UDS").await;
+        remove_if_exists(&self.uds_path, "UDS socket").await;
+        remove_if_exists(&self.token_path, "local auth token").await;
     }
+}
+
+fn spawn_http_listener(
+    listener: TcpListener,
+    router: Router,
+    mut shutdown_rx: watch::Receiver<bool>,
+    label: &'static str,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+            let _ = shutdown_rx.wait_for(|v| *v).await;
+        });
+        if let Err(err) = server.await {
+            tracing::error!(error = %err, "{label} HTTP server terminated with error");
+        }
+    })
 }
 
 pub async fn start_dual_server(
@@ -324,13 +302,13 @@ pub async fn start_dual_server(
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     let token_path = state.local_auth_token_path.clone();
-    let token_path_for_setup = token_path.clone();
+    let token_path_setup = token_path.clone();
     let token_payload = format!("{}\n", state.local_auth_token);
     tokio::task::spawn_blocking(move || -> Result<(), DaemonError> {
-        if let Some(parent) = token_path_for_setup.parent() {
+        if let Some(parent) = token_path_setup.parent() {
             ensure_private_dir(parent)?;
         }
-        write_private_file(&token_path_for_setup, &token_payload)?;
+        write_private_file(&token_path_setup, &token_payload)?;
         Ok(())
     })
     .await
@@ -347,7 +325,7 @@ pub async fn start_dual_server(
         })
         .await
         .map_err(|err| {
-            DaemonError::Internal(format!("blocking UDS directory setup task failed: {err}"))
+            DaemonError::Internal(format!("blocking UDS directory setup failed: {err}"))
         })??;
     }
     if let Err(err) = tokio::fs::remove_file(&uds_path).await {
@@ -356,64 +334,47 @@ pub async fn start_dual_server(
         }
     }
     let uds_listener = UnixListener::bind(&uds_path)?;
-    let uds_path_for_setup = uds_path.clone();
+    let uds_path_setup = uds_path.clone();
     let expected_uid = tokio::task::spawn_blocking(move || -> Result<u32, DaemonError> {
-        set_file_mode_0600(&uds_path_for_setup)?;
-        resolve_owner_uid_safe(&uds_path_for_setup)
+        set_file_mode_0600(&uds_path_setup)?;
+        resolve_owner_uid_safe(&uds_path_setup)
     })
     .await
     .map_err(|err| {
-        DaemonError::Internal(format!("blocking UDS permission setup task failed: {err}"))
+        DaemonError::Internal(format!("blocking UDS permission setup failed: {err}"))
     })??;
 
     let prime_id = state.noema.prime_locus_id().await;
     if let Some(prime_node) = state.noema.get_locus(&prime_id).await {
-        let mut st = prime_node.state.write().await;
-        st.bind_addr = Some(http_addr.to_string());
+        prime_node.state.write().await.bind_addr = Some(http_addr.to_string());
     }
 
-    let tcp_router = router.clone();
-    let mut tcp_shutdown = shutdown_rx.clone();
-    let tcp_task = tokio::spawn(async move {
-        let server = axum::serve(tcp_listener, tcp_router).with_graceful_shutdown(async move {
-            let _ = tcp_shutdown.wait_for(|v| *v).await;
-        });
-        if let Err(err) = server.await {
-            tracing::error!(error = %err, "TCP HTTP server terminated with error");
-        }
-    });
+    let tcp_task = spawn_http_listener(tcp_listener, router.clone(), shutdown_rx.clone(), "TCP");
 
     let configured_peer_bind = state
         .current_config()
         .daemon
         .peer_bind_addr
-        .clone()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     let (peer_http_addr, peer_tcp_task) = if let Some(peer_bind) = configured_peer_bind {
         let peer_listener = TcpListener::bind(&peer_bind).await?;
         let peer_addr = peer_listener.local_addr()?;
-        let peer_policy = build_peer_direct_security_config(&state, peer_addr);
         let peer_router = router
             .clone()
             .layer(Extension(PeerListenerVerified))
-            .layer(Extension(peer_policy));
-        let mut peer_shutdown = shutdown_rx.clone();
-        let handle = tokio::spawn(async move {
-            let server =
-                axum::serve(peer_listener, peer_router).with_graceful_shutdown(async move {
-                    let _ = peer_shutdown.wait_for(|v| *v).await;
-                });
-            if let Err(err) = server.await {
-                tracing::error!(error = %err, "peer TCP HTTP server terminated with error");
-            }
-        });
+            .layer(Extension(build_peer_direct_security_config(
+                &state, peer_addr,
+            )));
+        let handle =
+            spawn_http_listener(peer_listener, peer_router, shutdown_rx.clone(), "peer TCP");
         (Some(peer_addr), Some(handle))
     } else {
         (None, None)
     };
 
-    let uds_router = router;
     let uds_state = Arc::clone(&state);
     let mut uds_shutdown = shutdown_rx;
     let uds_task = tokio::spawn(async move {
@@ -426,63 +387,45 @@ pub async fn start_dual_server(
                     uds_conns.abort_all();
                     break;
                 }
-                accept_res = uds_listener.accept() => {
-                    match accept_res {
-                        Ok((stream, _addr)) => {
-                            if let Err(reason) = verify_uds_stream_peer_cred(&stream, expected_uid) {
-                                tracing::warn!(
-                                    channel = %uds_state.spec.channel,
-                                    detail = %reason,
-                                    "UDS peer_cred authentication failed; dropping connection"
-                                );
-                                uds_state
-                                    .record_ops_audit(OpsAuditEntry {
-                                        timestamp: Utc::now(),
-                                        channel: uds_state.spec.channel,
-                                        op: "security.uds_peer_cred_denied".to_string(),
-                                        accepted: false,
-                                        detail: reason,
-                                    })
-                                    .await;
-                                drop(stream);
-                                continue;
+                accept_res = uds_listener.accept() => match accept_res {
+                    Ok((stream, _)) => {
+                        if let Err(reason) = verify_uds_stream_peer_cred(&stream, expected_uid) {
+                            tracing::warn!(channel = %uds_state.spec.channel, detail = %reason, "UDS peer_cred authentication failed; dropping connection");
+                            uds_state
+                                .record_ops_audit(OpsAuditEntry {
+                                    timestamp: Utc::now(),
+                                    channel: uds_state.spec.channel,
+                                    op: "security.uds_peer_cred_denied".to_string(),
+                                    accepted: false,
+                                    detail: reason,
+                                })
+                                .await;
+                            continue;
+                        }
+                        let Ok(permit) = Arc::clone(&uds_semaphore).try_acquire_owned() else {
+                            tracing::warn!(channel = %uds_state.spec.channel, max_connections = MAX_CONCURRENT_UDS_CONNECTIONS, "UDS connection concurrency cap reached; dropping connection");
+                            continue;
+                        };
+                        let svc = router.clone();
+                        uds_conns.spawn(async move {
+                            let _permit = permit;
+                            let hyper_svc = TowerToHyperService::new(svc.map_request(
+                                |req: hyper::Request<hyper::body::Incoming>| {
+                                    let mut axum_req = req.map(axum::body::Body::new);
+                                    axum_req.extensions_mut().insert(UdsTransportVerified);
+                                    axum_req
+                                },
+                            ));
+                            let mut builder = HyperAutoBuilder::new(TokioExecutor::new());
+                            builder.http1().timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(15));
+                            if let Err(err) = builder.serve_connection(TokioIo::new(stream), hyper_svc).await {
+                                tracing::debug!(error = %err, "UDS connection ended");
                             }
-
-                            let Ok(permit) = Arc::clone(&uds_semaphore).try_acquire_owned() else {
-                                tracing::warn!(
-                                    channel = %uds_state.spec.channel,
-                                    max_connections = MAX_CONCURRENT_UDS_CONNECTIONS,
-                                    "UDS connection concurrency cap reached; dropping connection"
-                                );
-                                drop(stream);
-                                continue;
-                            };
-
-                            let svc = uds_router.clone();
-                            uds_conns.spawn(async move {
-                                let _permit = permit;
-                                let io = TokioIo::new(stream);
-                                let hyper_svc = TowerToHyperService::new(
-                                    svc.map_request(|req: hyper::Request<hyper::body::Incoming>| {
-                                        let mut axum_req = req.map(axum::body::Body::new);
-                                        axum_req.extensions_mut().insert(UdsTransportVerified);
-                                        axum_req
-                                    }),
-                                );
-                                let mut builder = HyperAutoBuilder::new(TokioExecutor::new());
-                                builder
-                                    .http1()
-                                    .timer(TokioTimer::new())
-                                    .header_read_timeout(Duration::from_secs(15));
-                                if let Err(err) = builder.serve_connection(io, hyper_svc).await {
-                                    tracing::debug!(error = %err, "UDS connection ended");
-                                }
-                            });
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, "UDS accept error");
-                            tokio::time::sleep(Duration::from_millis(50)).await;
-                        }
+                        });
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "UDS accept error");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                 }
             }

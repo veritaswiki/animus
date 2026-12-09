@@ -154,32 +154,22 @@ pub fn ensure_outside_repo(
 
 pub fn init_profile(spec: &ChannelSpec, overwrite: bool) -> Result<ProfileInitReport, CoreError> {
     ensure_outside_repo(&spec.profile_dir, None)?;
-
-    let secrets_dir = secrets_dir_for(spec);
-    let evolution_dir = evolution_dir_for(spec);
-    let memory_dir = memory_dir_for(spec);
-    let artifacts_dir = artifacts_dir_for(spec);
-    let cas_objects = spec.cas_dir.join("objects");
-    let cas_manifests = spec.cas_dir.join("manifests");
-    let cas_refs = spec.cas_dir.join("refs");
-
     let dirs = vec![
         spec.profile_dir.clone(),
         spec.run_dir.clone(),
         spec.gemini_dir.clone(),
         spec.cas_dir.clone(),
-        cas_objects,
-        cas_manifests,
-        cas_refs,
+        spec.cas_dir.join("objects"),
+        spec.cas_dir.join("manifests"),
+        spec.cas_dir.join("refs"),
         spec.traces_dir.clone(),
         spec.backups_dir.clone(),
         spec.plugins_dir.clone(),
-        secrets_dir.clone(),
-        evolution_dir,
-        memory_dir,
-        artifacts_dir,
+        secrets_dir_for(spec),
+        evolution_dir_for(spec),
+        memory_dir_for(spec),
+        artifacts_dir_for(spec),
     ];
-
     for dir in &dirs {
         reject_symlink(dir)?;
         fs::create_dir_all(dir)?;
@@ -187,22 +177,18 @@ pub fn init_profile(spec: &ChannelSpec, overwrite: bool) -> Result<ProfileInitRe
     }
 
     reject_symlink(&spec.config_file)?;
-    let mut backup_config_path = None;
-    let created_config = if spec.config_file.exists() {
-        if overwrite {
-            let backup = backup_config(spec, "reinit")?;
-            backup_config_path = Some(backup);
-            let default_cfg = default_config_for_channel(spec.channel);
-            write_private_file(&spec.config_file, &render_profile_toml(&default_cfg)?)?;
-            true
-        } else {
-            set_permissions_mode(&spec.config_file, FILE_MODE_PRIVATE)?;
-            false
-        }
+    let (created_config, backup_config_path) = if spec.config_file.exists() && !overwrite {
+        set_permissions_mode(&spec.config_file, FILE_MODE_PRIVATE)?;
+        (false, None)
     } else {
+        let backup = if spec.config_file.exists() {
+            Some(backup_config(spec, "reinit")?)
+        } else {
+            None
+        };
         let default_cfg = default_config_for_channel(spec.channel);
         write_private_file(&spec.config_file, &render_profile_toml(&default_cfg)?)?;
-        true
+        (true, backup)
     };
 
     let vault_file = vault_file_for(spec);
@@ -250,18 +236,7 @@ pub fn load_profile_from_path(
             ),
         )));
     }
-    let raw = read_regular_config_bounded(config_path)?;
-    let config = ProfileConfig::parse_toml(&raw)?;
-    if config.channel.mode != spec.channel {
-        return Err(CoreError::Protocol(ProtocolError::CrossChannelViolation {
-            channel: spec.channel.to_string(),
-            path: format!(
-                "{} declares channel.mode = '{}'",
-                config_path.display(),
-                config.channel.mode
-            ),
-        }));
-    }
+    let (_, config) = read_and_validate_channel_config(spec, config_path)?;
     Ok(LoadedProfile {
         spec: spec.clone(),
         config,
@@ -293,26 +268,22 @@ pub fn default_config_for_channel(channel: Channel) -> ProfileConfig {
 }
 
 pub fn verify_profile_permissions(spec: &ChannelSpec) -> Vec<PermissionAuditEntry> {
-    let checks: Vec<(PathBuf, u32)> = vec![
+    let mut results: Vec<PermissionAuditEntry> = [
         (spec.profile_dir.clone(), DIR_MODE_PRIVATE),
         (spec.run_dir.clone(), DIR_MODE_PRIVATE),
         (spec.gemini_dir.clone(), DIR_MODE_PRIVATE),
         (secrets_dir_for(spec), DIR_MODE_PRIVATE),
         (spec.config_file.clone(), FILE_MODE_PRIVATE),
         (vault_file_for(spec), FILE_MODE_PRIVATE),
-    ];
-
-    let mut results: Vec<PermissionAuditEntry> = checks
-        .into_iter()
-        .map(|(path, expected)| audit_single_path(path, expected))
-        .collect();
-
+    ]
+    .into_iter()
+    .map(|(path, expected)| audit_single_path(path, expected))
+    .collect();
     for sock in [&spec.uds_socket_path, &spec.mcp_uds_socket_path] {
         if fs::symlink_metadata(sock).is_ok() {
             results.push(audit_single_path(sock.clone(), FILE_MODE_PRIVATE));
         }
     }
-
     results
 }
 
@@ -357,24 +328,13 @@ pub fn rollback_latest_config(spec: &ChannelSpec) -> Result<PathBuf, CoreError> 
             spec.backups_dir.display()
         )));
     }
-    let mut backups: Vec<PathBuf> = fs::read_dir(&spec.backups_dir)?
-        .filter_map(|e| e.ok().map(|entry| entry.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n.starts_with("config-") && n.ends_with(".toml"))
-                .unwrap_or(false)
-        })
-        .collect();
-    backups.sort();
-    let latest = backups.pop().ok_or_else(|| {
+    let latest = list_config_backups(spec).pop().ok_or_else(|| {
         CoreError::RollbackUnavailable(format!(
             "no config-*.toml snapshots found in '{}'",
             spec.backups_dir.display()
         ))
     })?;
-
-    restore_config_from_backup_path(spec, &latest)
+    restore_config_from_backup_path(spec, &spec.backups_dir.join(latest))
 }
 
 pub fn rollback_config_by_name(
@@ -405,19 +365,30 @@ pub fn rollback_config_by_name(
     restore_config_from_backup_path(spec, &backup_path)
 }
 
+fn read_and_validate_channel_config(
+    spec: &ChannelSpec,
+    path: &Path,
+) -> Result<(String, ProfileConfig), CoreError> {
+    let raw = read_regular_config_bounded(path)?;
+    let cfg = ProfileConfig::parse_toml(&raw)?;
+    if cfg.channel.mode != spec.channel {
+        return Err(CoreError::Protocol(ProtocolError::CrossChannelViolation {
+            channel: spec.channel.to_string(),
+            path: format!(
+                "{} declares channel.mode = '{}'",
+                path.display(),
+                cfg.channel.mode
+            ),
+        }));
+    }
+    Ok((raw, cfg))
+}
+
 fn restore_config_from_backup_path(
     spec: &ChannelSpec,
     backup_path: &Path,
 ) -> Result<PathBuf, CoreError> {
-    let raw = read_regular_config_bounded(backup_path)?;
-    let parsed = ProfileConfig::parse_toml(&raw)?;
-    if parsed.channel.mode != spec.channel {
-        return Err(CoreError::Protocol(ProtocolError::CrossChannelViolation {
-            channel: spec.channel.to_string(),
-            path: backup_path.display().to_string(),
-        }));
-    }
-
+    let (raw, _) = read_and_validate_channel_config(spec, backup_path)?;
     reject_symlink(&spec.config_file)?;
     write_private_file(&spec.config_file, &raw)?;
     Ok(backup_path.to_path_buf())
@@ -467,32 +438,18 @@ pub fn channel_env_snapshot() -> (Option<String>, Option<String>) {
 }
 
 fn audit_single_path(path: PathBuf, expected_mode: u32) -> PermissionAuditEntry {
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return PermissionAuditEntry {
-            path,
-            exists: false,
-            expected_mode,
-            actual_mode: None,
-            ok: false,
-        };
-    };
-    if meta.file_type().is_symlink() {
-        return PermissionAuditEntry {
-            path,
-            exists: true,
-            expected_mode,
-            actual_mode: None,
-            ok: false,
-        };
-    }
-    let (actual_mode, ok) = match read_permissions_mode(&path) {
-        Ok(Some(actual)) => (Some(actual), actual == expected_mode),
-        Ok(None) => (None, true),
-        Err(_) => (None, false),
+    let (exists, actual_mode, ok) = match fs::symlink_metadata(&path) {
+        Err(_) => (false, None, false),
+        Ok(meta) if meta.file_type().is_symlink() => (true, None, false),
+        Ok(_) => match read_permissions_mode(&path) {
+            Ok(Some(actual)) => (true, Some(actual), actual == expected_mode),
+            Ok(None) => (true, None, true),
+            Err(_) => (true, None, false),
+        },
     };
     PermissionAuditEntry {
         path,
-        exists: true,
+        exists,
         expected_mode,
         actual_mode,
         ok,

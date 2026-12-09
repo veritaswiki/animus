@@ -38,42 +38,81 @@ impl fmt::Debug for DaemonControlClient {
 impl DaemonControlClient {
     pub fn from_spec(spec: &ChannelSpec) -> Result<Self> {
         let loaded = load_profile_or_default(spec)?;
-        let bind_addr = loaded.config.daemon.bind_addr;
-        let token_path = spec.run_dir.join("daemon.token");
-        let bearer_token = fs::read_to_string(&token_path)
+        let bearer_token = fs::read_to_string(spec.run_dir.join("daemon.token"))
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-
         Ok(Self {
             uds_path: spec.uds_socket_path.clone(),
-            bind_addr,
+            bind_addr: loaded.config.daemon.bind_addr,
             bearer_token,
         })
     }
 
-    pub async fn get_json<Resp: DeserializeOwned>(&self, path: &str) -> Result<Resp> {
+    fn build_http_request(
+        &self,
+        method: &str,
+        path: &str,
+        accept: &str,
+        timeout: Option<Duration>,
+    ) -> Result<(String, reqwest::RequestBuilder)> {
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(t) = timeout {
+            builder = builder.timeout(t);
+        }
+        let client = builder
+            .build()
+            .context("failed to build loopback HTTP client")?;
+        let url = format!("http://{}{}", self.bind_addr, path);
+        let mut req = match method {
+            "POST" => client.post(&url),
+            _ => client.get(&url),
+        }
+        .header("Accept", accept);
+        if let Some(ref token) = self.bearer_token {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        Ok((url, req))
+    }
+
+    async fn request_json<Resp: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<Resp> {
+        let mut uds_err = None;
         #[cfg(unix)]
         if self.uds_path.exists() {
-            match self.request_uds("GET", path, None).await {
+            match self
+                .request_uds_with_limits(method, path, body, timeout, MAX_DAEMON_RESPONSE_BYTES)
+                .await
+            {
                 Ok(bytes) => {
-                    return serde_json::from_slice(&bytes)
-                        .with_context(|| format!("invalid JSON response from UDS GET {path}"));
+                    return serde_json::from_slice(&bytes).with_context(|| {
+                        format!("invalid JSON response from UDS {method} {path}")
+                    });
                 }
-                Err(uds_err) => {
-                    if let Ok(resp) = self.request_http("GET", path, None).await {
-                        return serde_json::from_slice(&resp).with_context(|| {
-                            format!("invalid JSON response from HTTP GET {path}")
-                        });
-                    }
-                    return Err(uds_err);
-                }
+                Err(err) => uds_err = Some(err),
             }
         }
-
-        let bytes = self.request_http("GET", path, None).await?;
+        let bytes = match self
+            .request_http_with_limits(method, path, body, timeout, MAX_DAEMON_RESPONSE_BYTES)
+            .await
+        {
+            Ok(bytes) => bytes,
+            Err(http_err) => return Err(uds_err.unwrap_or(http_err)),
+        };
+        let transport = "HTTP";
         serde_json::from_slice(&bytes)
-            .with_context(|| format!("invalid JSON response from HTTP GET {path}"))
+            .with_context(|| format!("invalid JSON response from {transport} {method} {path}"))
+    }
+
+    pub async fn get_json<Resp: DeserializeOwned>(&self, path: &str) -> Result<Resp> {
+        self.request_json("GET", path, None, REQUEST_TIMEOUT).await
     }
 
     pub async fn post_json<Req: Serialize, Resp: DeserializeOwned>(
@@ -92,36 +131,8 @@ impl DaemonControlClient {
         timeout: Duration,
     ) -> Result<Resp> {
         let payload = serde_json::to_vec(body)?;
-
-        #[cfg(unix)]
-        if self.uds_path.exists() {
-            match self
-                .request_uds_with_timeout("POST", path, Some(&payload), timeout)
-                .await
-            {
-                Ok(bytes) => {
-                    return serde_json::from_slice(&bytes)
-                        .with_context(|| format!("invalid JSON response from UDS POST {path}"));
-                }
-                Err(uds_err) => {
-                    if let Ok(resp) = self
-                        .request_http_with_timeout("POST", path, Some(&payload), timeout)
-                        .await
-                    {
-                        return serde_json::from_slice(&resp).with_context(|| {
-                            format!("invalid JSON response from HTTP POST {path}")
-                        });
-                    }
-                    return Err(uds_err);
-                }
-            }
-        }
-
-        let bytes = self
-            .request_http_with_timeout("POST", path, Some(&payload), timeout)
-            .await?;
-        serde_json::from_slice(&bytes)
-            .with_context(|| format!("invalid JSON response from HTTP POST {path}"))
+        self.request_json("POST", path, Some(&payload), timeout)
+            .await
     }
 
     pub async fn subscribe_events_sse(
@@ -141,16 +152,7 @@ impl DaemonControlClient {
         &self,
         path: &str,
     ) -> Result<mpsc::Receiver<DaemonStreamEvent>> {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .context("failed to build loopback SSE HTTP client")?;
-        let url = format!("http://{}{}", self.bind_addr, path);
-        let mut req = client.get(&url).header("Accept", "text/event-stream");
-        if let Some(ref token) = self.bearer_token {
-            req = req.header("Authorization", format!("Bearer {token}"));
-        }
+        let (url, req) = self.build_http_request("GET", path, "text/event-stream", None)?;
         let mut resp = tokio::time::timeout(REQUEST_TIMEOUT, req.send())
             .await
             .context("timed out connecting to daemon SSE endpoint")?
@@ -173,26 +175,13 @@ impl DaemonControlClient {
                 let chunk_opt = tokio::select! {
                     biased;
                     _ = tx.closed() => break,
-                    res = resp.chunk() => match res {
-                        Ok(Some(c)) => Some(c),
-                        _ => None,
-                    }
+                    res = resp.chunk() => res.ok().flatten(),
                 };
                 let Some(chunk) = chunk_opt else {
                     break;
                 };
-                for &b in chunk.as_ref() {
-                    if b == b'\n' {
-                        let line = String::from_utf8_lossy(&line_buf);
-                        if let Some(ev) = parse_sse_event_line(&line) {
-                            if tx.send(ev).await.is_err() {
-                                return;
-                            }
-                        }
-                        line_buf.clear();
-                    } else if line_buf.len() < MAX_SSE_LINE_BYTES {
-                        line_buf.push(b);
-                    }
+                if !pump_sse_bytes(chunk.as_ref(), &mut line_buf, &tx).await {
+                    return;
                 }
             }
         });
@@ -200,56 +189,74 @@ impl DaemonControlClient {
     }
 
     #[cfg(unix)]
-    async fn subscribe_events_sse_uds(
+    async fn send_uds_request(
         &self,
+        method: &str,
         path: &str,
-    ) -> Result<mpsc::Receiver<DaemonStreamEvent>> {
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        accept: &str,
+        connection: &str,
+        body: Option<&[u8]>,
+    ) -> Result<tokio::net::UnixStream> {
+        use tokio::io::AsyncWriteExt;
         use tokio::net::UnixStream;
 
-        validate_uds_request_line("GET", path)?;
-        if let Some(ref token) = self.bearer_token {
-            if token
-                .chars()
-                .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control())
-            {
+        validate_uds_request_line(method, path)?;
+        if let Some(tok) = self.bearer_token.as_deref() {
+            if has_forbidden_ctrl(tok, false) {
                 bail!("invalid daemon bearer token: contains forbidden control characters");
             }
         }
-
         let mut stream = tokio::time::timeout(REQUEST_TIMEOUT, UnixStream::connect(&self.uds_path))
             .await
-            .context("timed out connecting to daemon UDS for SSE")??;
+            .context("timed out connecting to daemon UDS")?
+            .with_context(|| {
+                format!(
+                    "failed to connect to daemon UDS '{}'",
+                    self.uds_path.display()
+                )
+            })?;
         let mut head = format!(
-            "GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAccept: {accept}\r\nConnection: {connection}\r\n"
         );
         if let Some(ref token) = self.bearer_token {
             head.push_str(&format!("Authorization: Bearer {token}\r\n"));
         }
+        if let Some(payload) = body {
+            head.push_str(&format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                payload.len()
+            ));
+        }
         head.push_str("\r\n");
         stream.write_all(head.as_bytes()).await?;
+        if let Some(payload) = body {
+            stream.write_all(payload).await?;
+        }
         stream.flush().await?;
+        Ok(stream)
+    }
 
+    #[cfg(unix)]
+    async fn subscribe_events_sse_uds(
+        &self,
+        path: &str,
+    ) -> Result<mpsc::Receiver<DaemonStreamEvent>> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+        let stream = self
+            .send_uds_request("GET", path, "text/event-stream", "keep-alive", None)
+            .await?;
         let mut reader = BufReader::new(stream);
-        let mut status_line = String::new();
-        tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut status_line)).await??;
-        let status_code = status_line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse::<u16>().ok())
-            .context("invalid HTTP status line on UDS SSE")?;
-        let mut is_chunked = false;
+        let mut header_block = String::new();
         loop {
-            let mut hdr = String::new();
-            let n = tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut hdr)).await??;
-            if n == 0 || hdr == "\r\n" || hdr == "\n" {
+            let mut line = String::new();
+            let n = tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut line)).await??;
+            if n == 0 || line == "\r\n" || line == "\n" {
                 break;
             }
-            let lower = hdr.to_ascii_lowercase();
-            if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
-                is_chunked = true;
-            }
+            header_block.push_str(&line);
         }
+        let (status_code, is_chunked) = parse_http1_headers(&header_block)?;
         if !(200..300).contains(&status_code) {
             bail!("daemon UDS SSE HTTP {status_code} on GET {path}");
         }
@@ -258,80 +265,42 @@ impl DaemonControlClient {
         tokio::spawn(async move {
             let mut line_buf = Vec::new();
             loop {
+                let mut line = String::new();
+                let ok = tokio::select! {
+                    biased;
+                    _ = tx.closed() => false,
+                    res = reader.read_line(&mut line) => matches!(res, Ok(n) if n > 0),
+                };
+                if !ok {
+                    break;
+                }
                 if is_chunked {
-                    let mut size_line = String::new();
-                    let ok = tokio::select! {
-                        biased;
-                        _ = tx.closed() => false,
-                        res = reader.read_line(&mut size_line) => matches!(res, Ok(n) if n > 0),
-                    };
-                    if !ok {
-                        break;
-                    }
-                    let size_hex = size_line.trim().split(';').next().unwrap_or("").trim();
+                    let size_hex = line.trim().split(';').next().unwrap_or("").trim();
                     let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
                         break;
                     };
                     if chunk_len == 0 {
                         break;
                     }
-                    let capped = chunk_len.min(MAX_DAEMON_RESPONSE_BYTES);
-                    let mut chunk = vec![0u8; capped];
+                    let mut chunk = vec![0u8; chunk_len.min(MAX_DAEMON_RESPONSE_BYTES)];
                     if reader.read_exact(&mut chunk).await.is_err() {
                         break;
                     }
                     let mut crlf = [0u8; 2];
                     let _ = reader.read_exact(&mut crlf).await;
-                    for b in chunk {
-                        if b == b'\n' {
-                            let line = String::from_utf8_lossy(&line_buf);
-                            if let Some(ev) = parse_sse_event_line(&line) {
-                                if tx.send(ev).await.is_err() {
-                                    return;
-                                }
-                            }
-                            line_buf.clear();
-                        } else if line_buf.len() < MAX_SSE_LINE_BYTES {
-                            line_buf.push(b);
-                        }
+                    if !pump_sse_bytes(&chunk, &mut line_buf, &tx).await {
+                        return;
                     }
-                } else {
-                    let mut raw_line = String::new();
-                    let ok = tokio::select! {
-                        biased;
-                        _ = tx.closed() => false,
-                        res = reader.read_line(&mut raw_line) => matches!(res, Ok(n) if n > 0),
-                    };
-                    if !ok {
-                        break;
-                    }
-                    if raw_line.len() <= MAX_SSE_LINE_BYTES {
-                        if let Some(ev) = parse_sse_event_line(&raw_line) {
-                            if tx.send(ev).await.is_err() {
-                                return;
-                            }
+                } else if line.len() <= MAX_SSE_LINE_BYTES {
+                    if let Some(ev) = parse_sse_event_line(&line) {
+                        if tx.send(ev).await.is_err() {
+                            return;
                         }
                     }
                 }
             }
         });
         Ok(rx)
-    }
-
-    async fn request_http(&self, method: &str, path: &str, body: Option<&[u8]>) -> Result<Vec<u8>> {
-        self.request_http_with_timeout(method, path, body, REQUEST_TIMEOUT)
-            .await
-    }
-
-    async fn request_http_with_timeout(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&[u8]>,
-        timeout: Duration,
-    ) -> Result<Vec<u8>> {
-        self.request_http_with_limits(method, path, body, timeout, MAX_DAEMON_RESPONSE_BYTES)
-            .await
     }
 
     async fn request_http_with_limits(
@@ -342,27 +311,13 @@ impl DaemonControlClient {
         timeout: Duration,
         max_response_bytes: usize,
     ) -> Result<Vec<u8>> {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .context("failed to build loopback HTTP client")?;
-        let url = format!("http://{}{}", self.bind_addr, path);
-        let mut req = match method {
-            "POST" => client.post(&url),
-            _ => client.get(&url),
-        };
-        req = req.header("Accept", "application/json");
-        if let Some(ref token) = self.bearer_token {
-            req = req.header("Authorization", format!("Bearer {token}"));
-        }
+        let (url, mut req) =
+            self.build_http_request(method, path, "application/json", Some(timeout))?;
         if let Some(bytes) = body {
             req = req
                 .header("Content-Type", "application/json")
                 .body(bytes.to_vec());
         }
-
         let resp = req
             .send()
             .await
@@ -379,24 +334,6 @@ impl DaemonControlClient {
     }
 
     #[cfg(unix)]
-    async fn request_uds(&self, method: &str, path: &str, body: Option<&[u8]>) -> Result<Vec<u8>> {
-        self.request_uds_with_timeout(method, path, body, REQUEST_TIMEOUT)
-            .await
-    }
-
-    #[cfg(unix)]
-    async fn request_uds_with_timeout(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&[u8]>,
-        timeout: Duration,
-    ) -> Result<Vec<u8>> {
-        self.request_uds_with_limits(method, path, body, timeout, MAX_DAEMON_RESPONSE_BYTES)
-            .await
-    }
-
-    #[cfg(unix)]
     async fn request_uds_with_limits(
         &self,
         method: &str,
@@ -405,59 +342,19 @@ impl DaemonControlClient {
         timeout: Duration,
         max_response_bytes: usize,
     ) -> Result<Vec<u8>> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::UnixStream;
+        use tokio::io::AsyncReadExt;
 
-        validate_uds_request_line(method, path)?;
-        if let Some(ref token) = self.bearer_token {
-            if token
-                .chars()
-                .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control())
-            {
-                bail!("invalid daemon bearer token: contains forbidden control characters");
-            }
-        }
-
-        let mut stream = tokio::time::timeout(REQUEST_TIMEOUT, UnixStream::connect(&self.uds_path))
-            .await
-            .context("timed out connecting to daemon UDS")?
-            .with_context(|| {
-                format!(
-                    "failed to connect to daemon UDS '{}'",
-                    self.uds_path.display()
-                )
-            })?;
-
-        let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nConnection: close\r\n"
-        );
-        if let Some(ref token) = self.bearer_token {
-            head.push_str(&format!("Authorization: Bearer {token}\r\n"));
-        }
-        if let Some(payload) = body {
-            head.push_str(&format!(
-                "Content-Type: application/json\r\nContent-Length: {}\r\n",
-                payload.len()
-            ));
-        }
-        head.push_str("\r\n");
-
-        stream.write_all(head.as_bytes()).await?;
-        if let Some(payload) = body {
-            stream.write_all(payload).await?;
-        }
-        stream.flush().await?;
-
+        let stream = self
+            .send_uds_request(method, path, "application/json", "close", body)
+            .await?;
         let mut raw = Vec::new();
         let mut limited = stream.take((max_response_bytes.saturating_add(1)) as u64);
         tokio::time::timeout(timeout, limited.read_to_end(&mut raw))
             .await
             .context("timed out reading daemon UDS response")??;
-
         if raw.len() > max_response_bytes {
             bail!("daemon UDS response exceeds maximum allowed size of {max_response_bytes} bytes");
         }
-
         let (status_code, body_bytes) = parse_http1_response(&raw)?;
         if !(200..300).contains(&status_code) {
             bail!(
@@ -467,6 +364,34 @@ impl DaemonControlClient {
         }
         Ok(body_bytes)
     }
+}
+
+async fn pump_sse_bytes(
+    chunk: &[u8],
+    line_buf: &mut Vec<u8>,
+    tx: &mpsc::Sender<DaemonStreamEvent>,
+) -> bool {
+    for &b in chunk {
+        if b == b'\n' {
+            let line = String::from_utf8_lossy(line_buf);
+            if let Some(ev) = parse_sse_event_line(&line) {
+                if tx.send(ev).await.is_err() {
+                    return false;
+                }
+            }
+            line_buf.clear();
+        } else if line_buf.len() < MAX_SSE_LINE_BYTES {
+            line_buf.push(b);
+        }
+    }
+    true
+}
+
+#[cfg(any(unix, test))]
+fn has_forbidden_ctrl(s: &str, forbid_ws: bool) -> bool {
+    s.chars().any(|c| {
+        c == '\r' || c == '\n' || c == '\0' || c.is_control() || (forbid_ws && c.is_whitespace())
+    })
 }
 
 pub fn parse_sse_event_line(line: &str) -> Option<DaemonStreamEvent> {
@@ -481,16 +406,20 @@ pub fn parse_sse_event_line(line: &str) -> Option<DaemonStreamEvent> {
     serde_json::from_str::<DaemonStreamEvent>(data).ok()
 }
 
-async fn read_bounded_http_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
-    if let Some(content_len) = resp.content_length() {
-        if content_len > max_bytes as u64 {
-            bail!("daemon HTTP response exceeds maximum allowed size of {max_bytes} bytes");
-        }
+pub(crate) async fn read_bounded_http_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        bail!("HTTP response exceeds maximum allowed size of {max_bytes} bytes");
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = resp.chunk().await? {
         if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            bail!("daemon HTTP response exceeds maximum allowed size of {max_bytes} bytes");
+            bail!("HTTP response exceeds maximum allowed size of {max_bytes} bytes");
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -501,19 +430,14 @@ async fn read_bounded_http_body(mut resp: reqwest::Response, max_bytes: usize) -
 fn validate_uds_request_line(method: &str, path: &str) -> Result<()> {
     if method.is_empty()
         || !method.bytes().all(|b| b.is_ascii_uppercase())
-        || method
-            .chars()
-            .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_whitespace() || c.is_control())
+        || has_forbidden_ctrl(method, true)
     {
         bail!("invalid HTTP method for daemon UDS request");
     }
     if !path.starts_with('/') {
         bail!("invalid daemon UDS request path: must start with '/'");
     }
-    if path
-        .chars()
-        .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_whitespace() || c.is_control())
-    {
+    if has_forbidden_ctrl(path, true) {
         bail!(
             "invalid daemon UDS request path: contains forbidden control or whitespace characters"
         );
@@ -523,18 +447,32 @@ fn validate_uds_request_line(method: &str, path: &str) -> Result<()> {
 
 fn extract_error_detail(body: &[u8]) -> String {
     if let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) {
-        if let Some(detail) = val.get("detail").and_then(serde_json::Value::as_str) {
-            return detail.to_string();
-        }
-        if let Some(msg) = val
-            .get("error")
-            .and_then(|e| e.get("message"))
+        if let Some(s) = val
+            .get("detail")
+            .or_else(|| val.pointer("/error/message"))
             .and_then(serde_json::Value::as_str)
         {
-            return msg.to_string();
+            return s.to_string();
         }
     }
     String::from_utf8_lossy(body).trim().to_string()
+}
+
+#[cfg(any(unix, test))]
+fn parse_http1_headers(header_text: &str) -> Result<(u16, bool)> {
+    let status_code = header_text
+        .lines()
+        .next()
+        .context("missing HTTP status line")?
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .context("invalid HTTP status code in UDS response")?;
+    let is_chunked = header_text.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
+    });
+    Ok((status_code, is_chunked))
 }
 
 #[cfg(any(unix, test))]
@@ -543,28 +481,9 @@ fn parse_http1_response(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .context("malformed HTTP response over UDS (missing header separator)")?;
-    let header_bytes = raw
-        .get(..sep)
-        .context("malformed HTTP response over UDS (invalid header slice)")?;
-    let header_text = String::from_utf8_lossy(header_bytes);
-    let status_line = header_text
-        .lines()
-        .next()
-        .context("missing HTTP status line")?;
-    let status_code = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .context("invalid HTTP status code in UDS response")?;
-
-    let is_chunked = header_text.lines().any(|line| {
-        let lower = line.to_ascii_lowercase();
-        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
-    });
-
-    let body_slice = raw
-        .get(sep + 4..)
-        .context("malformed HTTP response over UDS (missing body slice)")?;
+    let header_text = String::from_utf8_lossy(raw.get(..sep).context("invalid header slice")?);
+    let (status_code, is_chunked) = parse_http1_headers(&header_text)?;
+    let body_slice = raw.get(sep + 4..).context("missing body slice")?;
     let body = if is_chunked {
         decode_chunked_body(body_slice)?
     } else {
@@ -577,22 +496,19 @@ fn parse_http1_response(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
 fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     while let Some(crlf) = data.windows(2).position(|w| w == b"\r\n") {
-        let size_bytes = data
-            .get(..crlf)
-            .context("malformed chunked HTTP body over UDS (invalid size slice)")?;
-        let size_str = String::from_utf8_lossy(size_bytes);
+        let size_str = String::from_utf8_lossy(data.get(..crlf).context("invalid size slice")?);
         let size_hex = size_str.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_hex, 16)
             .context("invalid chunk size in UDS HTTP response")?;
         data = data
             .get(crlf + 2..)
-            .context("truncated chunked HTTP body over UDS (missing chunk payload)")?;
+            .context("truncated chunked HTTP body over UDS")?;
         if size == 0 {
             break;
         }
-        let Some(chunk) = data.get(..size) else {
-            bail!("truncated chunked HTTP body over UDS");
-        };
+        let chunk = data
+            .get(..size)
+            .context("truncated chunked HTTP body over UDS")?;
         out.extend_from_slice(chunk);
         data = data
             .get(size..)

@@ -82,21 +82,19 @@ impl RelayConnector {
 
     pub async fn run_until_shutdown(self, mut shutdown_rx: watch::Receiver<bool>) {
         let mut attempt: u32 = 0;
-
-        loop {
-            if *shutdown_rx.borrow() {
-                break;
-            }
-
+        while !*shutdown_rx.borrow() {
             let session_res = self.connect_and_serve_once(&mut shutdown_rx).await;
+            let should_stop = matches!(session_res, Ok(DisconnectReason::Shutdown));
             {
                 let mut st = self.state.relay_status.write().await;
                 st.connected = false;
                 if let Err(ref err) = session_res {
                     st.last_error = Some(err.to_string());
                 }
+                if !should_stop {
+                    st.reconnect_attempts = st.reconnect_attempts.saturating_add(1);
+                }
             }
-
             match session_res {
                 Ok(DisconnectReason::Shutdown) => break,
                 Ok(DisconnectReason::SupersededEpoch) => {
@@ -109,27 +107,15 @@ impl RelayConnector {
                     attempt = attempt.saturating_add(1);
                 }
             }
-
-            {
-                let mut st = self.state.relay_status.write().await;
-                st.reconnect_attempts = st.reconnect_attempts.saturating_add(1);
-            }
-
-            let jitter = random_jitter_ms();
             let delay_ms = compute_reconnect_backoff_ms(
                 self.config.initial_backoff_ms,
                 attempt,
                 self.config.max_backoff_ms,
-                jitter,
+                random_jitter_ms(),
             );
-
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
+                _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
             }
         }
     }
@@ -171,69 +157,67 @@ impl RelayConnector {
                 })?;
         let (mut ws_sink, mut ws_source) = ws_stream.split();
 
-        let challenge_env =
-            recv_handshake_envelope(&mut ws_source, handshake_timeout, "auth.challenge").await?;
         let RelayFrame::AuthChallenge {
             nonce, hub_origin, ..
-        } = challenge_env.frame
+        } = recv_handshake_envelope(&mut ws_source, handshake_timeout, "auth.challenge")
+            .await?
+            .frame
         else {
-            return Err(DaemonError::BadRequest(format!(
-                "expected auth.challenge frame, got {:?}",
-                challenge_env.frame
-            )));
+            return Err(DaemonError::BadRequest(
+                "expected auth.challenge frame".into(),
+            ));
         };
 
         let ts = Utc::now().timestamp_millis();
-        let sig = self.state.identity.sign_relay_challenge(
+        let sig = state.identity.sign_relay_challenge(
             &hub_origin,
-            &self.config.harness_id,
-            self.state.spec.channel,
+            &cfg.harness_id,
+            state.spec.channel,
             &nonce,
             ts,
         );
         let public_base = format!(
             "{}/a2a/{}",
             hub_origin.trim_end_matches('/'),
-            self.config.harness_id
+            cfg.harness_id
         );
-        let card = build_agent_card(&self.state, &public_base, false)
+        let card = build_agent_card(state, &public_base, false)
             .map_err(|e| DaemonError::Internal(e.message))?;
 
         let verify_env = RelayEnvelope::v1(RelayFrame::AuthVerify {
-            harness_id: self.config.harness_id.clone(),
-            channel: self.state.spec.channel,
-            key_id: self.state.identity.key_id().to_string(),
+            harness_id: cfg.harness_id.clone(),
+            channel: state.spec.channel,
+            key_id: state.identity.key_id().to_string(),
             ts,
             sig,
             agent_card: Box::new(card.clone()),
         });
-        send_relay_envelope_with_metadata(&self.state, &mut ws_sink, &verify_env).await?;
+        send_relay_envelope_with_metadata(state, &mut ws_sink, &verify_env).await?;
 
-        let ok_env = recv_handshake_envelope(&mut ws_source, handshake_timeout, "auth.ok").await?;
         let RelayFrame::AuthOk {
             epoch,
             hub_key_id,
             hub_pub_key_b64,
             heartbeat_ms,
             ..
-        } = ok_env.frame
+        } = recv_handshake_envelope(&mut ws_source, handshake_timeout, "auth.ok")
+            .await?
+            .frame
         else {
-            return Err(DaemonError::SecurityViolation(format!(
-                "expected auth.ok frame, got {:?}",
-                ok_env.frame
-            )));
+            return Err(DaemonError::SecurityViolation(
+                "expected auth.ok frame".into(),
+            ));
         };
 
-        let prev_epoch = self.state.relay_epoch.load(Ordering::SeqCst);
+        let prev_epoch = state.relay_epoch.load(Ordering::SeqCst);
         if prev_epoch > 0 && epoch < prev_epoch {
             return Err(DaemonError::SecurityViolation(format!(
                 "stale relay epoch {epoch} rejected (current active epoch {prev_epoch})"
             )));
         }
-        self.state.relay_epoch.store(epoch, Ordering::SeqCst);
-
+        state.relay_epoch.store(epoch, Ordering::SeqCst);
         {
-            let mut st = self.state.relay_status.write().await;
+            let mut st = state.relay_status.write().await;
             st.connected = true;
             st.active_epoch = epoch;
             st.hub_key_id = Some(hub_key_id);
@@ -243,32 +227,31 @@ impl RelayConnector {
         }
 
         let health = HarnessHealth {
-            acp_pool_ready: match &self.state.acp_pool {
+            acp_pool_ready: match &state.acp_pool {
                 Some(pool) => pool.ready_count().await > 0,
                 None => true,
             },
-            active_tasks: self.state.a2a_tasks.read().await.len() as u32,
-            revert_rate: Some(self.state.current_revert_rate()),
+            active_tasks: state.a2a_tasks.read().await.len() as u32,
+            revert_rate: Some(state.current_revert_rate()),
             daemon_version: ANIMUS_VERSION.to_string(),
         };
         let card_env = RelayEnvelope::v1(RelayFrame::CardUpdate {
             agent_card: Box::new(card),
             health,
         });
-        let _ = send_relay_envelope_with_metadata(&self.state, &mut ws_sink, &card_env).await;
-        let noema_update = crate::noema::build_noema_update_frame(&self.state).await;
-        if let Ok(text) = serde_json::to_string(&noema_update) {
+        let _ = send_relay_envelope_with_metadata(state, &mut ws_sink, &card_env).await;
+        if let Ok(text) =
+            serde_json::to_string(&crate::noema::build_noema_update_frame(state).await)
+        {
             if text.len() <= MAX_RELAY_FRAME_BYTES {
                 let _ = ws_sink.send(WsMessage::Text(text.into())).await;
             }
         }
 
-        let default_hb = if heartbeat_ms != 0 {
-            heartbeat_ms
-        } else {
-            DEFAULT_RELAY_HEARTBEAT_MS
-        };
-        let effective_hb = cfg.heartbeat_override_ms.unwrap_or(default_hb);
+        let effective_hb = cfg
+            .heartbeat_override_ms
+            .or((heartbeat_ms != 0).then_some(heartbeat_ms))
+            .unwrap_or(DEFAULT_RELAY_HEARTBEAT_MS);
         let mut heartbeat = tokio::time::interval(Duration::from_millis(effective_hb));
         heartbeat.tick().await;
         let (bridge_tx, mut bridge_rx) = mpsc::unbounded_channel::<WsMessage>();
@@ -280,6 +263,7 @@ impl RelayConnector {
         state.noema.attach_relay_sender(bridge_tx.clone()).await;
         let mut last_inbound_at = tokio::time::Instant::now();
         let pong_watchdog_limit = Duration::from_millis(effective_hb.saturating_mul(3).max(1_500));
+
         let disconnect_reason = loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => if *shutdown_rx.borrow() {
@@ -304,32 +288,39 @@ impl RelayConnector {
                 incoming = ws_source.next() => match incoming {
                     Some(Ok(WsMessage::Text(text))) => {
                         last_inbound_at = tokio::time::Instant::now();
-                        let s = text.as_str();
-                        if s == "pong" { continue; }
-                        if s == "ping" { let _ = bridge_tx.send(WsMessage::Text("pong".into())); continue; }
-                        match serde_json::from_str::<serde_json::Value>(s) {
-                            Ok(val) => {
-                                if crate::mesh::try_handle_relay_mesh_frame(state, &val, &bridge_tx).await
-                                    || crate::noema::try_handle_relay_noema_frame(state, &val, &bridge_tx).await
-                                {
-                                    continue;
+                        match text.as_str() {
+                            "pong" => continue,
+                            "ping" => { let _ = bridge_tx.send(WsMessage::Text("pong".into())); continue; }
+                            s => match serde_json::from_str::<serde_json::Value>(s) {
+                                Ok(val) => {
+                                    if crate::mesh::try_handle_relay_mesh_frame(state, &val, &bridge_tx).await
+                                        || crate::noema::try_handle_relay_noema_frame(state, &val, &bridge_tx).await
+                                    {
+                                        continue;
+                                    }
+                                    match serde_json::from_value::<RelayEnvelope>(val) {
+                                        Ok(env) => self.handle_inbound_frame(
+                                            env.frame,
+                                            &public_base,
+                                            a2a_outbound_tx.clone(),
+                                            conn_cancel_rx.clone(),
+                                            Arc::clone(&request_semaphore),
+                                            Arc::clone(&cancel_semaphore),
+                                        ),
+                                        Err(err) => tracing::warn!(error = %err, "ignoring malformed RelayEnvelope text frame"),
+                                    }
                                 }
-                                match serde_json::from_value::<RelayEnvelope>(val) {
-                                    Ok(env) => self.handle_inbound_frame(
-                                        env.frame, &public_base, a2a_outbound_tx.clone(),
-                                        conn_cancel_rx.clone(), Arc::clone(&request_semaphore), Arc::clone(&cancel_semaphore),
-                                    ),
-                                    Err(err) => tracing::warn!(error = %err, "ignoring malformed RelayEnvelope text frame"),
-                                }
-                            }
-                            Err(err) => tracing::warn!(error = %err, "ignoring malformed JSON relay text frame"),
+                                Err(err) => tracing::warn!(error = %err, "ignoring malformed JSON relay text frame"),
+                            },
                         }
                     }
-                    Some(Ok(WsMessage::Close(frame))) => break Ok(if frame.as_ref().is_some_and(|c| u16::from(c.code) == CLOSE_CODE_SUPERSEDED_EPOCH) {
-                        DisconnectReason::SupersededEpoch
-                    } else {
-                        DisconnectReason::RemoteClosed
-                    }),
+                    Some(Ok(WsMessage::Close(frame))) => break Ok(
+                        if frame.as_ref().is_some_and(|c| u16::from(c.code) == CLOSE_CODE_SUPERSEDED_EPOCH) {
+                            DisconnectReason::SupersededEpoch
+                        } else {
+                            DisconnectReason::RemoteClosed
+                        },
+                    ),
                     Some(Ok(WsMessage::Ping(payload))) => { let _ = bridge_tx.send(WsMessage::Pong(payload)); }
                     Some(Ok(_)) => {}
                     Some(Err(err)) => break Err(DaemonError::Internal(format!("relay stream read error: {err}"))),
@@ -389,15 +380,17 @@ impl RelayConnector {
                     tracing::warn!(task_id = %tid, "relay A2aCancel dropped: concurrent cancel limit reached");
                     return;
                 };
-                let state = Arc::clone(&self.state);
-                let base = public_base.to_string();
+                let (state, base, mut cancel_rx) = (
+                    Arc::clone(&self.state),
+                    public_base.to_string(),
+                    conn_cancel_rx,
+                );
                 tokio::spawn(async move {
                     let _permit = permit;
-                    let mut cancel_rx = conn_cancel_rx;
                     if *cancel_rx.borrow() {
                         return;
                     }
-                    let cancel_fut = dispatch_a2a_operation(
+                    let fut = dispatch_a2a_operation(
                         &state,
                         &base,
                         animus_protocol::a2a::methods::CANCEL_TASK,
@@ -408,7 +401,7 @@ impl RelayConnector {
                     tokio::select! {
                         biased;
                         _ = cancel_rx.changed() => {}
-                        res = tokio::time::timeout(RELAY_CANCEL_TIMEOUT, cancel_fut) => {
+                        res = tokio::time::timeout(RELAY_CANCEL_TIMEOUT, fut) => {
                             if res.is_err() {
                                 tracing::warn!("relay A2aCancel timed out");
                             }
@@ -454,13 +447,15 @@ async fn run_a2a_request_worker(
             result,
             activated_extensions,
         }) => {
-            let env = RelayEnvelope::v1(RelayFrame::A2aResponse {
-                stream_id,
-                activated_extensions,
-                result: Some(result),
-                error: None,
-            });
-            let _ = enqueue_relay_envelope(&a2a_outbound_tx, &env);
+            let _ = enqueue_frame(
+                &a2a_outbound_tx,
+                RelayFrame::A2aResponse {
+                    stream_id,
+                    activated_extensions,
+                    result: Some(result),
+                    error: None,
+                },
+            );
         }
         Ok(A2aDispatchOutcome::Stream {
             initial_events,
@@ -480,7 +475,15 @@ async fn run_a2a_request_worker(
                 } else {
                     Vec::new()
                 };
-                enqueue_stream_event(&a2a_outbound_tx, &stream_id, seq, exts, ev);
+                let _ = enqueue_frame(
+                    &a2a_outbound_tx,
+                    RelayFrame::A2aStreamEvent {
+                        stream_id: stream_id.clone(),
+                        seq,
+                        activated_extensions: exts,
+                        payload: Box::new(ev),
+                    },
+                );
             }
             if !ended && streaming {
                 if let Some(rx) = live_rx {
@@ -497,17 +500,16 @@ async fn run_a2a_request_worker(
                     }
                 }
             }
-            if *cancel_rx.borrow() {
-                return;
+            if !*cancel_rx.borrow() {
+                let _ = enqueue_frame(
+                    &a2a_outbound_tx,
+                    RelayFrame::A2aStreamEnd {
+                        stream_id,
+                        final_seq: seq,
+                        error: None,
+                    },
+                );
             }
-            let _ = enqueue_relay_envelope(
-                &a2a_outbound_tx,
-                &RelayEnvelope::v1(RelayFrame::A2aStreamEnd {
-                    stream_id,
-                    final_seq: seq,
-                    error: None,
-                }),
-            );
         }
         Err(err) => enqueue_a2a_error(&a2a_outbound_tx, stream_id, streaming, err),
     }
@@ -535,14 +537,18 @@ pub(crate) async fn forward_live_stream_events(
                 Ok(ev) => {
                     *seq += 1;
                     let closing = is_stream_closing_event(&ev);
-                    enqueue_stream_event(outbound_tx, stream_id, *seq, Vec::new(), ev);
+                    let _ = enqueue_frame(outbound_tx, RelayFrame::A2aStreamEvent {
+                        stream_id: stream_id.to_string(),
+                        seq: *seq,
+                        activated_extensions: Vec::new(),
+                        payload: Box::new(ev),
+                    });
                     if closing {
                         return false;
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!(stream_id = %stream_id, skipped, "relay A2A stream subscriber lagged; continuing");
-                    continue;
                 }
                 Err(broadcast::error::RecvError::Closed) => return false,
             }
@@ -575,14 +581,13 @@ where
             "expected text {stage} frame, got {msg:?}"
         )));
     };
-    let text = t.to_string();
-    if text.len() > MAX_RELAY_FRAME_BYTES {
-        let len = text.len();
+    if t.len() > MAX_RELAY_FRAME_BYTES {
         return Err(DaemonError::BadRequest(format!(
-            "relay {stage} frame exceeded {MAX_RELAY_FRAME_BYTES} byte cap (got {len} bytes)"
+            "relay {stage} frame exceeded {MAX_RELAY_FRAME_BYTES} byte cap (got {} bytes)",
+            t.len()
         )));
     }
-    Ok(serde_json::from_str(&text)?)
+    Ok(serde_json::from_str(t.as_str())?)
 }
 
 async fn send_relay_envelope_with_metadata<S>(
@@ -593,39 +598,27 @@ async fn send_relay_envelope_with_metadata<S>(
 where
     S: futures_util::Sink<WsMessage, Error = WsError> + Unpin,
 {
-    let agents = state.mesh.local_agents_snapshot(state).await;
-    let noema = state.noema.topology_snapshot().await;
     let mut val = serde_json::to_value(env)?;
     if let Some(obj) = val.as_object_mut() {
-        obj.insert("agents".to_string(), serde_json::to_value(&agents)?);
-        obj.insert("noema".to_string(), serde_json::to_value(&noema)?);
+        obj.insert(
+            "agents".to_string(),
+            serde_json::to_value(state.mesh.local_agents_snapshot(state).await)?,
+        );
+        obj.insert(
+            "noema".to_string(),
+            serde_json::to_value(state.noema.topology_snapshot().await)?,
+        );
     }
     let text = serde_json::to_string(&val)?;
     if text.len() > MAX_RELAY_FRAME_BYTES {
-        let len = text.len();
         return Err(DaemonError::BadRequest(format!(
-            "relay frame exceeds {MAX_RELAY_FRAME_BYTES} byte cap (got {len} bytes)"
+            "relay frame exceeds {MAX_RELAY_FRAME_BYTES} byte cap (got {} bytes)",
+            text.len()
         )));
     }
     sink.send(WsMessage::Text(text.into()))
         .await
         .map_err(|e| DaemonError::Internal(format!("relay websocket send failed: {e}")))
-}
-
-fn enqueue_stream_event(
-    tx: &mpsc::Sender<WsMessage>,
-    stream_id: &str,
-    seq: u64,
-    activated_extensions: Vec<String>,
-    payload: StreamResponse,
-) {
-    let env = RelayEnvelope::v1(RelayFrame::A2aStreamEvent {
-        stream_id: stream_id.to_string(),
-        seq,
-        activated_extensions,
-        payload: Box::new(payload),
-    });
-    let _ = enqueue_relay_envelope(tx, &env);
 }
 
 fn enqueue_a2a_error(
@@ -634,32 +627,51 @@ fn enqueue_a2a_error(
     streaming: bool,
     err: A2aStructuredError,
 ) {
-    let env = if streaming {
-        RelayEnvelope::v1(RelayFrame::A2aStreamEnd {
+    let frame = if streaming {
+        RelayFrame::A2aStreamEnd {
             stream_id,
             final_seq: 0,
             error: Some(err),
-        })
+        }
     } else {
-        RelayEnvelope::v1(RelayFrame::A2aResponse {
+        RelayFrame::A2aResponse {
             stream_id,
             activated_extensions: Vec::new(),
             result: None,
             error: Some(err),
-        })
+        }
     };
-    let _ = enqueue_relay_envelope(tx, &env);
+    let _ = enqueue_frame(tx, frame);
+}
+
+fn enqueue_frame(tx: &mpsc::Sender<WsMessage>, frame: RelayFrame) -> bool {
+    enqueue_relay_envelope(tx, &RelayEnvelope::v1(frame))
 }
 
 fn enqueue_relay_envelope(tx: &mpsc::Sender<WsMessage>, env: &RelayEnvelope) -> bool {
-    match serde_json::to_string(env) {
-        Ok(text) if text.len() <= MAX_RELAY_FRAME_BYTES => {
-            try_send_bounded(tx, WsMessage::Text(text.into()))
+    let send = |text: String| match tx.try_send(WsMessage::Text(text.into())) {
+        Ok(()) => true,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            tracing::warn!(
+                queue_cap = MAX_RELAY_OUTBOUND_QUEUE,
+                "relay A2A outbound queue full"
+            );
+            false
         }
+        Err(mpsc::error::TrySendError::Closed(_)) => false,
+    };
+    match serde_json::to_string(env) {
+        Ok(text) if text.len() <= MAX_RELAY_FRAME_BYTES => send(text),
         Ok(oversized) => {
-            let len = oversized.len();
+            let (RelayFrame::A2aResponse { stream_id, .. }
+            | RelayFrame::A2aStreamEvent { stream_id, .. }
+            | RelayFrame::A2aStreamEnd { stream_id, .. }) = &env.frame
+            else {
+                return false;
+            };
             let msg = format!(
-                "outbound relay frame exceeded {MAX_RELAY_FRAME_BYTES} byte cap (got {len} bytes)"
+                "outbound relay frame exceeded {MAX_RELAY_FRAME_BYTES} byte cap (got {} bytes)",
+                oversized.len()
             );
             let err = a2a_error(
                 error_codes::INVALID_AGENT_RESPONSE,
@@ -669,36 +681,14 @@ fn enqueue_relay_envelope(tx: &mpsc::Sender<WsMessage>, env: &RelayEnvelope) -> 
                 "FRAME_TOO_LARGE",
                 "animus.wiki",
             );
-            if let RelayFrame::A2aResponse { stream_id, .. }
-            | RelayFrame::A2aStreamEvent { stream_id, .. }
-            | RelayFrame::A2aStreamEnd { stream_id, .. } = &env.frame
-            {
-                let fallback = RelayEnvelope::v1(RelayFrame::A2aStreamEnd {
-                    stream_id: stream_id.clone(),
-                    final_seq: 0,
-                    error: Some(err),
-                });
-                if let Ok(fallback_text) = serde_json::to_string(&fallback) {
-                    return try_send_bounded(tx, WsMessage::Text(fallback_text.into()));
-                }
-            }
-            false
+            let fallback = RelayEnvelope::v1(RelayFrame::A2aStreamEnd {
+                stream_id: stream_id.clone(),
+                final_seq: 0,
+                error: Some(err),
+            });
+            serde_json::to_string(&fallback).ok().is_some_and(send)
         }
         Err(_) => false,
-    }
-}
-
-fn try_send_bounded(tx: &mpsc::Sender<WsMessage>, msg: WsMessage) -> bool {
-    match tx.try_send(msg) {
-        Ok(()) => true,
-        Err(mpsc::error::TrySendError::Full(_)) => {
-            tracing::warn!(
-                queue_cap = MAX_RELAY_OUTBOUND_QUEUE,
-                "relay A2A outbound queue full; dropping frame"
-            );
-            false
-        }
-        Err(mpsc::error::TrySendError::Closed(_)) => false,
     }
 }
 
