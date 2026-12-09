@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -295,5 +298,209 @@ func TestServeRejectsMissingLogAndNonLoopback(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "events.jsonl")
 	if code := run([]string{"serve", "--log", logPath, "--listen", "0.0.0.0:17422"}, &stdout, &stderr); code == 0 {
 		t.Fatalf("expected non-zero exit for non-loopback listen addr")
+	}
+}
+
+func TestHarnessCLIEndToEndStatusPumpWatchApproveReject(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "flywheel.jsonl")
+	queuePath := filepath.Join(dir, "queue.json")
+	hmacKey := testHMACKey()
+	const keyEnv = "ANIMUS_V2_HARNESS_HMAC_KEY"
+	t.Setenv(keyEnv, string(hmacKey))
+
+	env := kguard.DefaultPolicyEnvelopeV2()
+	envPath := writeTempJSON(t, dir, "envelope.json", env)
+
+	execSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/status":
+			_ = json.NewEncoder(w).Encode(flywheel.ExecutorPoolStatus{
+				ActiveCount:  0,
+				QueuedCount:  2,
+				MaxSlots:     4,
+				CircuitState: flywheel.CircuitClosed,
+				Healthy:      true,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/dispatch":
+			var spec flywheel.ExecutionSpec
+			_ = json.NewDecoder(r.Body).Decode(&spec)
+			_ = json.NewEncoder(w).Encode(flywheel.ExecutionHandle{
+				RemoteID: "rem-" + spec.TaskID,
+				TaskID:   spec.TaskID,
+				Status:   "dispatched",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer execSrv.Close()
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"enqueue",
+		"--queue", queuePath,
+		"--task", "cli-task-1",
+		"--repo", "animus",
+		"--priority", "10",
+		"--domains", "go/internal/monitor",
+	}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "ENQUEUED") {
+		t.Fatalf("enqueue 1 failed (%d): stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"enqueue",
+		"--queue", queuePath,
+		"--task", "cli-task-2",
+		"--repo", "animus",
+		"--priority", "20",
+		"--domains", "go/internal/policy",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("enqueue 2 failed (%d): stderr=%s", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"pump",
+		"--once",
+		"--queue", queuePath,
+		"--log", logPath,
+		"--executor-url", "https://executor.example.com",
+	}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatalf("expected non-loopback executor-url to be rejected by default")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"pump",
+		"--once",
+		"--queue", queuePath,
+		"--log", logPath,
+		"--envelope", envPath,
+		"--executor-url", execSrv.URL,
+		"--json",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("pump --once failed (%d): stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	var pumpRep flywheel.PumpReport
+	if err := json.Unmarshal(stdout.Bytes(), &pumpRep); err != nil {
+		t.Fatalf("decode pump report: %v", err)
+	}
+	if len(pumpRep.Dispatched) != 2 || pumpRep.CircuitOpen {
+		t.Fatalf("unexpected pump report: %+v", pumpRep)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"status",
+		"--log", logPath,
+		"--executor-url", execSrv.URL,
+	}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "RINGS") || !strings.Contains(stdout.String(), "cli-task-1") {
+		t.Fatalf("status table failed (%d): stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"status",
+		"--log", logPath,
+		"--executor-url", execSrv.URL,
+		"--json",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("status --json failed (%d): stderr=%s", code, stderr.String())
+	}
+	var ov flywheel.OverviewResponse
+	if err := json.Unmarshal(stdout.Bytes(), &ov); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if len(ov.Tasks) != 2 || ov.Executor.CircuitState != flywheel.CircuitClosed {
+		t.Fatalf("unexpected overview: %+v", ov)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"watch", "--log", logPath, "--once", "--tail", "10"}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "cli-task-1") {
+		t.Fatalf("watch --once failed (%d): stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+
+	gate, err := kguard.NewAxiomReachabilityGate(env, kguard.NewReceiptAuthority(hmacKey, nil), "")
+	if err != nil {
+		t.Fatalf("NewAxiomReachabilityGate: %v", err)
+	}
+	cp, err := flywheel.NewControlPlane(logPath, gate)
+	if err != nil {
+		t.Fatalf("NewControlPlane: %v", err)
+	}
+	for _, ev := range []flywheel.Event{
+		{TaskID: "cli-task-1", ToState: flywheel.StateRunning, Owner: "exec-1", StateClass: flywheel.ClassExecutor},
+		{TaskID: "cli-task-1", ToState: flywheel.StateHarvested, Owner: "exec-1", StateClass: flywheel.ClassExecutor},
+		{TaskID: "cli-task-1", ToState: flywheel.StateVerified, Owner: "ver-1", StateClass: flywheel.ClassVerifier},
+		{TaskID: "cli-task-1", ToState: flywheel.StateAwaitingApproval, Owner: "ver-1", StateClass: flywheel.ClassVerifier},
+	} {
+		if _, err := cp.Transition(ev); err != nil {
+			t.Fatalf("Transition(%s): %v", ev.ToState, err)
+		}
+	}
+	_ = cp.Close()
+
+	receipt := buildSignedReceipt(t, "cli-task-1", "animus", hmacKey)
+	receiptPath := writeTempJSON(t, dir, "cli-receipt.json", receipt)
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"approve",
+		"--log", logPath,
+		"--task", "cli-task-1",
+		"--approver", "cli-approver",
+		"--envelope", envPath,
+		"--receipt", receiptPath,
+		"--repo", "animus",
+		"--hmac-key-env", keyEnv,
+		"--json",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("approve failed (%d): stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	var approved flywheel.TaskRecord
+	if err := json.Unmarshal(stdout.Bytes(), &approved); err != nil {
+		t.Fatalf("decode approved: %v", err)
+	}
+	if approved.State != flywheel.StateMerged || approved.ApprovedBy != "cli-approver" {
+		t.Fatalf("unexpected approved record: %+v", approved)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"reject",
+		"--log", logPath,
+		"--task", "cli-task-2",
+		"--approver", "cli-approver",
+		"--reason", "manual halt",
+		"--json",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("reject failed (%d): stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	var rejected flywheel.TaskRecord
+	if err := json.Unmarshal(stdout.Bytes(), &rejected); err != nil {
+		t.Fatalf("decode rejected: %v", err)
+	}
+	if rejected.State != flywheel.StateRejected {
+		t.Fatalf("unexpected rejected record: %+v", rejected)
 	}
 }
