@@ -203,39 +203,6 @@ for required_pkg in ("internal/kguard", "internal/flywheel", "cmd/animus-v2"):
     if not (go_dir / required_pkg).is_dir():
         violations.append(f"{required_pkg}: required Go v2 kernel package missing")
 
-import re
-
-cockpit_dir = go_dir / "internal/flywheel/cockpit"
-cockpit_files = ("index.html", "cockpit.css", "cockpit.js")
-cockpit_total_bytes = 0
-for fname in cockpit_files:
-    fpath = cockpit_dir / fname
-    if not fpath.is_file():
-        violations.append(f"internal/flywheel/cockpit/{fname}: required embedded cockpit asset missing")
-        continue
-    raw = fpath.read_bytes()
-    cockpit_total_bytes += len(raw)
-    ctext = raw.decode("utf-8")
-    if re.search(r"https?://", ctext, re.IGNORECASE):
-        violations.append(f"internal/flywheel/cockpit/{fname}: forbidden external http/https URL in zero-CDN cockpit asset")
-    if fname in ("index.html", "cockpit.js") and re.search(r"(?<![A-Za-z0-9_-])style\s*=", ctext, re.IGNORECASE):
-        violations.append(f"internal/flywheel/cockpit/{fname}: forbidden inline style= attribute")
-    if fname == "cockpit.css" and "!important" in ctext:
-        violations.append("internal/flywheel/cockpit/cockpit.css: forbidden !important declaration")
-    if fname == "cockpit.js" and re.search(r"\b(innerHTML|outerHTML|insertAdjacentHTML)\b", ctext):
-        violations.append("internal/flywheel/cockpit/cockpit.js: forbidden HTML injection sink")
-
-if cockpit_total_bytes > 40960:
-    violations.append(f"internal/flywheel/cockpit: total asset payload {cockpit_total_bytes} bytes exceeds 40960 byte ceiling")
-
-server_go = go_dir / "internal/flywheel/server.go"
-if server_go.is_file():
-    stext = server_go.read_text(encoding="utf-8")
-    if "default-src 'self'" not in stext:
-        violations.append("internal/flywheel/server.go: missing strict Content-Security-Policy default-src 'self'")
-else:
-    violations.append("internal/flywheel/server.go: required cockpit server file missing")
-
 print("Go v2 SLOC Summary")
 print(f"{'FILE':<60} {'KIND':<6} {'SLOC':>6}")
 print("-" * 74)

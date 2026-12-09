@@ -99,15 +99,3 @@ func (t *WriteLockTable) LocksFor(ownerID string) []string {
 	copy(out, held)
 	return out
 }
-
-func (t *WriteLockTable) Snapshot() map[string][]string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	out := make(map[string][]string, len(t.locks))
-	for owner, held := range t.locks {
-		cp := make([]string, len(held))
-		copy(cp, held)
-		out[owner] = cp
-	}
-	return out
-}
