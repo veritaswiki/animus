@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/veritaswiki/animus/go/internal/agent"
 	"github.com/veritaswiki/animus/go/internal/flywheel"
 	"github.com/veritaswiki/animus/go/internal/session"
 )
@@ -324,4 +325,55 @@ func (c *Controller) appendAndSaveTurn(sess *session.SessionState, role, content
 		return err
 	}
 	return c.sessionStore.Save(sess)
+}
+
+func (c *Controller) executeAskTurn(prompt string) (State, error) {
+	cleanPrompt := strings.TrimSpace(prompt)
+	if cleanPrompt == "" {
+		err := errors.New("usage: /ask <prompt>")
+		c.setStatus(err.Error(), true)
+		return c.State(), err
+	}
+	if c.agentRunner == nil {
+		err := errors.New("agent not configured (pass --model-url and --model)")
+		c.setStatus(err.Error(), true)
+		return c.State(), err
+	}
+	sess, err := c.ensureSessionForTurn(defaultSessionRepo, []string{"agent/ask"})
+	if err != nil {
+		c.setStatus("Session error: "+SanitizeTerminalText(err.Error()), true)
+		return c.State(), err
+	}
+	safePrompt := sanitizeAndRedact(cleanPrompt)
+	if err := c.appendAndSaveTurn(sess, "user", safePrompt, map[string]string{"mode": "ask"}); err != nil {
+		c.setStatus("Persist user turn failed: "+SanitizeTerminalText(err.Error()), true)
+		return c.State(), err
+	}
+
+	askCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	res, runErr := c.agentRunner.RunTurn(askCtx, agent.TurnRequest{
+		Prompt: cleanPrompt,
+	})
+	if runErr != nil {
+		cleanErr := sanitizeAndRedact(runErr.Error())
+		_ = c.appendAndSaveTurn(sess, "assistant", "[ASK-FAILED] "+cleanErr, map[string]string{"mode": "ask", "status": "error"})
+		_ = c.Refresh()
+		c.setStatus("Ask failed: "+cleanErr, true)
+		return c.State(), runErr
+	}
+
+	safeAnswer := sanitizeAndRedact(res.FinalText)
+	if safeAnswer == "" {
+		safeAnswer = "[empty response]"
+	}
+	_ = c.appendAndSaveTurn(sess, "assistant", safeAnswer, map[string]string{
+		"mode":  "ask",
+		"model": SanitizeTerminalText(res.Model),
+		"steps": strconv.Itoa(res.Steps),
+	})
+	_ = c.Refresh()
+	c.setStatus(fmt.Sprintf("Ask [%s] (%d steps): %s", SanitizeTerminalText(res.Model), res.Steps, safeAnswer), false)
+	return c.State(), nil
 }

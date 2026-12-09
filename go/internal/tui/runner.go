@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/veritaswiki/animus/go/internal/agent"
 	"github.com/veritaswiki/animus/go/internal/flywheel"
 	"github.com/veritaswiki/animus/go/internal/kguard"
 	"github.com/veritaswiki/animus/go/internal/session"
@@ -39,6 +40,7 @@ type Config struct {
 	In                io.Reader
 	Out               io.Writer
 	Executor          flywheel.PumpExecutor
+	AgentRunner       *agent.Runner
 	ExecutorTimeout   time.Duration
 	DryRun            bool
 	OnPump            func(context.Context) error
@@ -53,6 +55,7 @@ type Controller struct {
 	cpOwner         string
 	approverOwner   string
 	executor        flywheel.PumpExecutor
+	agentRunner     *agent.Runner
 	executorTimeout time.Duration
 	dryRun          bool
 	onPump          func(context.Context) error
@@ -90,6 +93,7 @@ func NewController(cfg Config) (*Controller, error) {
 		cpOwner:         cpOwner,
 		approverOwner:   appOwner,
 		executor:        cfg.Executor,
+		agentRunner:     cfg.AgentRunner,
 		executorTimeout: cfg.ExecutorTimeout,
 		dryRun:          cfg.DryRun,
 		onPump:          onPump,
@@ -265,6 +269,9 @@ func (c *Controller) ExecuteCommand(raw string) (State, error) {
 
 	case CmdRun:
 		return c.executePromptTurn(cmd.Repo, cmd.Domains, cmd.Prompt)
+
+	case CmdAsk:
+		return c.executeAskTurn(cmd.Prompt)
 
 	case CmdHelp:
 		c.mu.Lock()

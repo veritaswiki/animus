@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/veritaswiki/animus/go/internal/agent"
 	"github.com/veritaswiki/animus/go/internal/flywheel"
 	"github.com/veritaswiki/animus/go/internal/tui"
 )
@@ -18,6 +19,10 @@ func runTUI(args []string, stdout, stderr io.Writer) int {
 	legacyDir := fs.String("legacy-dir", "", "optional directory containing legacy runtime snapshots")
 	sessionDir := fs.String("session-dir", "", "optional directory containing session snapshots")
 	executorURL := fs.String("executor-url", "", "optional loopback/HTTPS executor endpoint URL")
+	modelURL := fs.String("model-url", "", "optional OpenAI-compatible model endpoint URL for /ask")
+	model := fs.String("model", "", "optional model identifier for /ask")
+	apiKeyEnv := fs.String("api-key-env", "", "optional env var holding model API key for /ask")
+	workspace := fs.String("workspace", ".", "workspace root for /ask local tools")
 	queuePath := fs.String("queue", "", "optional path to frontier queue JSON for live AutoPump")
 	tokenEnv := fs.String("token-env", "", "optional env var holding executor bearer token")
 	allowNonLoopback := fs.Bool("allow-non-loopback", false, "explicitly permit non-loopback HTTPS executor URL")
@@ -84,6 +89,36 @@ func runTUI(args []string, stdout, stderr io.Writer) int {
 		onPump = pumpBridge.Tick
 	}
 
+	var agentRunner *agent.Runner
+	trimmedModelURL := strings.TrimSpace(*modelURL)
+	trimmedModel := strings.TrimSpace(*model)
+	if trimmedModelURL != "" || trimmedModel != "" {
+		if trimmedModelURL == "" || trimmedModel == "" {
+			return writeErr(stderr, errors.New("--model-url and --model must be provided together"))
+		}
+		client, err := agent.NewClient(agent.ClientConfig{
+			BaseURL:          trimmedModelURL,
+			Model:            trimmedModel,
+			APIKeyEnv:        strings.TrimSpace(*apiKeyEnv),
+			AllowNonLoopback: *allowNonLoopback,
+		})
+		if err != nil {
+			return writeErr(stderr, err)
+		}
+		registry, err := agent.NewWorkspaceToolRegistry(agent.ToolRegistryConfig{
+			WorkspaceRoot: strings.TrimSpace(*workspace),
+			Gate:          gate,
+		})
+		if err != nil {
+			return writeErr(stderr, err)
+		}
+		runner, err := agent.NewRunner(client, registry, nil, "")
+		if err != nil {
+			return writeErr(stderr, err)
+		}
+		agentRunner = runner
+	}
+
 	if err := tui.Run(context.Background(), tui.Config{
 		ControlPlane:      cp,
 		LegacyDir:         strings.TrimSpace(*legacyDir),
@@ -96,6 +131,7 @@ func runTUI(args []string, stdout, stderr io.Writer) int {
 		Snapshot:          *snapshot,
 		Out:               stdout,
 		Executor:          execProvider,
+		AgentRunner:       agentRunner,
 		DryRun:            *dryRun,
 		OnPump:            onPump,
 		PumpBridge:        pumpBridge,
