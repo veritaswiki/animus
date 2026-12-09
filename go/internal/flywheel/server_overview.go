@@ -153,17 +153,33 @@ func (s *CockpitServer) broadcastOverview() {
 	}
 }
 
-func (s *CockpitServer) snapshotControlPlaneSummary() ([]WriteLockEntry, uint64, string) {
-	s.cp.mu.Lock()
-	defer s.cp.mu.Unlock()
-	repos := make([]string, 0, len(s.cp.locks))
-	for repo := range s.cp.locks {
+func (cp *ControlPlane) RecentEvents(limit int) ([]Event, error) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	events, err := cp.log.ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	if events == nil {
+		return []Event{}, nil
+	}
+	if limit > 0 && len(events) > limit {
+		events = events[len(events)-limit:]
+	}
+	return events, nil
+}
+
+func (cp *ControlPlane) snapshotSummary(defaultOwner string) ([]WriteLockEntry, uint64, string) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	repos := make([]string, 0, len(cp.locks))
+	for repo := range cp.locks {
 		repos = append(repos, repo)
 	}
 	sort.Strings(repos)
 	locks := make([]WriteLockEntry, 0)
 	for _, repo := range repos {
-		snap := s.cp.locks[repo].Snapshot()
+		snap := cp.locks[repo].Snapshot()
 		owners := make([]string, 0, len(snap))
 		for id := range snap {
 			owners = append(owners, id)
@@ -173,31 +189,26 @@ func (s *CockpitServer) snapshotControlPlaneSummary() ([]WriteLockEntry, uint64,
 			locks = append(locks, WriteLockEntry{Repo: repo, TaskID: id, Prefixes: snap[id]})
 		}
 	}
-	owner := s.cp.owners[ClassControlPlane]
+	owner := cp.owners[ClassControlPlane]
 	if owner == "" {
-		owner = s.cfg.ControlPlaneOwner
+		owner = defaultOwner
 	}
-	return locks, s.cp.state.LastSeq, owner
+	return locks, cp.state.LastSeq, owner
 }
 
-func (s *CockpitServer) buildOverview() OverviewResponse {
-	tasks := s.cp.Status()
+func (cp *ControlPlane) BuildOverview(legacyDir, defaultOwner string, execStatus *ExecutorPoolStatus) OverviewResponse {
+	tasks := cp.Status()
 	if tasks == nil {
 		tasks = []TaskRecord{}
 	}
-	locks, lastSeq, owner := s.snapshotControlPlaneSummary()
-	s.cp.mu.Lock()
-	eventCount := s.cp.state.EventCount
-	requireReceipt := s.cp.gate != nil && s.cp.gate.Envelope.RequireSignedReceipt
-	s.cp.mu.Unlock()
+	locks, lastSeq, owner := cp.snapshotSummary(defaultOwner)
+	cp.mu.Lock()
+	eventCount := cp.state.EventCount
+	requireReceipt := cp.gate != nil && cp.gate.Envelope.RequireSignedReceipt
+	cp.mu.Unlock()
 
-	recent, _ := s.cp.log.ReadAll()
-	if recent == nil {
-		recent = []Event{}
-	} else if len(recent) > maxRecentEvents {
-		recent = recent[len(recent)-maxRecentEvents:]
-	}
-	legacy, legacyErr := ReadLegacySnapshot(s.cfg.LegacyDir)
+	recent, _ := cp.RecentEvents(maxRecentEvents)
+	legacy, legacyErr := ReadLegacySnapshot(legacyDir)
 	warnings := append([]string(nil), legacy.Warnings...)
 	if legacyErr != nil && len(warnings) == 0 {
 		warnings = append(warnings, legacyErr.Error())
@@ -232,15 +243,37 @@ func (s *CockpitServer) buildOverview() OverviewResponse {
 	if len(rings) >= 1 && rings[0].Status == "unconfigured" {
 		rings[0] = RingSummary{Ring: 1, Name: "Control Plane & Queue", Status: "healthy", Detail: fmt.Sprintf("%d active tasks · %d locks", activeTasks, len(locks)), Source: "control-plane"}
 	}
+	execOverview := ExecutorOverview{
+		ActiveCount: legacy.Executor.ActiveCount, QueuedCount: legacy.Executor.QueuedCount, MaxSlots: legacy.Executor.MaxSlots,
+		CircuitState: legacy.Executor.CircuitState, WindowBudget: legacy.Executor.WindowBudget, WindowUsed: legacy.Executor.WindowUsed, Owner: owner,
+	}
+	if execStatus != nil {
+		execOverview.ActiveCount = execStatus.ActiveCount
+		execOverview.QueuedCount = execStatus.QueuedCount
+		execOverview.MaxSlots = execStatus.MaxSlots
+		execOverview.CircuitState = execStatus.CircuitState
+		execOverview.WindowBudget = execStatus.WindowBudget
+		execOverview.WindowUsed = execStatus.WindowUsed
+		if len(rings) >= 2 {
+			r2Status := "healthy"
+			if execStatus.IsCircuitOpen() {
+				r2Status = "halted"
+			} else if execStatus.CircuitState == CircuitHalfOpen || !execStatus.Healthy {
+				r2Status = "degraded"
+			}
+			rings[1] = RingSummary{
+				Ring: 2, Name: "Executor Pool", Status: r2Status,
+				Detail: fmt.Sprintf("active %d/%d · queued %d · circuit %s", execStatus.ActiveCount, execStatus.MaxSlots, execStatus.QueuedCount, execStatus.CircuitState),
+				Source: "http-executor",
+			}
+		}
+	}
 	if len(rings) >= 4 && rings[3].Status == "unconfigured" && len(approvals) > 0 {
 		rings[3] = RingSummary{Ring: 4, Name: "Compliance & Approvals", Status: "degraded", Detail: fmt.Sprintf("%d pending approval(s)", len(approvals)), Source: "control-plane"}
 	}
 	return OverviewResponse{
 		Rings: rings, Tasks: tasks, WriteLocks: locks, Approvals: approvals,
-		Executor: ExecutorOverview{
-			ActiveCount: legacy.Executor.ActiveCount, QueuedCount: legacy.Executor.QueuedCount, MaxSlots: legacy.Executor.MaxSlots,
-			CircuitState: legacy.Executor.CircuitState, WindowBudget: legacy.Executor.WindowBudget, WindowUsed: legacy.Executor.WindowUsed, Owner: owner,
-		},
+		Executor: execOverview,
 		Metrics: MetricsOverview{
 			TotalTasks: len(tasks), ActiveTasks: activeTasks, ActiveWriteLocks: len(locks), PendingApprovals: len(approvals),
 			DeduplicatedAlerts: legacy.Metrics.DeduplicatedAlerts, VerifiedLandingRate: legacy.Metrics.VerifiedLandingRate,
@@ -248,4 +281,12 @@ func (s *CockpitServer) buildOverview() OverviewResponse {
 		},
 		RecentEvents: recent, Warnings: warnings,
 	}
+}
+
+func (s *CockpitServer) snapshotControlPlaneSummary() ([]WriteLockEntry, uint64, string) {
+	return s.cp.snapshotSummary(s.cfg.ControlPlaneOwner)
+}
+
+func (s *CockpitServer) buildOverview() OverviewResponse {
+	return s.cp.BuildOverview(s.cfg.LegacyDir, s.cfg.ControlPlaneOwner, nil)
 }
