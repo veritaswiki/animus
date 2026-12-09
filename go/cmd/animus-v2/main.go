@@ -20,13 +20,15 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		return writeErr(stderr, errors.New("usage: animus-v2 <flywheel|kguard> <subcommand> [flags]"))
+		return writeErr(stderr, errors.New("usage: animus-v2 <flywheel|kguard|serve> [subcommand] [flags]"))
 	}
 	switch args[0] {
 	case "flywheel":
 		return runFlywheel(args[1:], stdout, stderr)
 	case "kguard":
 		return runKguard(args[1:], stdout, stderr)
+	case "serve":
+		return runServe(args[1:], stdout, stderr)
 	default:
 		return writeErr(stderr, fmt.Errorf("unknown command %q", args[0]))
 	}
