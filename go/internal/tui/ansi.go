@@ -19,6 +19,10 @@ const (
 	ansiBrightB = "\x1b[94m"
 )
 
+func SanitizeTerminalText(s string) string {
+	return SanitizeText(s)
+}
+
 func SanitizeText(s string) string {
 	if s == "" {
 		return ""

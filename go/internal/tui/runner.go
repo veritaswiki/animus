@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -37,18 +38,27 @@ type Config struct {
 	Snapshot          bool
 	In                io.Reader
 	Out               io.Writer
+	Executor          flywheel.PumpExecutor
+	ExecutorTimeout   time.Duration
+	DryRun            bool
 	OnPump            func(context.Context) error
+	PumpBridge        *AutoPumpBridge
 }
 
 type Controller struct {
-	mu            sync.Mutex
-	cp            *flywheel.ControlPlane
-	legacyDir     string
-	sessionStore  *session.Store
-	cpOwner       string
-	approverOwner string
-	onPump        func(context.Context) error
-	state         State
+	mu              sync.Mutex
+	cp              *flywheel.ControlPlane
+	legacyDir       string
+	sessionStore    *session.Store
+	cpOwner         string
+	approverOwner   string
+	executor        flywheel.PumpExecutor
+	executorTimeout time.Duration
+	dryRun          bool
+	onPump          func(context.Context) error
+	pumpBridge      *AutoPumpBridge
+	turnSeq         atomic.Uint64
+	state           State
 }
 
 func NewController(cfg Config) (*Controller, error) {
@@ -69,14 +79,22 @@ func NewController(cfg Config) (*Controller, error) {
 			sessStore = st
 		}
 	}
+	onPump := cfg.OnPump
+	if onPump == nil && cfg.PumpBridge != nil {
+		onPump = cfg.PumpBridge.Tick
+	}
 	c := &Controller{
-		cp:            cfg.ControlPlane,
-		legacyDir:     strings.TrimSpace(cfg.LegacyDir),
-		sessionStore:  sessStore,
-		cpOwner:       cpOwner,
-		approverOwner: appOwner,
-		onPump:        cfg.OnPump,
-		state:         NewState(flywheel.OverviewResponse{}),
+		cp:              cfg.ControlPlane,
+		legacyDir:       strings.TrimSpace(cfg.LegacyDir),
+		sessionStore:    sessStore,
+		cpOwner:         cpOwner,
+		approverOwner:   appOwner,
+		executor:        cfg.Executor,
+		executorTimeout: cfg.ExecutorTimeout,
+		dryRun:          cfg.DryRun,
+		onPump:          onPump,
+		pumpBridge:      cfg.PumpBridge,
+		state:           NewState(flywheel.OverviewResponse{}),
 	}
 	_ = c.Refresh()
 	return c, nil
@@ -89,23 +107,18 @@ func (c *Controller) State() State {
 }
 
 func (c *Controller) Refresh() error {
-	ov := c.cp.BuildOverview(c.legacyDir, c.cpOwner, nil)
-	var sessions []SessionSummary
-	if c.sessionStore != nil {
-		if list, err := c.sessionStore.List(); err == nil {
-			sessions = make([]SessionSummary, 0, len(list))
-			for _, item := range list {
-				sessions = append(sessions, SessionSummary{
-					ID:        item.ID,
-					Turns:     len(item.Turns),
-					UpdatedAt: item.UpdatedAt.UTC().Format(time.RFC3339),
-				})
-			}
-		}
-	}
+	return c.RefreshWithContext(context.Background())
+}
+
+func (c *Controller) RefreshWithContext(ctx context.Context) error {
+	execStatus, execWarn := c.fetchExecutorStatus(ctx)
+	ov := c.cp.BuildOverview(c.legacyDir, c.cpOwner, execStatus)
+	sessions, activeTurns := c.loadSessionSnapshots()
 	c.mu.Lock()
 	c.state.Overview = ov
 	c.state.Sessions = sessions
+	c.state.ActiveTurns = activeTurns
+	c.state.ExecutorWarning = execWarn
 	c.state = ClampSelection(c.state)
 	c.mu.Unlock()
 	return nil
@@ -132,7 +145,16 @@ func (c *Controller) HandleKey(key KeyEvent) State {
 }
 
 func (c *Controller) ExecuteCommand(raw string) (State, error) {
-	cmd, err := ParseSlashCommand(raw)
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		err := errors.New("empty command")
+		c.setStatus(err.Error(), true)
+		return c.State(), err
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		return c.executeFreeTextTurn(trimmed)
+	}
+	cmd, err := ParseSlashCommand(trimmed)
 	if err != nil {
 		c.setStatus(err.Error(), true)
 		return c.State(), err
@@ -230,16 +252,19 @@ func (c *Controller) ExecuteCommand(raw string) (State, error) {
 		return c.State(), nil
 
 	case CmdPump:
-		if c.onPump != nil {
-			if err := c.onPump(context.Background()); err != nil {
-				c.setStatus("Pump failed: "+err.Error(), true)
-				return c.State(), err
-			}
-		}
-		_ = c.Refresh()
-		st := c.State()
-		c.setStatus(fmt.Sprintf("Pumped flywheel (seq=%d tasks=%d)", st.Overview.Metrics.LastSeq, st.Overview.Metrics.TotalTasks), false)
-		return c.State(), nil
+		return c.executePump(context.Background())
+
+	case CmdSessions:
+		return c.listAndFocusSessions()
+
+	case CmdSessionNew:
+		return c.createAndSelectSession(cmd.SessionID)
+
+	case CmdSessionUse:
+		return c.selectSession(cmd.SessionID)
+
+	case CmdRun:
+		return c.executePromptTurn(cmd.Repo, cmd.Domains, cmd.Prompt)
 
 	case CmdHelp:
 		c.mu.Lock()
@@ -377,6 +402,9 @@ func Run(ctx context.Context, cfg Config) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	redrawCh := make(chan struct{}, 1)
+	var refreshInFlight atomic.Bool
+
 	for {
 		select {
 		case <-sigCtx.Done():
@@ -390,7 +418,17 @@ func Run(ctx context.Context, cfg Config) error {
 				return err
 			}
 		case <-ticker.C:
-			_ = ctrl.Refresh()
+			if refreshInFlight.CompareAndSwap(false, true) {
+				go func() {
+					defer refreshInFlight.Store(false)
+					_ = ctrl.RefreshWithContext(sigCtx)
+					select {
+					case redrawCh <- struct{}{}:
+					default:
+					}
+				}()
+			}
+		case <-redrawCh:
 			if err := draw(); err != nil {
 				return err
 			}

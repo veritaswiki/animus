@@ -166,7 +166,23 @@ func renderSplitWorkspace(state State, width, height int) []string {
 		topH = height - botH
 	}
 
-	leftLines := renderTasksPane(state, leftW, height)
+	var leftLines []string
+	if state.ActiveSessionID != "" || state.FocusedPane == PaneSessions {
+		leftTopH := (height * 52) / 100
+		if leftTopH < 4 {
+			leftTopH = 4
+		}
+		leftBotH := height - leftTopH
+		if leftBotH < 4 {
+			leftBotH = 4
+			leftTopH = height - leftBotH
+		}
+		leftTop := renderTasksPane(state, leftW, leftTopH)
+		leftBot := renderSessionPane(state, leftW, leftBotH)
+		leftLines = append(leftTop, leftBot...)
+	} else {
+		leftLines = renderTasksPane(state, leftW, height)
+	}
 	topRight := renderEventsPane(state, rightW, topH)
 	botRight := renderApprovalsPane(state, rightW, botH)
 	rightLines := append(topRight, botRight...)
@@ -193,6 +209,8 @@ func renderCompactWorkspace(state State, width, height int) []string {
 		return renderEventsPane(state, width, height)
 	case PaneApprovals:
 		return renderApprovalsPane(state, width, height)
+	case PaneSessions:
+		return renderSessionPane(state, width, height)
 	default:
 		return renderTasksPane(state, width, height)
 	}
@@ -348,6 +366,61 @@ func renderApprovalsPane(state State, width, height int) []string {
 	return lines
 }
 
+func renderSessionPane(state State, width, height int) []string {
+	lines := make([]string, 0, height)
+	if height <= 0 {
+		return lines
+	}
+	title := fmt.Sprintf("SESSIONS (%d)", len(state.Sessions))
+	if state.ActiveSessionID != "" {
+		title = fmt.Sprintf("SESSION [%s] (%d turns)", SanitizeTerminalText(state.ActiveSessionID), len(state.ActiveTurns))
+	}
+	lines = append(lines, paneTitle(title, state.FocusedPane == PaneSessions, width))
+	avail := height - 1
+	if avail <= 0 {
+		return lines
+	}
+	if state.ActiveSessionID != "" {
+		turns := state.ActiveTurns
+		if len(turns) == 0 {
+			lines = append(lines, PadANSI(ansiDim+"  no turns yet (press i for prompt or /run <repo> <domain> <prompt>)"+ansiReset, width))
+		} else {
+			start := 0
+			if len(turns) > avail {
+				start = len(turns) - avail
+			}
+			for i := start; i < len(turns) && len(lines) < height; i++ {
+				tr := turns[i]
+				roleColor := ansiGreen
+				if strings.EqualFold(tr.Role, "user") {
+					roleColor = ansiCyan
+				}
+				row := fmt.Sprintf("  %s[%s]%s %s", roleColor, SanitizeTerminalText(tr.Role), ansiReset, SanitizeTerminalText(tr.Content))
+				lines = append(lines, PadANSI(row, width))
+			}
+		}
+	} else if len(state.Sessions) == 0 {
+		lines = append(lines, PadANSI(ansiDim+"  no sessions (use /session new [name])"+ansiReset, width))
+	} else {
+		start := scrollOffset(state.SelectedSession, len(state.Sessions), avail)
+		for i := start; i < len(state.Sessions) && len(lines) < height; i++ {
+			sess := state.Sessions[i]
+			marker := "  "
+			rowStyle := ""
+			if i == state.SelectedSession && state.FocusedPane == PaneSessions {
+				marker = "> "
+				rowStyle = ansiReverse
+			}
+			row := fmt.Sprintf("%s%s%s (%d turns) %s%s", rowStyle, marker, SanitizeTerminalText(sess.ID), sess.Turns, SanitizeTerminalText(sess.UpdatedAt), ansiReset)
+			lines = append(lines, PadANSI(row, width))
+		}
+	}
+	for len(lines) < height {
+		lines = append(lines, strings.Repeat(" ", width))
+	}
+	return lines
+}
+
 func renderHelpPane(width, height int) []string {
 	entries := []string{
 		ansiBold + ansiCyan + "ANIMUS TUI COMMANDS & KEYBINDINGS" + ansiReset,
@@ -355,10 +428,13 @@ func renderHelpPane(width, height int) []string {
 		"  /admit <id> <repo> <domain>   Admit task (KGuard fail-closed check)",
 		"  /approve <id>                 Two-step red-light approval (requires receipt)",
 		"  /reject <id> <reason>         Two-step red-light rejection with reason",
-		"  /pump                         Pump flywheel state & reload snapshots",
-		"  /help                         Toggle this help panel",
-		"  /quit                         Exit TUI cleanly",
-		"  Keys: j/k or Up/Down select · Tab switch pane · / command · r refresh · q quit",
+		"  /pump                         Run live AutoPump tick & reload snapshots",
+		"  /sessions                     List & focus persistent agent sessions",
+		"  /session new [name]           Create & select a persistent session",
+		"  /session use <id>             Switch active session from session.Store",
+		"  /run <repo> <domain> <prompt> Gate, dispatch & record turn in session",
+		"  /help | /quit                 Toggle help panel | Exit TUI cleanly",
+		"  Keys: j/k select · Tab pane · i prompt · / cmd · r refresh · q quit",
 	}
 	lines := make([]string, 0, height)
 	for i := 0; i < height; i++ {
@@ -384,9 +460,12 @@ func renderStatusLine(state State) string {
 
 func renderPromptLine(state State) string {
 	if state.InputMode {
-		return ansiBold + ansiCyan + "> " + ansiReset + SanitizeText(state.Input) + "_"
+		return ansiBold + ansiCyan + "> " + ansiReset + SanitizeTerminalText(state.Input) + "_"
 	}
-	return ansiDim + "> /status | /admit <id> <repo> <domain> | /approve <id> | /reject <id> <reason> | /pump | /help | /quit" + ansiReset
+	if state.ActiveSessionID != "" {
+		return ansiDim + "> [sess:" + SanitizeTerminalText(state.ActiveSessionID) + "] i prompt | /run <repo> <domain> <prompt> | /sessions | /pump | /help | /quit" + ansiReset
+	}
+	return ansiDim + "> /status | /admit | /approve | /reject | /pump | /sessions | /run | /help | /quit" + ansiReset
 }
 
 func scrollOffset(selected, total, visible int) int {

@@ -15,6 +15,7 @@ const (
 	PaneTasks PaneID = iota
 	PaneEvents
 	PaneApprovals
+	PaneSessions
 )
 
 const maxInputRunes = 512
@@ -56,24 +57,30 @@ type Action struct {
 type CommandKind string
 
 const (
-	CmdStatus  CommandKind = "status"
-	CmdAdmit   CommandKind = "admit"
-	CmdApprove CommandKind = "approve"
-	CmdReject  CommandKind = "reject"
-	CmdPump    CommandKind = "pump"
-	CmdHelp    CommandKind = "help"
-	CmdQuit    CommandKind = "quit"
-	CmdConfirm CommandKind = "confirm"
-	CmdCancel  CommandKind = "cancel"
+	CmdStatus     CommandKind = "status"
+	CmdAdmit      CommandKind = "admit"
+	CmdApprove    CommandKind = "approve"
+	CmdReject     CommandKind = "reject"
+	CmdPump       CommandKind = "pump"
+	CmdHelp       CommandKind = "help"
+	CmdQuit       CommandKind = "quit"
+	CmdConfirm    CommandKind = "confirm"
+	CmdCancel     CommandKind = "cancel"
+	CmdSessions   CommandKind = "sessions"
+	CmdSessionNew CommandKind = "session_new"
+	CmdSessionUse CommandKind = "session_use"
+	CmdRun        CommandKind = "run"
 )
 
 type SlashCommand struct {
-	Kind    CommandKind
-	TaskID  string
-	Repo    string
-	Domains []string
-	Reason  string
-	Raw     string
+	Kind      CommandKind
+	TaskID    string
+	Repo      string
+	Domains   []string
+	Reason    string
+	SessionID string
+	Prompt    string
+	Raw       string
 }
 
 type PendingConfirm struct {
@@ -89,13 +96,24 @@ type SessionSummary struct {
 	UpdatedAt string
 }
 
+type SessionTurnPreview struct {
+	Index     int
+	Role      string
+	Content   string
+	Timestamp string
+}
+
 type State struct {
 	Overview         flywheel.OverviewResponse
 	Sessions         []SessionSummary
+	ActiveSessionID  string
+	ActiveTurns      []SessionTurnPreview
+	ExecutorWarning  string
 	FocusedPane      PaneID
 	SelectedTask     int
 	SelectedEvent    int
 	SelectedApproval int
+	SelectedSession  int
 	Input            string
 	InputMode        bool
 	ShowHelp         bool
@@ -117,6 +135,7 @@ func ClampSelection(s State) State {
 	s.SelectedTask = clampIndex(s.SelectedTask, len(s.Overview.Tasks))
 	s.SelectedEvent = clampIndex(s.SelectedEvent, len(s.Overview.RecentEvents))
 	s.SelectedApproval = clampIndex(s.SelectedApproval, len(s.Overview.Approvals))
+	s.SelectedSession = clampIndex(s.SelectedSession, len(s.Sessions))
 	return s
 }
 
@@ -191,8 +210,46 @@ func ParseSlashCommand(raw string) (SlashCommand, error) {
 			Reason: reason,
 			Raw:    trimmed,
 		}, nil
+	case "/sessions":
+		return SlashCommand{Kind: CmdSessions, Raw: trimmed}, nil
+	case "/session":
+		if len(fields) < 2 {
+			return SlashCommand{}, errors.New("usage: /session <new [name]|use <id>>")
+		}
+		sub := strings.ToLower(fields[1])
+		switch sub {
+		case "new":
+			name := ""
+			if len(fields) >= 3 {
+				name = fields[2]
+			}
+			return SlashCommand{Kind: CmdSessionNew, SessionID: name, Raw: trimmed}, nil
+		case "use":
+			if len(fields) != 3 {
+				return SlashCommand{}, errors.New("usage: /session use <id>")
+			}
+			return SlashCommand{Kind: CmdSessionUse, SessionID: fields[2], Raw: trimmed}, nil
+		default:
+			return SlashCommand{}, errors.New("usage: /session <new [name]|use <id>>")
+		}
+	case "/run":
+		if len(fields) < 4 {
+			return SlashCommand{}, errors.New("usage: /run <repo> <domain[,domain2]> <prompt>")
+		}
+		domains := parseDomainArgs([]string{fields[2]})
+		prompt := strings.TrimSpace(strings.Join(fields[3:], " "))
+		if len(domains) == 0 || prompt == "" {
+			return SlashCommand{}, errors.New("usage: /run <repo> <domain[,domain2]> <prompt>")
+		}
+		return SlashCommand{
+			Kind:    CmdRun,
+			Repo:    fields[1],
+			Domains: domains,
+			Prompt:  prompt,
+			Raw:     trimmed,
+		}, nil
 	default:
-		return SlashCommand{}, fmt.Errorf("unknown command %q (supported: /status, /admit, /approve, /reject, /pump, /help, /quit)", cmdName)
+		return SlashCommand{}, fmt.Errorf("unknown command %q (supported: /status, /admit, /approve, /reject, /pump, /sessions, /session, /run, /help, /quit)", cmdName)
 	}
 }
 
@@ -246,7 +303,7 @@ func HandleKey(s State, key KeyEvent) (State, Action) {
 
 	switch key.Kind {
 	case KeyTab:
-		s.FocusedPane = (s.FocusedPane + 1) % 3
+		s.FocusedPane = (s.FocusedPane + 1) % 4
 		return s, Action{Kind: ActionNone}
 	case KeyDown:
 		return moveSelection(s, 1), Action{Kind: ActionNone}
@@ -271,6 +328,10 @@ func HandleKey(s State, key KeyEvent) (State, Action) {
 		case '/', ':':
 			s.InputMode = true
 			s.Input = "/"
+			return s, Action{Kind: ActionNone}
+		case 'i':
+			s.InputMode = true
+			s.Input = ""
 			return s, Action{Kind: ActionNone}
 		case '?':
 			s.ShowHelp = !s.ShowHelp
@@ -319,6 +380,8 @@ func moveSelection(s State, delta int) State {
 		s.SelectedEvent += delta
 	case PaneApprovals:
 		s.SelectedApproval += delta
+	case PaneSessions:
+		s.SelectedSession += delta
 	}
 	return ClampSelection(s)
 }
