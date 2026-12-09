@@ -70,6 +70,7 @@ const (
 	CmdSessionNew CommandKind = "session_new"
 	CmdSessionUse CommandKind = "session_use"
 	CmdRun        CommandKind = "run"
+	CmdAsk        CommandKind = "ask"
 )
 
 type SlashCommand struct {
@@ -248,8 +249,18 @@ func ParseSlashCommand(raw string) (SlashCommand, error) {
 			Prompt:  prompt,
 			Raw:     trimmed,
 		}, nil
+	case "/ask":
+		prompt := strings.TrimSpace(strings.Join(fields[1:], " "))
+		if prompt == "" {
+			return SlashCommand{}, errors.New("usage: /ask <prompt>")
+		}
+		return SlashCommand{
+			Kind:   CmdAsk,
+			Prompt: prompt,
+			Raw:    trimmed,
+		}, nil
 	default:
-		return SlashCommand{}, fmt.Errorf("unknown command %q (supported: /status, /admit, /approve, /reject, /pump, /sessions, /session, /run, /help, /quit)", cmdName)
+		return SlashCommand{}, fmt.Errorf("unknown command %q (supported: /status, /admit, /approve, /reject, /pump, /sessions, /session, /run, /ask, /help, /quit)", cmdName)
 	}
 }
 

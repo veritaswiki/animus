@@ -433,6 +433,7 @@ func renderHelpPane(width, height int) []string {
 		"  /session new [name]           Create & select a persistent session",
 		"  /session use <id>             Switch active session from session.Store",
 		"  /run <repo> <domain> <prompt> Gate, dispatch & record turn in session",
+		"  /ask <prompt>                 Run native streaming agent turn with tools",
 		"  /help | /quit                 Toggle help panel | Exit TUI cleanly",
 		"  Keys: j/k select · Tab pane · i prompt · / cmd · r refresh · q quit",
 	}
