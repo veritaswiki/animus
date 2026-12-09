@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use animus_protocol::security::{sha256_hex, truncate_utf8_bytes};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
@@ -162,6 +163,66 @@ impl SkillFrontMatter {
             self.description,
             self.path.display()
         )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompiledSkillIndex {
+    pub entries: Vec<SkillFrontMatter>,
+    pub rendered: String,
+    pub digest_sha256: String,
+    pub byte_len: usize,
+    pub truncated: bool,
+}
+
+pub fn compile_skill_index(skills: &[SkillFrontMatter], max_bytes: usize) -> CompiledSkillIndex {
+    let mut ordered: BTreeMap<(&str, &Path), &SkillFrontMatter> = BTreeMap::new();
+    for skill in skills {
+        ordered.insert((skill.name.as_str(), skill.path.as_path()), skill);
+    }
+
+    let mut entries = Vec::with_capacity(ordered.len());
+    let mut rendered = String::new();
+    let mut truncated = false;
+
+    for (_, skill) in ordered {
+        let line = skill.format_index_line();
+        let sep_len = usize::from(!rendered.is_empty());
+        let needed = rendered
+            .len()
+            .saturating_add(sep_len)
+            .saturating_add(line.len());
+        if needed <= max_bytes {
+            if sep_len > 0 {
+                rendered.push('\n');
+            }
+            rendered.push_str(&line);
+            entries.push(skill.clone());
+        } else {
+            let remaining = max_bytes.saturating_sub(rendered.len().saturating_add(sep_len));
+            if remaining > 0 {
+                let partial = truncate_utf8_bytes(&line, remaining);
+                if !partial.is_empty() {
+                    if sep_len > 0 {
+                        rendered.push('\n');
+                    }
+                    rendered.push_str(partial);
+                    entries.push(skill.clone());
+                }
+            }
+            truncated = true;
+            break;
+        }
+    }
+
+    let byte_len = rendered.len();
+    let digest_sha256 = sha256_hex(rendered.as_bytes());
+    CompiledSkillIndex {
+        entries,
+        rendered,
+        digest_sha256,
+        byte_len,
+        truncated,
     }
 }
 

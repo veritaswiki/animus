@@ -4,7 +4,7 @@ mod session_store;
 mod sessions;
 mod stream;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -209,6 +209,7 @@ pub struct DaemonState {
     pub noema: NoemaFieldSupervisor,
     pub memory_store_lock: AsyncMutex<()>,
     pub memory_router: Arc<animus_core::memory::MemoryRouter>,
+    pub context_prefix_hashes: RwLock<BTreeMap<String, String>>,
     pub self_improve_store_lock: AsyncMutex<()>,
     pub preferences_store_lock: AsyncMutex<()>,
     self_improve_override: StdRwLock<Option<Arc<SelfImproveOrchestrator>>>,
@@ -303,11 +304,7 @@ impl DaemonState {
             last_error: None,
         };
 
-        let memory_router = Arc::new(core.open_memory_router(None).unwrap_or_else(|_| {
-            animus_core::memory::MemoryRouter::fallback_only(Arc::new(
-                animus_core::memory::SessionFrameProvider::default(),
-            ))
-        }));
+        let memory_router = crate::context_inject::build_memory_router(&core, None);
         let state = Arc::new(Self {
             core,
             spec,
@@ -326,6 +323,7 @@ impl DaemonState {
             noema,
             memory_store_lock: AsyncMutex::new(()),
             memory_router,
+            context_prefix_hashes: RwLock::new(BTreeMap::new()),
             self_improve_store_lock: AsyncMutex::new(()),
             preferences_store_lock: AsyncMutex::new(()),
             self_improve_override: StdRwLock::new(None),
