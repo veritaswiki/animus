@@ -32,10 +32,10 @@ pub fn sha256_b64url(data: &[u8]) -> String {
 }
 
 pub fn random_b64url(len: usize) -> Result<String, DaemonError> {
-    let mut buf = vec![0u8; len];
-    getrandom::getrandom(&mut buf)
+    let mut buf = Zeroizing::new(vec![0u8; len]);
+    getrandom::getrandom(buf.as_mut_slice())
         .map_err(|e| DaemonError::Crypto(format!("CSPRNG failure: {e}")))?;
-    Ok(URL_SAFE_NO_PAD.encode(buf))
+    Ok(URL_SAFE_NO_PAD.encode(buf.as_slice()))
 }
 
 #[derive(Clone)]
@@ -80,8 +80,8 @@ impl DeviceIdentity {
                         key_path.display()
                     )));
                 }
-                let decoded = Zeroizing::new(URL_SAFE_NO_PAD.decode(raw.trim()).map_err(|e| {
-                    DaemonError::Crypto(format!("invalid Ed25519 key encoding: {e}"))
+                let decoded = Zeroizing::new(URL_SAFE_NO_PAD.decode(raw.trim()).map_err(|_| {
+                    DaemonError::Crypto("invalid Ed25519 key encoding".to_string())
                 })?);
                 if decoded.len() != 32 {
                     return Err(DaemonError::Crypto(
@@ -388,16 +388,15 @@ pub fn verify_a2a_bearer_jwt_at(
     let header: JwtHeader = serde_json::from_slice(&header_bytes)
         .map_err(|_| DaemonError::SecurityViolation("invalid peer JWT header JSON".to_string()))?;
     if header.alg != "EdDSA" {
-        return Err(DaemonError::SecurityViolation(format!(
-            "unsupported peer JWT alg '{}'; expected EdDSA",
-            header.alg
-        )));
+        return Err(DaemonError::SecurityViolation(
+            "unsupported peer JWT alg; expected EdDSA".to_string(),
+        ));
     }
     if let Some(ref typ) = header.typ {
         if !typ.eq_ignore_ascii_case("JWT") {
-            return Err(DaemonError::SecurityViolation(format!(
-                "unsupported peer JWT typ '{typ}'"
-            )));
+            return Err(DaemonError::SecurityViolation(
+                "unsupported peer JWT typ".to_string(),
+            ));
         }
     }
 
@@ -414,9 +413,9 @@ pub fn verify_a2a_bearer_jwt_at(
         ));
     }
     let Some((peer_id, verifying_key)) = resolve_trusted_peer_key(issuer, trusted_peers) else {
-        return Err(DaemonError::SecurityViolation(format!(
-            "untrusted peer JWT issuer '{issuer}'"
-        )));
+        return Err(DaemonError::SecurityViolation(
+            "untrusted peer JWT issuer".to_string(),
+        ));
     };
 
     let signing_input = format!("{header_b64}.{claims_b64}");
@@ -430,11 +429,11 @@ pub fn verify_a2a_bearer_jwt_at(
 
     let expected_aud = normalize_audience(expected_audience);
     let actual_aud = normalize_audience(&claims.aud);
-    if expected_aud.is_empty() || actual_aud != expected_aud {
-        return Err(DaemonError::SecurityViolation(format!(
-            "peer JWT audience mismatch: got '{}', expected '{expected_aud}'",
-            claims.aud
-        )));
+    if expected_aud.is_empty() || !constant_time_eq(actual_aud.as_bytes(), expected_aud.as_bytes())
+    {
+        return Err(DaemonError::SecurityViolation(
+            "peer JWT audience mismatch".to_string(),
+        ));
     }
 
     if claims.exp <= claims.iat {
@@ -457,7 +456,7 @@ pub fn verify_a2a_bearer_jwt_at(
     let expected_b256_hex = sha256_hex(raw_body);
     let b256_trimmed = claims.b256.trim();
     let digest_ok = constant_time_eq(b256_trimmed.as_bytes(), expected_b256_b64.as_bytes())
-        || constant_time_eq(b256_trimmed.as_bytes(), expected_b256_hex.as_bytes());
+        | constant_time_eq(b256_trimmed.as_bytes(), expected_b256_hex.as_bytes());
     if !digest_ok {
         return Err(DaemonError::SecurityViolation(
             "peer JWT body digest b256 mismatch".to_string(),
@@ -499,12 +498,12 @@ pub fn decode_verifying_key_b64url(pubkey_b64: &str) -> Result<VerifyingKey, Dae
         .or_else(|_| URL_SAFE.decode(trimmed))
         .or_else(|_| STANDARD.decode(trimmed))
         .or_else(|_| STANDARD_NO_PAD.decode(trimmed))
-        .map_err(|e| DaemonError::Crypto(format!("invalid base64url public key: {e}")))?;
+        .map_err(|_| DaemonError::Crypto("invalid base64url public key".to_string()))?;
     let arr: [u8; 32] = bytes
         .try_into()
         .map_err(|_| DaemonError::Crypto("Ed25519 public key must be 32 bytes".to_string()))?;
     VerifyingKey::from_bytes(&arr)
-        .map_err(|e| DaemonError::Crypto(format!("invalid Ed25519 public key: {e}")))
+        .map_err(|_| DaemonError::Crypto("invalid Ed25519 public key".to_string()))
 }
 
 pub fn verify_ed25519_b64url(
@@ -514,7 +513,7 @@ pub fn verify_ed25519_b64url(
 ) -> Result<bool, DaemonError> {
     let bytes = URL_SAFE_NO_PAD
         .decode(sig_b64.trim())
-        .map_err(|e| DaemonError::Crypto(format!("invalid base64url signature: {e}")))?;
+        .map_err(|_| DaemonError::Crypto("invalid base64url signature".to_string()))?;
     let arr: [u8; 64] = bytes
         .try_into()
         .map_err(|_| DaemonError::Crypto("Ed25519 signature must be 64 bytes".to_string()))?;
@@ -565,9 +564,9 @@ pub fn verify_hub_approval_attestation(
         return Ok(false);
     }
     let _issued = chrono::DateTime::parse_from_rfc3339(&att.payload.issued_at)
-        .map_err(|e| DaemonError::Crypto(format!("invalid attestation issuedAt RFC3339: {e}")))?;
+        .map_err(|_| DaemonError::Crypto("invalid attestation issuedAt RFC3339".to_string()))?;
     let expires = chrono::DateTime::parse_from_rfc3339(&att.payload.expires_at)
-        .map_err(|e| DaemonError::Crypto(format!("invalid attestation expiresAt RFC3339: {e}")))?;
+        .map_err(|_| DaemonError::Crypto("invalid attestation expiresAt RFC3339".to_string()))?;
     if chrono::Utc::now() > expires.with_timezone(&chrono::Utc) {
         return Ok(false);
     }
@@ -675,6 +674,125 @@ mod tests {
             .sign_a2a_bearer_jwt("peer-alpha", "http://192.168.1.99:17421", body, 60)
             .unwrap();
         assert!(verify_a2a_bearer_jwt(&wrong_aud, &trusted, audience, body, &mut cache).is_err());
+    }
+
+    #[test]
+    fn crypto_errors_and_debug_redact_sensitive_key_and_jwt_canary_material() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys_dir = dir.path().join("keys");
+        ensure_private_dir(&keys_dir).unwrap();
+        let key_path = keys_dir.join("relay-ed25519.key");
+        let bad_key_canary = "CANARY_RAW_KEY_!@#$";
+        write_private_bytes(&key_path, bad_key_canary.as_bytes()).unwrap();
+        let key_err = DeviceIdentity::load_or_generate(dir.path(), Channel::Dev)
+            .unwrap_err()
+            .to_string();
+        assert!(!key_err.contains("CANARY"));
+        assert!(!key_err.contains("33"));
+
+        let peer_id = DeviceIdentity::ephemeral(Channel::Stable).unwrap();
+        let debug_str = format!("{peer_id:?}");
+        assert!(debug_str.contains(peer_id.key_id()));
+        assert!(!debug_str.contains("signing_key"));
+
+        let mut trusted = HashMap::new();
+        trusted.insert("peer-alpha".to_string(), peer_id.verifying_key());
+        let mut cache = BoundedJtiReplayCache::new(64);
+        let now = chrono::Utc::now().timestamp();
+        let body = b"{}";
+
+        let canary_alg = forge_custom_jwt(
+            &peer_id,
+            serde_json::json!({"alg": "CANARY_ALG_SECRET", "typ": "JWT"}),
+            serde_json::json!({
+                "iss": "harness:peer-alpha",
+                "aud": "http://192.168.1.20:17421",
+                "iat": now,
+                "exp": now + 60,
+                "jti": "j-alg",
+                "b256": sha256_b64url(body),
+            }),
+        );
+        let alg_err = verify_a2a_bearer_jwt_at(
+            &canary_alg,
+            &trusted,
+            "http://192.168.1.20:17421",
+            body,
+            &mut cache,
+            now,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(!alg_err.contains("CANARY_ALG_SECRET"));
+
+        let canary_typ = forge_custom_jwt(
+            &peer_id,
+            serde_json::json!({"alg": "EdDSA", "typ": "CANARY_TYP_SECRET"}),
+            serde_json::json!({
+                "iss": "harness:peer-alpha",
+                "aud": "http://192.168.1.20:17421",
+                "iat": now,
+                "exp": now + 60,
+                "jti": "j-typ",
+                "b256": sha256_b64url(body),
+            }),
+        );
+        let typ_err = verify_a2a_bearer_jwt_at(
+            &canary_typ,
+            &trusted,
+            "http://192.168.1.20:17421",
+            body,
+            &mut cache,
+            now,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(!typ_err.contains("CANARY_TYP_SECRET"));
+
+        let canary_iss = forge_custom_jwt(
+            &peer_id,
+            serde_json::json!({"alg": "EdDSA", "typ": "JWT"}),
+            serde_json::json!({
+                "iss": "harness:CANARY_ISS_SECRET",
+                "aud": "http://192.168.1.20:17421",
+                "iat": now,
+                "exp": now + 60,
+                "jti": "j-iss",
+                "b256": sha256_b64url(body),
+            }),
+        );
+        let iss_err = verify_a2a_bearer_jwt_at(
+            &canary_iss,
+            &trusted,
+            "http://192.168.1.20:17421",
+            body,
+            &mut cache,
+            now,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(!iss_err.contains("CANARY_ISS_SECRET"));
+
+        let canary_aud = peer_id
+            .sign_a2a_bearer_jwt("peer-alpha", "http://CANARY_AUD_GOT:17421", body, 60)
+            .unwrap();
+        let aud_err = verify_a2a_bearer_jwt_at(
+            &canary_aud,
+            &trusted,
+            "http://CANARY_AUD_EXPECTED:17421",
+            body,
+            &mut cache,
+            now,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(!aud_err.contains("CANARY_AUD_GOT"));
+        assert!(!aud_err.contains("CANARY_AUD_EXPECTED"));
+
+        let r1 = random_b64url(32).unwrap();
+        let r2 = random_b64url(32).unwrap();
+        assert!(!r1.is_empty());
+        assert_ne!(r1, r2);
     }
 
     #[test]
