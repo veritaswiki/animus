@@ -193,6 +193,16 @@ if total_prod_sloc > max_total_prod_sloc:
         f"total production SLOC {total_prod_sloc} exceeds limit {max_total_prod_sloc}"
     )
 
+go_mod_text = (go_dir / "go.mod").read_text(encoding="utf-8")
+for ln, raw in enumerate(go_mod_text.splitlines(), start=1):
+    stripped = raw.strip()
+    if stripped.startswith("require ") or stripped == "require (" or stripped == "require(":
+        violations.append(f"go.mod:{ln}: external dependency forbidden in pure-Go stdlib-only module")
+
+for required_pkg in ("internal/kguard", "internal/flywheel", "cmd/animus-v2"):
+    if not (go_dir / required_pkg).is_dir():
+        violations.append(f"{required_pkg}: required Go v2 kernel package missing")
+
 print("Go v2 SLOC Summary")
 print(f"{'FILE':<60} {'KIND':<6} {'SLOC':>6}")
 print("-" * 74)
@@ -214,4 +224,5 @@ PY
 cd "${GO_DIR}"
 "${GO_BIN}" vet ./...
 "${GO_BIN}" build ./...
+CGO_ENABLED=0 "${GO_BIN}" build -o /dev/null ./cmd/animus-v2
 CGO_ENABLED=1 "${GO_BIN}" test -race -count=1 ./...
