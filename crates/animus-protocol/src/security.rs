@@ -1,10 +1,3 @@
-//! Canonical stateless security, hashing, UTF-8 slicing, JCS canonicalization,
-//! environment scrubbing (`SCRUB_ENV`), and `--agent` guardrail primitives.
-//!
-//! All Rust crates share these zero-async implementations so security boundaries
-//! never drift across `animus-core`, `animus-acp`, `animus-daemon`, `animus-hook`,
-//! and `animus-cli`.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256, Sha384};
@@ -12,25 +5,16 @@ use sha2::{Digest, Sha256, Sha384};
 use crate::channel::Channel;
 use crate::error::ProtocolError;
 
-/// Environment variable prefix for out-of-repo secret resolution (`ANIMUS_SECRET_<UPPER_NAME>`).
 pub const ENV_SECRET_PREFIX: &str = "ANIMUS_SECRET_";
 
-/// Default Varlock placeholder prefix (`@secret:<name>`).
 pub const DEFAULT_VARLOCK_PLACEHOLDER_PREFIX: &str = "@secret:";
 
-/// Domain separation prefix for Hub Guarded Approval Attestations.
-///
-/// Exact byte string signed across Rust, Go, and TypeScript:
-/// `animus-approval-attestation-v1\n<RFC8785-JCS(payload)>`
 pub const ANIMUS_APPROVAL_ATTESTATION_DOMAIN: &str = "animus-approval-attestation-v1\n";
 
-/// Domain separation header for outbound Relay WebSocket authentication challenges.
 pub const ANIMUS_RELAY_AUTH_DOMAIN: &str = "animus-relay-auth-v1";
 
-/// Domain separation header for harness enrollment Proof-of-Possession signatures.
 pub const ANIMUS_ENROLL_DOMAIN: &str = "animus-enroll-v1";
 
-/// Unified baseline allowlist of non-sensitive environment variables preserved by `SCRUB_ENV`.
 pub const SCRUB_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "HOME",
@@ -57,11 +41,8 @@ pub const SCRUB_ENV_ALLOWLIST: &[&str] = &[
     "ANIMUS_PROFILE_DIR",
 ];
 
-/// Safe environment variable prefixes preserved by `SCRUB_ENV` (unless matched as sensitive).
 pub const SCRUB_ENV_ALLOW_PREFIXES: &[&str] = &["LC_", "XDG_"];
 
-/// Substrings (matched case-insensitively) that ALWAYS force an environment variable
-/// to be stripped from scrubbed child-process environments — including explicit overrides.
 pub const SCRUB_ENV_FORBIDDEN_SUBSTRINGS: &[&str] = &[
     "SECRET",
     "TOKEN",
@@ -83,7 +64,6 @@ pub const SCRUB_ENV_FORBIDDEN_SUBSTRINGS: &[&str] = &[
     "GH_TOKEN",
 ];
 
-/// Computes the canonical lowercase 64-character hexadecimal SHA-256 digest of `data`.
 pub fn sha256_hex(data: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hasher = Sha256::new();
@@ -97,7 +77,6 @@ pub fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
-/// Zero-allocation RFC 8785 §3.2.2.2 JSON string escaper writing directly into `out`.
 pub fn write_json_escaped_str(s: &str, out: &mut String) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     out.push('"');
@@ -137,8 +116,6 @@ pub fn write_json_escaped_str(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Computes the canonical lowercase 96-character hexadecimal SHA-384 digest of `data`
-/// (CNSA 2.0 quantum-transition hash primitive for audit chains and HKDF-SHA384).
 pub fn sha384_hex(data: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hasher = Sha384::new();
@@ -152,7 +129,6 @@ pub fn sha384_hex(data: &[u8]) -> String {
     out
 }
 
-/// Constant-time byte-slice equality preventing timing side-channels on tokens and digests.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -164,22 +140,117 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Unified single-pass PII & credential redaction pipeline (SSOT across SSE, logs, exports, UI).
-///
-/// Redacts:
-/// - Known API tokens / secrets (`sk-...`, `ghp_...`, `AKIA...`, `AIza...`, `Bearer ...`)
-/// - JWTs (`eyJ... . eyJ... . ...`)
-/// - Email addresses
-/// - Host absolute home paths (`/Users/<name>/...`, `/home/<name>/...`)
+pub fn detect_leaked_secret_in_value(value: &serde_json::Value) -> Option<&'static str> {
+    match value {
+        serde_json::Value::String(s) => detect_leaked_secret_in_str(s),
+        serde_json::Value::Array(items) => items.iter().find_map(detect_leaked_secret_in_value),
+        serde_json::Value::Object(map) => map.values().find_map(detect_leaked_secret_in_value),
+        _ => None,
+    }
+}
+
+pub fn detect_leaked_secret_in_str(text: &str) -> Option<&'static str> {
+    let trimmed = text.trim();
+    if trimmed.starts_with(DEFAULT_VARLOCK_PLACEHOLDER_PREFIX) {
+        return None;
+    }
+
+    if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") {
+        return Some("private_key_block");
+    }
+
+    for token in text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ',' | ';' | '(' | ')' | '{' | '}')
+    }) {
+        if token.starts_with(DEFAULT_VARLOCK_PLACEHOLDER_PREFIX) {
+            continue;
+        }
+        if let Some(kind) = classify_secret_token(token) {
+            return Some(kind);
+        }
+    }
+
+    None
+}
+
+fn classify_secret_token(tok: &str) -> Option<&'static str> {
+    if is_openai_or_anthropic_key(tok) {
+        return Some("api_secret_key");
+    }
+    if is_github_token(tok) {
+        return Some("github_token");
+    }
+    if is_aws_access_key(tok) {
+        return Some("aws_access_key");
+    }
+    if is_google_api_key(tok) {
+        return Some("google_api_key");
+    }
+    if is_slack_token(tok) {
+        return Some("slack_token");
+    }
+    None
+}
+
+fn is_openai_or_anthropic_key(tok: &str) -> bool {
+    let Some(rest) = tok.strip_prefix("sk-") else {
+        return false;
+    };
+    let rest = rest
+        .strip_prefix("proj-")
+        .or_else(|| rest.strip_prefix("ant-"))
+        .unwrap_or(rest);
+    tok.len() >= 20
+        && rest.len() >= 17
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn is_github_token(tok: &str) -> bool {
+    if let Some(rest) = tok.strip_prefix("github_pat_") {
+        return rest.len() >= 20 && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    }
+    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
+        if let Some(rest) = tok.strip_prefix(prefix) {
+            return rest.len() >= 16 && rest.chars().all(|c| c.is_ascii_alphanumeric());
+        }
+    }
+    false
+}
+
+fn is_aws_access_key(tok: &str) -> bool {
+    tok.len() == 20
+        && tok.strip_prefix("AKIA").is_some_and(|rest| {
+            rest.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        })
+}
+
+fn is_google_api_key(tok: &str) -> bool {
+    tok.len() >= 30
+        && tok.strip_prefix("AIza").is_some_and(|rest| {
+            rest.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
+}
+
+fn is_slack_token(tok: &str) -> bool {
+    for prefix in ["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"] {
+        if let Some(rest) = tok.strip_prefix(prefix) {
+            return rest.len() >= 10 && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        }
+    }
+    false
+}
+
 pub struct RedactionPipeline;
 
 impl RedactionPipeline {
-    /// Redacts secrets and PII from `input`, returning `(redacted_text, redaction_count)`.
     pub fn redact_text(input: &str) -> (String, usize) {
         if input.is_empty() {
             return (String::new(), 0);
         }
-        // Fast path: if no trigger character exists, return a direct copy with 0 redactions.
         let bytes = input.as_bytes();
         let has_trigger = bytes
             .iter()
@@ -193,7 +264,6 @@ impl RedactionPipeline {
         let mut idx = 0usize;
 
         while idx < bytes.len() {
-            // 1. Host home directory paths: `/Users/<user>` or `/home/<user>`
             if bytes[idx] == b'/' {
                 if let Some(tail) = input.get(idx..) {
                     let prefix_len = if tail.starts_with("/Users/") {
@@ -223,7 +293,6 @@ impl RedactionPipeline {
                 }
             }
 
-            // 2. Token-level inspection at whitespace / quote / punctuation boundaries.
             let is_boundary = idx == 0
                 || bytes[idx - 1].is_ascii_whitespace()
                 || matches!(
@@ -255,7 +324,6 @@ impl RedactionPipeline {
                 }
             }
 
-            // Copy one UTF-8 scalar char safely.
             let Some(ch) = input.get(idx..).and_then(|s| s.chars().next()) else {
                 break;
             };
@@ -267,7 +335,6 @@ impl RedactionPipeline {
     }
 
     fn classify_sensitive_token(tok: &str) -> Option<&'static str> {
-        // JWT: three dot-separated base64url segments starting with `eyJ`
         if tok.starts_with("eyJ") && tok.len() >= 24 {
             let mut parts = tok.split('.');
             if let (Some(h), Some(p), Some(s), None) =
@@ -278,15 +345,9 @@ impl RedactionPipeline {
                 }
             }
         }
-        // High-confidence API key prefixes
-        if (tok.starts_with("sk-") && tok.len() >= 20)
-            || (tok.starts_with("ghp_") && tok.len() >= 20)
-            || (tok.starts_with("AKIA") && tok.len() == 20)
-            || (tok.starts_with("AIza") && tok.len() >= 30)
-        {
+        if classify_secret_token(tok).is_some() {
             return Some("[REDACTED_SECRET]");
         }
-        // Email address pattern (local-part + '@' + domain with '.')
         if let Some((local, domain)) = tok.split_once('@') {
             if !local.is_empty()
                 && domain.len() >= 4
@@ -306,10 +367,6 @@ impl RedactionPipeline {
     }
 }
 
-/// Returns the longest valid UTF-8 prefix of `input` whose byte length is `<= max_bytes`.
-///
-/// Never panics on multi-byte UTF-8 sequences (e.g. CJK characters or emoji straddling
-/// `max_bytes`), eliminating raw `&s[..max_bytes]` slice panics across the workspace.
 pub fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> &str {
     if input.len() <= max_bytes {
         return input;
@@ -321,8 +378,6 @@ pub fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> &str {
     input.get(..end).unwrap_or_default()
 }
 
-/// Returns `true` if `key` matches any sensitive environment variable pattern and must
-/// NEVER be passed to child processes.
 pub fn is_sensitive_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     if upper.starts_with(ENV_SECRET_PREFIX) {
@@ -333,12 +388,6 @@ pub fn is_sensitive_env_key(key: &str) -> bool {
         .any(|needle| upper.contains(needle))
 }
 
-/// Builds a minimal, secret-free child-process environment (`SCRUB_ENV`).
-///
-/// Security invariants:
-/// 1. Only baseline allowlisted keys/prefixes (plus non-sensitive `extra_allowlist` keys) are copied.
-/// 2. Any key matching [`is_sensitive_env_key`] is unconditionally stripped from `source_env`,
-///    `extra_allowlist`, AND `explicit_overrides` (explicit overrides can never bypass filtering).
 pub fn scrub_env<I, S>(
     source_env: I,
     extra_allowlist: &[S],
@@ -379,10 +428,6 @@ where
     clean
 }
 
-/// Hard-code guardrail asserting that NO CLI argument array ever includes `--agent`
-/// (in any form: `--agent`, `--agent=...`, `-agent`, `-agent=...`, case-insensitively).
-///
-/// Defensive red line against custom `--agent` 4.00x quota-consumption traps.
 pub fn validate_no_custom_agent_flag(args: &[String]) -> Result<(), ProtocolError> {
     for arg in args {
         if is_forbidden_agent_token(arg) {
@@ -392,10 +437,6 @@ pub fn validate_no_custom_agent_flag(args: &[String]) -> Result<(), ProtocolErro
     Ok(())
 }
 
-/// Scans free-form configuration/script/prompt text for forbidden `--agent` CLI flags.
-///
-/// Returns the first offending token when detected, delegating token matching to the same
-/// canonical rule as [`validate_no_custom_agent_flag`].
 pub fn contains_forbidden_agent_flag_in_text(text: &str) -> Option<String> {
     for token in text.split(|c: char| {
         c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '[' | ']' | '(' | ')')
@@ -415,10 +456,6 @@ fn is_forbidden_agent_token(token: &str) -> bool {
         || lower.starts_with("-agent=")
 }
 
-/// RFC 8785 JSON Canonicalization Scheme (JCS) deterministic serializer.
-///
-/// Sorts object keys recursively by UTF-16 code unit sequence (RFC 8785 §3.2.3),
-/// normalizes `-0.0` to `0`, and emits compact JSON with zero insignificant whitespace.
 pub fn canonicalize_json_jcs(value: &serde_json::Value) -> String {
     let mut out = String::new();
     write_jcs(value, &mut out);
@@ -460,7 +497,6 @@ fn write_jcs(value: &serde_json::Value, out: &mut String) {
         serde_json::Value::Object(map) => {
             out.push('{');
             let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
-            // RFC 8785 §3.2.3: sort property names by UTF-16 code unit sequence.
             entries.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
             for (i, (k, v)) in entries.into_iter().enumerate() {
                 if i > 0 {
@@ -475,8 +511,6 @@ fn write_jcs(value: &serde_json::Value, out: &mut String) {
     }
 }
 
-/// Formats the canonical domain-separated Relay WebSocket authentication transcript:
-/// `animus-relay-auth-v1\n{hubOrigin}\n{harnessId}\n{channel}\n{nonce}\n{ts}`
 pub fn format_relay_auth_transcript(
     hub_origin: &str,
     harness_id: &str,
@@ -490,8 +524,6 @@ pub fn format_relay_auth_transcript(
     )
 }
 
-/// Formats the canonical domain-separated enrollment Proof-of-Possession transcript:
-/// `animus-enroll-v1\n{token}\n{harnessId}\n{channel}\n{keyId}`
 pub fn format_enroll_pop_transcript(
     token: &str,
     harness_id: &str,
@@ -531,7 +563,6 @@ mod tests {
         assert_eq!(truncate_utf8_bytes(cjk, 6), "你好");
         assert_eq!(truncate_utf8_bytes(cjk, 100), cjk);
 
-        // Regression: 2048-byte boundary straddling a 3-byte CJK character.
         let long = format!("{}中end", "a".repeat(2047));
         let truncated = truncate_utf8_bytes(&long, 2048);
         assert_eq!(truncated.len(), 2047);
@@ -652,5 +683,21 @@ mod tests {
         assert!(redacted.contains("[REDACTED_EMAIL]"));
         assert!(redacted.starts_with("前置中文 "));
         assert!(redacted.ends_with(" 后置🚀"));
+    }
+
+    #[test]
+    fn ssot_secret_scanner_detects_tokens_and_ignores_varlock_placeholders() {
+        let fake_sk = ["sk-", "1234567890abcdef1234567890"].concat();
+        assert_eq!(
+            detect_leaked_secret_in_str(&fake_sk),
+            Some("api_secret_key")
+        );
+        let (redacted, hits) = RedactionPipeline::redact_text(&format!("key={fake_sk}"));
+        assert_eq!(hits, 1);
+        assert!(redacted.contains("[REDACTED_SECRET]"));
+        assert_eq!(
+            detect_leaked_secret_in_str("@secret:animus_relay_token"),
+            None
+        );
     }
 }

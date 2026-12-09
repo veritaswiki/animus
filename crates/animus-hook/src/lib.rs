@@ -1,13 +1,25 @@
 #![forbid(unsafe_code)]
 
+pub mod policy_envelope;
+
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-use animus_protocol::hook::{fail_safe_local_response, HookEvent, HookInput};
+use animus_protocol::hook::{
+    evaluate_pre_tool_use, fail_safe_local_response, HookDecision, HookEvent, HookInput, HookOutput,
+};
+use animus_protocol::kguard::{DENY_MALFORMED_INPUT, DENY_OVERSIZED_INPUT};
 use animus_protocol::{ensure_path_outside_repo, AcpProviderKind, ChannelSpec, ProfileConfig};
+
+pub use policy_envelope::{
+    clear_policy_envelope_cache, dispatch_before_start, dispatch_lifecycle_phase,
+    dispatch_post_tool_result, dispatch_pre_settle, dispatch_pre_tool_call,
+    load_policy_envelope_bounded, load_policy_envelope_cached, HookLifecyclePhase,
+    MAX_POLICY_ENVELOPE_BYTES,
+};
 
 pub const DEFAULT_UDS_TIMEOUT_MS: u64 = 250;
 
@@ -156,18 +168,60 @@ pub fn dispatch_hook(
     timeout: Duration,
     stdin_json: &str,
 ) -> serde_json::Value {
-    let payload_value = if stdin_json.trim().is_empty() {
-        serde_json::json!({})
-    } else {
-        serde_json::from_str::<serde_json::Value>(stdin_json)
-            .unwrap_or_else(|_| serde_json::json!({}))
+    if stdin_json.len() > MAX_HOOK_STDIN_BYTES {
+        return HookOutput::deny(format!(
+            "{DENY_OVERSIZED_INPUT}: hook stdin exceeded maximum allowed size of {MAX_HOOK_STDIN_BYTES} bytes"
+        ))
+        .to_json_value();
+    }
+
+    if stdin_json.trim().is_empty() {
+        return HookOutput::deny(format!(
+            "{DENY_MALFORMED_INPUT}: hook stdin payload must not be empty"
+        ))
+        .to_json_value();
+    }
+
+    let payload_value = match serde_json::from_str::<serde_json::Value>(stdin_json) {
+        Ok(val) if val.is_object() => val,
+        Ok(_) => {
+            return HookOutput::deny(format!(
+                "{DENY_MALFORMED_INPUT}: hook stdin root payload must be a JSON object"
+            ))
+            .to_json_value();
+        }
+        Err(err) => {
+            return HookOutput::deny(format!(
+                "{DENY_MALFORMED_INPUT}: malformed JSON on hook stdin: {err}"
+            ))
+            .to_json_value();
+        }
     };
+
+    let input: HookInput = match serde_json::from_value(payload_value.clone()) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return HookOutput::deny(format!(
+                "{DENY_MALFORMED_INPUT}: invalid hook payload schema: {err}"
+            ))
+            .to_json_value();
+        }
+    };
+
+    if event == HookEvent::PreToolUse {
+        let local_gate = evaluate_pre_tool_use(&input);
+        if matches!(
+            local_gate.decision,
+            Some(HookDecision::Deny | HookDecision::Halt | HookDecision::RequireApproval)
+        ) {
+            return local_gate.to_json_value();
+        }
+    }
 
     if let Ok(daemon_reply) = post_hook_over_uds(socket_path, event, &payload_value, timeout) {
         return daemon_reply;
     }
 
-    let input: HookInput = serde_json::from_value(payload_value).unwrap_or_default();
     fail_safe_local_response(event, &input).to_json_value()
 }
 

@@ -7,9 +7,8 @@ use std::time::Duration;
 use animus_hook::{
     dispatch_hook, resolve_hook_channel_spec, DEFAULT_UDS_TIMEOUT_MS, MAX_HOOK_STDIN_BYTES,
 };
-use animus_protocol::hook::{
-    fail_safe_local_response, generate_antigravity_hooks_json, HookEvent, HookInput,
-};
+use animus_protocol::hook::{generate_antigravity_hooks_json, HookEvent, HookOutput};
+use animus_protocol::kguard::{DENY_MALFORMED_INPUT, DENY_OVERSIZED_INPUT};
 use animus_protocol::Channel;
 use anyhow::{anyhow, Result};
 use clap::Parser;
@@ -18,35 +17,41 @@ use clap::Parser;
 #[command(
     name = "animus-hook",
     version,
-    about = "Ultra-low-latency ACP lifecycle hook thin client (UDS fail-safe)"
+    about = "Ultra-low-latency ACP lifecycle hook thin client (UDS fail-closed)"
 )]
 struct Args {
-    /// Positional hook event name (session-start, pre-invocation, pre-tool-use, post-tool-use, post-invocation, stop).
-    #[arg(value_name = "EVENT")]
+    #[arg(
+        value_name = "EVENT",
+        help = "Positional hook event name (session-start, pre-invocation, pre-tool-use, post-tool-use, post-invocation, stop)"
+    )]
     positional_event: Option<String>,
 
-    /// Explicit hook event flag (e.g. --event pre-tool-use or --event Stop).
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Explicit hook event flag (e.g. --event pre-tool-use or --event Stop)"
+    )]
     event: Option<String>,
 
-    /// Explicit channel ("dev" or "stable"). Falls back to ANIMUS_CHANNEL or "stable".
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Explicit channel (dev or stable); falls back to ANIMUS_CHANNEL or stable"
+    )]
     channel: Option<String>,
 
-    /// Explicit out-of-repo profile directory override (validated against opposite channel and git repos).
-    #[arg(long)]
+    #[arg(long, help = "Explicit out-of-repo profile directory override")]
     profile_dir: Option<String>,
 
-    /// Explicit UDS socket path override (defaults to channel's 0600 animus-daemon.sock).
-    #[arg(long)]
+    #[arg(long, help = "Explicit UDS socket path override")]
     socket: Option<PathBuf>,
 
-    /// Short UDS IPC timeout in milliseconds before fail-safe exit.
-    #[arg(long, default_value_t = DEFAULT_UDS_TIMEOUT_MS)]
+    #[arg(
+        long,
+        default_value_t = DEFAULT_UDS_TIMEOUT_MS,
+        help = "Short UDS IPC timeout in milliseconds before fail-closed local evaluation"
+    )]
     timeout_ms: u64,
 
-    /// Print a ready-to-use Antigravity hooks.json configuration and exit.
-    #[arg(long)]
+    #[arg(long, help = "Print Antigravity hooks.json configuration and exit")]
     print_hooks_json: bool,
 }
 
@@ -95,8 +100,16 @@ fn main() -> Result<()> {
         .read_to_end(&mut raw_stdin)
         .is_ok();
 
-    let response = if !read_ok || raw_stdin.len() > MAX_HOOK_STDIN_BYTES {
-        fail_safe_local_response(event, &HookInput::default()).to_json_value()
+    let response = if !read_ok {
+        HookOutput::deny(format!(
+            "{DENY_MALFORMED_INPUT}: failed to read hook stdin stream"
+        ))
+        .to_json_value()
+    } else if raw_stdin.len() > MAX_HOOK_STDIN_BYTES {
+        HookOutput::deny(format!(
+            "{DENY_OVERSIZED_INPUT}: hook stdin exceeded {MAX_HOOK_STDIN_BYTES} bytes"
+        ))
+        .to_json_value()
     } else {
         match String::from_utf8(raw_stdin) {
             Ok(stdin_buf) => dispatch_hook(
@@ -105,7 +118,10 @@ fn main() -> Result<()> {
                 Duration::from_millis(args.timeout_ms),
                 &stdin_buf,
             ),
-            Err(_) => fail_safe_local_response(event, &HookInput::default()).to_json_value(),
+            Err(_) => HookOutput::deny(format!(
+                "{DENY_MALFORMED_INPUT}: hook stdin is not valid UTF-8"
+            ))
+            .to_json_value(),
         }
     };
 
