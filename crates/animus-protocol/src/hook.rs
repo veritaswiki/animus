@@ -1,16 +1,15 @@
-//! Canonical Antigravity synchronous lifecycle hook wire DTOs and stateless security gates.
-//!
-//! Shared by both `animus-daemon` (server-side `/api/v1/hooks/{event}`) and `animus-hook`
-//! (`<2ms` zero-async UDS thin client fail-safe path), eliminating the inverted
-//! `animus-daemon -> animus-hook` crate dependency.
-
 use serde::{Deserialize, Serialize};
 
 use crate::channel::Channel;
 use crate::genui::{validate_tier2_html, GenUiMode, MAX_TIER2_HTML_BYTES};
+use crate::kguard::{
+    contains_inline_bypass_token, DENY_INLINE_BYPASS_TOKEN, DENY_MALFORMED_STOP_INPUT,
+    DENY_MISSING_TOOL_CALL, DENY_SENSITIVE_SECRET_FILE,
+};
 use crate::security::DEFAULT_VARLOCK_PLACEHOLDER_PREFIX;
 
-/// Canonical Antigravity synchronous lifecycle hook events.
+pub use crate::security::{detect_leaked_secret_in_str, detect_leaked_secret_in_value};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HookEvent {
@@ -23,8 +22,6 @@ pub enum HookEvent {
 }
 
 impl HookEvent {
-    /// Parses kebab-case (`pre-tool-use`), snake_case (`pre_tool_use`),
-    /// or Antigravity PascalCase (`PreToolUse`).
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().replace('_', "-").as_str() {
             "session-start" | "sessionstart" => Some(Self::SessionStart),
@@ -37,7 +34,6 @@ impl HookEvent {
         }
     }
 
-    /// Canonical kebab-case HTTP route segment for `/api/v1/hooks/{event}`.
     pub const fn as_kebab(self) -> &'static str {
         match self {
             Self::SessionStart => "session-start",
@@ -49,7 +45,6 @@ impl HookEvent {
         }
     }
 
-    /// Canonical PascalCase name used in Antigravity `hooks.json`.
     pub const fn as_antigravity_name(self) -> &'static str {
         match self {
             Self::SessionStart => "SessionStart",
@@ -62,10 +57,6 @@ impl HookEvent {
     }
 }
 
-/// Tool call block sent to `PreToolUse` and `PostToolUse` hooks (`hooks.md`).
-///
-/// NOTE: Per `hooks.md` empirical boundary, `PostToolUse` stdin does NOT contain the
-/// original tool stdout/result.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookToolCall {
@@ -77,7 +68,6 @@ pub struct HookToolCall {
     pub args: serde_json::Value,
 }
 
-/// Shared hook request payload matching Antigravity's camelCase `hooks.md` stdin contract.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookInput {
@@ -117,19 +107,19 @@ pub struct HookInput {
     pub continuation_active: Option<bool>,
 }
 
-/// Backwards-compatible alias for [`HookInput`].
 pub type HookPayload = HookInput;
 
-/// Gate verdict emitted by synchronous hook evaluators (`PreToolUse`, `Stop`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum HookDecision {
     Allow,
     Deny,
     Continue,
+    #[serde(alias = "requireApproval")]
+    RequireApproval,
+    Halt,
 }
 
-/// Typed hook response envelope serialized back to Antigravity ACP stdout / daemon HTTP.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookOutput {
@@ -146,12 +136,10 @@ pub struct HookOutput {
 }
 
 impl HookOutput {
-    /// Empty `{}` pass-through output (e.g. `SessionStart` / benign `PostToolUse`).
     pub fn empty() -> Self {
         Self::default()
     }
 
-    /// `{"decision": "allow"}`
     pub fn allow() -> Self {
         Self {
             decision: Some(HookDecision::Allow),
@@ -159,7 +147,6 @@ impl HookOutput {
         }
     }
 
-    /// `{"decision": "deny", "reason": "..."}`
     pub fn deny(reason: impl Into<String>) -> Self {
         Self {
             decision: Some(HookDecision::Deny),
@@ -168,7 +155,22 @@ impl HookOutput {
         }
     }
 
-    /// `{"decision": "continue", "reason": "..."}`
+    pub fn require_approval(reason: impl Into<String>) -> Self {
+        Self {
+            decision: Some(HookDecision::RequireApproval),
+            reason: Some(reason.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn halt(reason: impl Into<String>) -> Self {
+        Self {
+            decision: Some(HookDecision::Halt),
+            reason: Some(reason.into()),
+            ..Self::default()
+        }
+    }
+
     pub fn continue_with(reason: impl Into<String>) -> Self {
         Self {
             decision: Some(HookDecision::Continue),
@@ -177,7 +179,6 @@ impl HookOutput {
         }
     }
 
-    /// `{"overwriteResult": "..."}`
     pub fn overwrite_result(message: impl Into<String>) -> Self {
         Self {
             overwrite_result: Some(message.into()),
@@ -185,7 +186,6 @@ impl HookOutput {
         }
     }
 
-    /// `{"terminationBehavior": ""}` (invocation hooks default pass-through).
     pub fn invocation_passthrough() -> Self {
         Self {
             termination_behavior: Some(String::new()),
@@ -193,19 +193,35 @@ impl HookOutput {
         }
     }
 
-    /// Serializes this output to a [`serde_json::Value`].
     pub fn to_json_value(&self) -> serde_json::Value {
-        serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({}))
+        serde_json::to_value(self).unwrap_or_else(|_| {
+            serde_json::json!({
+                "decision": "deny",
+                "reason": "DENY_SERIALIZATION_ERROR: failed to serialize hook output"
+            })
+        })
     }
 }
 
-/// Evaluates `PreToolUse` static safety gates:
-/// 1. For `animus_render_ui`, runs `validate_tier2_html` (including `MAX_TIER2_HTML_BYTES`) and `ui://` URI check.
-/// 2. Scans tool arguments for leaked plaintext credentials (allowing `@secret:<name>` placeholders).
 pub fn evaluate_pre_tool_use(input: &HookInput) -> HookOutput {
     let Some(tool_call) = &input.tool_call else {
-        return HookOutput::allow();
+        return HookOutput::deny(format!(
+            "{DENY_MISSING_TOOL_CALL}: PreToolUse requires a non-empty toolCall payload"
+        ));
     };
+
+    if tool_call.name.trim().is_empty() {
+        return HookOutput::deny(format!(
+            "{DENY_MISSING_TOOL_CALL}: PreToolUse toolCall.name must not be empty"
+        ));
+    }
+
+    if args_target_sensitive_secret_file(&tool_call.args) {
+        return HookOutput::deny(format!(
+            "{DENY_SENSITIVE_SECRET_FILE}: blocked sensitive secret file target in '{}' tool arguments",
+            tool_call.name
+        ));
+    }
 
     if is_render_ui_tool(&tool_call.name) {
         if let Some(reason) = check_render_ui_args(&tool_call.args) {
@@ -220,12 +236,16 @@ pub fn evaluate_pre_tool_use(input: &HookInput) -> HookOutput {
         ));
     }
 
+    if let Some(marker) = contains_inline_bypass_token(&tool_call.args.to_string(), &[]) {
+        return HookOutput::deny(format!(
+            "{DENY_INLINE_BYPASS_TOKEN}: unsigned bypass marker '{marker}' rejected in '{}'",
+            tool_call.name
+        ));
+    }
+
     HookOutput::allow()
 }
 
-/// Evaluates `PostToolUse` strictly within Antigravity `hooks.md` boundaries:
-/// stdin does NOT contain raw tool output, so only targeted redaction (sensitive file targets
-/// including `vault.toml` and leaked secret patterns in error text) is performed.
 pub fn evaluate_post_tool_use(input: &HookInput) -> HookOutput {
     if let Some(err) = &input.error {
         if detect_leaked_secret_in_str(err).is_some() {
@@ -246,28 +266,40 @@ pub fn evaluate_post_tool_use(input: &HookInput) -> HookOutput {
     HookOutput::empty()
 }
 
-/// Evaluates the Always-On Generative UI `Stop` hook hard gate.
-///
-/// Guarantees:
-/// - When `continuation_active == true`, ALWAYS returns `allow` (never loops infinitely).
-/// - When `genui_mode == GenUiMode::Plain` or `!stop_hook_enforced`, returns `allow`.
-/// - When `termination_reason != "NO_TOOL_CALL"`, returns `allow`.
-/// - When `ui_emitted == true`, returns `allow`.
-/// - Otherwise (`StrictGenUi` or `Compact` + `NO_TOOL_CALL` + `!ui_emitted` + `!continuation_active`),
-///   returns `HookDecision::Continue` prompting `animus_render_ui`.
 pub fn evaluate_stop(
     genui_mode: GenUiMode,
     stop_hook_enforced: bool,
     ui_emitted: bool,
     input: &HookInput,
 ) -> HookOutput {
+    let reason = input
+        .termination_reason
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
+
+    if let Some(marker) = input
+        .last_user_input
+        .as_deref()
+        .and_then(|t| contains_inline_bypass_token(t, &[]))
+    {
+        return HookOutput::deny(format!(
+            "{DENY_INLINE_BYPASS_TOKEN}: unsigned bypass marker '{marker}' rejected on Stop"
+        ));
+    }
+
+    if stop_hook_enforced && genui_mode != GenUiMode::Plain && reason.is_empty() {
+        return HookOutput::deny(format!(
+            "{DENY_MALFORMED_STOP_INPUT}: Stop hook requires non-empty terminationReason"
+        ));
+    }
+
     if input.continuation_active.unwrap_or(false) {
         return HookOutput::allow();
     }
     if !stop_hook_enforced || genui_mode == GenUiMode::Plain {
         return HookOutput::allow();
     }
-    let reason = input.termination_reason.as_deref().unwrap_or("");
     if reason != "NO_TOOL_CALL" {
         return HookOutput::allow();
     }
@@ -286,8 +318,17 @@ pub fn evaluate_stop(
     ))
 }
 
-/// Deterministic local fallback used by `animus-hook` when `animus-daemon` is unreachable.
 pub fn fail_safe_local_response(event: HookEvent, input: &HookInput) -> HookOutput {
+    if let Some(marker) = input
+        .last_user_input
+        .as_deref()
+        .and_then(|t| contains_inline_bypass_token(t, &[]))
+    {
+        return HookOutput::deny(format!(
+            "{DENY_INLINE_BYPASS_TOKEN}: unsigned bypass marker '{marker}' rejected"
+        ));
+    }
+
     match event {
         HookEvent::PreToolUse => evaluate_pre_tool_use(input),
         HookEvent::PostToolUse => evaluate_post_tool_use(input),
@@ -295,12 +336,23 @@ pub fn fail_safe_local_response(event: HookEvent, input: &HookInput) -> HookOutp
         HookEvent::PreInvocation | HookEvent::PostInvocation => {
             HookOutput::invocation_passthrough()
         }
-        HookEvent::Stop => HookOutput::allow(),
+        HookEvent::Stop => {
+            let reason = input
+                .termination_reason
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("");
+            if reason.is_empty() {
+                HookOutput::deny(format!(
+                    "{DENY_MALFORMED_STOP_INPUT}: local fail-safe Stop requires non-empty terminationReason"
+                ))
+            } else {
+                HookOutput::allow()
+            }
+        }
     }
 }
 
-/// Returns `true` if `tool_name` refers to the Control Plane `animus_render_ui` tool
-/// (including MCP server prefixes such as `mcp__animus-control-plane__animus_render_ui`).
 pub fn is_render_ui_tool(tool_name: &str) -> bool {
     let lc = tool_name.trim().to_ascii_lowercase();
     lc == "animus_render_ui"
@@ -342,105 +394,6 @@ fn check_render_ui_args(args: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// Recursively scans JSON arguments for leaked plaintext secrets while ignoring `@secret:` placeholders.
-pub fn detect_leaked_secret_in_value(value: &serde_json::Value) -> Option<&'static str> {
-    match value {
-        serde_json::Value::String(s) => detect_leaked_secret_in_str(s),
-        serde_json::Value::Array(items) => items.iter().find_map(detect_leaked_secret_in_value),
-        serde_json::Value::Object(map) => map.values().find_map(detect_leaked_secret_in_value),
-        _ => None,
-    }
-}
-
-/// Deterministic zero-regex secret scanner matching common API tokens & private keys.
-pub fn detect_leaked_secret_in_str(text: &str) -> Option<&'static str> {
-    let trimmed = text.trim();
-    if trimmed.starts_with(DEFAULT_VARLOCK_PLACEHOLDER_PREFIX) {
-        return None;
-    }
-
-    if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") {
-        return Some("private_key_block");
-    }
-
-    for token in text.split(|c: char| {
-        c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ',' | ';' | '(' | ')' | '{' | '}')
-    }) {
-        if token.starts_with(DEFAULT_VARLOCK_PLACEHOLDER_PREFIX) {
-            continue;
-        }
-        if is_openai_or_anthropic_key(token) {
-            return Some("api_secret_key");
-        }
-        if is_github_token(token) {
-            return Some("github_token");
-        }
-        if is_aws_access_key(token) {
-            return Some("aws_access_key");
-        }
-        if is_google_api_key(token) {
-            return Some("google_api_key");
-        }
-        if is_slack_token(token) {
-            return Some("slack_token");
-        }
-    }
-
-    None
-}
-
-fn is_openai_or_anthropic_key(tok: &str) -> bool {
-    let Some(rest) = tok.strip_prefix("sk-") else {
-        return false;
-    };
-    let rest = rest
-        .strip_prefix("proj-")
-        .or_else(|| rest.strip_prefix("ant-"))
-        .unwrap_or(rest);
-    rest.len() >= 20
-        && rest
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
-fn is_github_token(tok: &str) -> bool {
-    if let Some(rest) = tok.strip_prefix("github_pat_") {
-        return rest.len() >= 30 && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    }
-    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
-        if let Some(rest) = tok.strip_prefix(prefix) {
-            return rest.len() >= 30 && rest.chars().all(|c| c.is_ascii_alphanumeric());
-        }
-    }
-    false
-}
-
-fn is_aws_access_key(tok: &str) -> bool {
-    tok.len() == 20
-        && tok.strip_prefix("AKIA").is_some_and(|rest| {
-            rest.chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-        })
-}
-
-fn is_google_api_key(tok: &str) -> bool {
-    tok.len() == 39
-        && tok.strip_prefix("AIza").is_some_and(|rest| {
-            rest.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        })
-}
-
-fn is_slack_token(tok: &str) -> bool {
-    for prefix in ["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"] {
-        if let Some(rest) = tok.strip_prefix(prefix) {
-            return rest.len() >= 10 && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-        }
-    }
-    false
-}
-
-/// Sensitive file patterns redacted by `PostToolUse` (includes `<profile>/secrets/vault.toml`).
 pub const SENSITIVE_SECRET_FILE_PATTERNS: &[&str] = &[
     "vault.toml",
     "relay-ed25519.key",
@@ -452,7 +405,6 @@ pub const SENSITIVE_SECRET_FILE_PATTERNS: &[&str] = &[
     " .env",
 ];
 
-/// Returns `true` if `args` references a known private key, secret vault, or credential file.
 pub fn args_target_sensitive_secret_file(args: &serde_json::Value) -> bool {
     let serialized = args.to_string().to_ascii_lowercase();
     SENSITIVE_SECRET_FILE_PATTERNS
@@ -460,7 +412,6 @@ pub fn args_target_sensitive_secret_file(args: &serde_json::Value) -> bool {
         .any(|pat| serialized.contains(pat))
 }
 
-/// Generates an Antigravity `hooks.json` document wiring all 6 synchronous hooks to `hook_binary`.
 pub fn generate_antigravity_hooks_json(hook_binary: &str, channel: Channel) -> serde_json::Value {
     let ch = channel.as_str();
     let cmd = |ev: HookEvent| format!("{hook_binary} {} --channel {ch}", ev.as_kebab());
@@ -600,7 +551,32 @@ mod tests {
     }
 
     #[test]
-    fn pre_tool_use_enforces_tier2_size_and_secrets() {
+    fn pre_tool_use_enforces_tier2_size_secrets_missing_call_and_secret_files() {
+        let missing_tc = HookInput::default();
+        let res_missing = evaluate_pre_tool_use(&missing_tc);
+        assert_eq!(res_missing.decision, Some(HookDecision::Deny));
+        assert!(res_missing
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains(DENY_MISSING_TOOL_CALL));
+
+        let secret_file = HookInput {
+            tool_call: Some(HookToolCall {
+                id: "tc-vault".to_string(),
+                name: "read_file".to_string(),
+                args: serde_json::json!({ "Path": "/tmp/profile/secrets/vault.toml" }),
+            }),
+            ..Default::default()
+        };
+        let res_secret_file = evaluate_pre_tool_use(&secret_file);
+        assert_eq!(res_secret_file.decision, Some(HookDecision::Deny));
+        assert!(res_secret_file
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains(DENY_SENSITIVE_SECRET_FILE));
+
         let huge = HookInput {
             tool_call: Some(HookToolCall {
                 id: "tc-huge".to_string(),
@@ -629,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_gate_enforces_genui_and_respects_continuation_active() {
+    fn stop_gate_enforces_genui_and_fails_closed_on_malformed_stop() {
         let base = HookInput {
             termination_reason: Some("NO_TOOL_CALL".to_string()),
             continuation_active: Some(false),
@@ -655,6 +631,48 @@ mod tests {
         assert_eq!(
             evaluate_stop(GenUiMode::StrictGenUi, true, false, &cont).decision,
             Some(HookDecision::Allow)
+        );
+
+        let malformed_stop = HookInput {
+            termination_reason: None,
+            continuation_active: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_stop(GenUiMode::StrictGenUi, true, false, &malformed_stop).decision,
+            Some(HookDecision::Deny)
+        );
+        assert_eq!(
+            fail_safe_local_response(HookEvent::Stop, &malformed_stop).decision,
+            Some(HookDecision::Deny)
+        );
+    }
+
+    #[test]
+    fn hook_decision_wire_compatibility() {
+        assert_eq!(
+            serde_json::from_str::<HookDecision>("\"allow\"").unwrap(),
+            HookDecision::Allow
+        );
+        assert_eq!(
+            serde_json::from_str::<HookDecision>("\"deny\"").unwrap(),
+            HookDecision::Deny
+        );
+        assert_eq!(
+            serde_json::from_str::<HookDecision>("\"continue\"").unwrap(),
+            HookDecision::Continue
+        );
+        assert_eq!(
+            serde_json::from_str::<HookDecision>("\"require_approval\"").unwrap(),
+            HookDecision::RequireApproval
+        );
+        assert_eq!(
+            serde_json::from_str::<HookDecision>("\"requireApproval\"").unwrap(),
+            HookDecision::RequireApproval
+        );
+        assert_eq!(
+            serde_json::from_str::<HookDecision>("\"halt\"").unwrap(),
+            HookDecision::Halt
         );
     }
 }

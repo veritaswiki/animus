@@ -14,6 +14,7 @@ pub mod error;
 pub mod genui;
 pub mod harness;
 pub mod hook;
+pub mod kguard;
 pub mod mesh;
 pub mod noema;
 pub mod security;
@@ -79,6 +80,19 @@ pub use hook::{
     evaluate_post_tool_use, evaluate_pre_tool_use, evaluate_stop, fail_safe_local_response,
     generate_antigravity_hooks_json, is_render_ui_tool, HookDecision, HookEvent, HookInput,
     HookOutput, HookPayload, HookToolCall, SENSITIVE_SECRET_FILE_PATTERNS,
+};
+pub use kguard::{
+    canonical_receipt_body, compute_receipt_digest_hex, contains_inline_bypass_token,
+    evaluate_policy_envelope_v2, hmac_sha256, hmac_sha256_hex, sign_gate_receipt_hmac,
+    verify_gate_receipt_hmac, BuildFileLockPolicy, GateReceipt, GateVerdict, PolicyEnvelopeV2,
+    PolicyEvaluationRequest, ReceiptAlgorithm, RepoVisibility, DEFAULT_INLINE_BYPASS_MARKERS,
+    DEFAULT_LOCKED_BUILD_FILES, DENY_ENVELOPE_EXPIRED, DENY_INLINE_BYPASS_TOKEN,
+    DENY_INVALID_RECEIPT_SIGNATURE, DENY_MALFORMED_INPUT, DENY_MALFORMED_STOP_INPUT,
+    DENY_MISSING_RECEIPT, DENY_MISSING_TOOL_CALL, DENY_OVERSIZED_INPUT,
+    DENY_PUBLIC_EGRESS_UNRECOGNIZED_REPO, DENY_RECEIPT_DIGEST_MISMATCH,
+    DENY_RECEIPT_FAILED_PRESETS, DENY_RECEIPT_MISSING_FIELDS, DENY_RECEIPT_NO_PASSED_PRESETS,
+    DENY_RECEIPT_TASK_MISMATCH, DENY_RECEIPT_UNSUPPORTED_ALGORITHM, DENY_SENSITIVE_SECRET_FILE,
+    DENY_UNAUTHORIZED_BUILD_FILE_DIFF, KGUARD_RECEIPT_DOMAIN,
 };
 pub use mesh::{
     AcpProviderCapabilities, AcpProviderKind, HotReloadReport, HotReloadRequest,

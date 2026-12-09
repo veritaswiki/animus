@@ -48,7 +48,6 @@ mod tests {
             .unwrap();
         let sock_path = dir.path().join("test-daemon.sock");
 
-        // 1. Missing socket => fail-safe allow on Stop (does not panic or hang).
         let missing = dispatch_hook(
             HookEvent::Stop,
             &sock_path,
@@ -57,7 +56,6 @@ mod tests {
         );
         assert_eq!(missing["decision"], "allow");
 
-        // 1b. Missing socket => fail-safe PostToolUse STILL redacts vault.toml!
         let vault_redact = dispatch_hook(
             HookEvent::PostToolUse,
             &sock_path,
@@ -69,7 +67,6 @@ mod tests {
             .unwrap_or("")
             .contains("redacted"));
 
-        // 2. Live mock UDS server => returns daemon JSON verbatim.
         let listener = UnixListener::bind(&sock_path).unwrap();
         let handle = thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
@@ -123,12 +120,10 @@ mod tests {
             .unwrap();
         let home = tmp.path();
 
-        // 1. Invalid channel name must NEVER silently fall back to stable.
         let invalid = resolve_hook_channel_spec(home, Some("staging"), None)
             .expect_err("invalid channel must fail closed");
         assert!(invalid.contains("invalid channel"));
 
-        // 2. Cross-channel profile dir must be rejected (dev targeting <home>/.animus).
         let cross = resolve_hook_channel_spec(
             home,
             Some("dev"),
@@ -137,7 +132,6 @@ mod tests {
         .expect_err("cross-channel profile dir must be rejected");
         assert!(cross.contains("cross-channel"));
 
-        // 3. Repo-local profile dir (and symlink escape pointing into a repo) must be rejected.
         let fake_repo = home.join("repo");
         fs::create_dir_all(fake_repo.join(".git")).unwrap();
         let in_repo = resolve_hook_channel_spec(
@@ -161,7 +155,6 @@ mod tests {
             assert!(via_symlink.contains("outside any git repository"));
         }
 
-        // 4. Tampered config.toml declaring mismatched channel.mode must be rejected.
         let dev_dir = home.join(".animus-dev");
         fs::create_dir_all(&dev_dir).unwrap();
         fs::write(
@@ -174,7 +167,6 @@ mod tests {
                 .expect_err("channel.mode mismatch in config.toml must be rejected");
         assert!(mismatch.contains("cross-channel config violation"));
 
-        // 5. Matching config.toml succeeds and resolves isolated UDS path.
         fs::write(dev_dir.join("config.toml"), "[channel]\nmode = \"dev\"\n").unwrap();
         let ok_spec = resolve_hook_channel_spec(home, Some("dev"), Some(dev_dir.to_str().unwrap()))
             .expect("matching dev profile should resolve");
@@ -317,29 +309,24 @@ mod tests {
 
     #[test]
     fn decode_chunked_body_rejects_malformed_and_oversized_frames() {
-        // Valid chunked payload succeeds.
         let valid = b"5\r\n{\"a\":\r\n2\r\n1}\r\n0\r\n\r\n";
         let decoded = decode_chunked_body(valid).expect("valid chunked stream should decode");
         assert_eq!(decoded, br#"{"a":1}"#);
 
-        // Truncated chunked body without 0\r\n terminator must fail.
         let missing_term = b"5\r\nhello\r\n";
         let err = decode_chunked_body(missing_term)
             .expect_err("missing 0-size terminator must be rejected");
         assert!(err.contains("missing terminating 0-size chunk"));
 
-        // Missing \r\n after chunk payload must fail.
         let missing_crlf = b"5\r\nhello0\r\n\r\n";
         let err = decode_chunked_body(missing_crlf)
             .expect_err("missing CRLF after chunk payload must be rejected");
         assert!(err.contains("missing CRLF"));
 
-        // Invalid hex chunk size must fail.
         let bad_hex = b"ZZZ\r\nhello\r\n0\r\n\r\n";
         let err = decode_chunked_body(bad_hex).expect_err("invalid hex size must be rejected");
         assert!(err.contains("chunk size"));
 
-        // Oversized chunked output exceeding MAX_UDS_RESPONSE_BYTES must fail.
         let oversized_hex = format!("{:x}\r\n", MAX_UDS_RESPONSE_BYTES + 1);
         let err = decode_chunked_body(oversized_hex.as_bytes())
             .expect_err("oversized chunked output must be rejected");
@@ -355,7 +342,6 @@ mod tests {
             sample_body
         );
 
-        // Warm up allocator / JSON parser once, then assert hot-path parse is well under 2ms.
         let _ = parse_http_json_response(sample_raw.as_bytes()).unwrap();
         let start = std::time::Instant::now();
         let parsed = parse_http_json_response(sample_raw.as_bytes()).unwrap();
@@ -367,7 +353,6 @@ mod tests {
             elapsed
         );
 
-        // Also exercise real local UDS round-trip deterministically.
         let dir = tempfile::Builder::new()
             .prefix("ah-lat-")
             .tempdir_in("/tmp")
@@ -393,13 +378,14 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_hook_handles_malformed_json_empty_and_multibyte_utf8_within_2ms_budget() {
+    fn dispatch_hook_denies_malformed_empty_oversized_and_stays_within_2ms_budget() {
         let missing_sock = Path::new("/tmp/animus-hook-nonexistent-w3d.sock");
         let timeout = Duration::from_millis(5);
         let multibyte_payload = format!(
             "{{\"tool_name\":\"bash\",\"command\":\"echo {}\"}}",
             "中文🚀边界".repeat(256)
         );
+        let oversized_payload = format!("{{\"payload\":\"{}\"}}", "x".repeat(MAX_HOOK_STDIN_BYTES));
 
         let inputs = [
             "",
@@ -407,14 +393,18 @@ mod tests {
             "{malformed json",
             "{\"unterminated\": \"中文",
             multibyte_payload.as_str(),
+            oversized_payload.as_str(),
         ];
 
         for raw in inputs {
             let reply = dispatch_hook(HookEvent::PreToolUse, missing_sock, timeout, raw);
-            assert!(reply.is_object(), "fail-safe reply must be a JSON object");
+            assert!(reply.is_object(), "fail-closed reply must be a JSON object");
+            assert_eq!(
+                reply["decision"], "deny",
+                "malformed/empty/oversized/missing-tool-call input must fail closed: {reply}"
+            );
         }
 
-        // Verify hot-path pure-local hint/JSON parsing stays well under the 2ms synchronous budget.
         let start = Instant::now();
         for _ in 0..50 {
             let _ = parse_acp_provider_hint(Some("antigravity"));
