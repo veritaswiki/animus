@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/veritaswiki/animus/go/internal/kguard"
 )
@@ -194,6 +195,21 @@ func (cp *ControlPlane) snapshotSummary(defaultOwner string) ([]WriteLockEntry, 
 		owner = defaultOwner
 	}
 	return locks, cp.state.LastSeq, owner
+}
+
+func (cp *ControlPlane) EvaluateAdmissionGate(req AdmitRequest) kguard.GateVerdict {
+	cp.mu.Lock()
+	gate := cp.gate
+	cp.mu.Unlock()
+	if gate == nil {
+		return kguard.AllowVerdict()
+	}
+	admitGate := *gate
+	admitGate.Envelope.RequireSignedReceipt = false
+	return admitGate.Evaluate(kguard.PolicyEvaluationRequest{
+		Repo: req.Repo, PublicEgress: req.PublicEgress, ModifiedPaths: req.WriteDomains,
+		InlineText: req.InlineText, Argv: req.Argv, NowUTC: time.Now().UTC().Format(time.RFC3339),
+	})
 }
 
 func (cp *ControlPlane) BuildOverview(legacyDir, defaultOwner string, execStatus *ExecutorPoolStatus) OverviewResponse {
