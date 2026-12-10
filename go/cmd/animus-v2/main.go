@@ -20,7 +20,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		return writeErr(stderr, errors.New("usage: animus-v2 <status|pump|run|watch|approve|reject|enqueue|flywheel|kguard|serve|tui|agent> [flags]"))
+		return writeErr(stderr, errors.New("usage: animus-v2 <status|pump|run|watch|approve|reject|enqueue|flywheel|kguard|serve|tui|agent|mem> [flags]"))
 	}
 	switch args[0] {
 	case "status":
@@ -45,6 +45,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runTUI(args[1:], stdout, stderr)
 	case "agent":
 		return runAgentCLI(args[1:], stdout, stderr)
+	case "mem":
+		return runMem(args[1:], stdout, stderr)
 	default:
 		return writeErr(stderr, fmt.Errorf("unknown command %q", args[0]))
 	}
