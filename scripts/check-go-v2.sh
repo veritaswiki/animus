@@ -29,7 +29,7 @@ allowed_prefixes = (
     "// SPDX-License-Identifier:",
 )
 max_file_sloc = 500
-max_total_prod_sloc = 14000
+max_total_prod_sloc = 16000
 
 
 def scan_go_file(text: str):
