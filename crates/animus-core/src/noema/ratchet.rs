@@ -1,52 +1,39 @@
-//! NOEMA-CIPHER v1 (NSRP: Noetic Sovereign Ratchet Protocol) symmetric + X25519
-//! DH double-ratchet engine and cognitive context-bound ChaCha20-Poly1305 AEAD
-//! envelope verification.
-//!
-//! Handshake orchestration (`NoemaSessionInitiator` / `NoemaSessionResponder`)
-//! resides in [`crate::noema::handshake`] and is re-exported here for convenience.
-
 use std::fmt;
 
 use animus_protocol::{
     is_hex_64, NoemaSealedEnvelope, NOEMA_AEAD_NONCE_BYTES, NOEMA_CIPHER_PROTOCOL,
 };
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use chrono::Utc;
-use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
-use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 use zeroize::Zeroizing;
 
 use crate::error::CoreError;
-use crate::noema::{
-    b64_decode, b64_decode_fixed, b64_encode, fill_os_random, is_all_zero, random_hex_id,
-};
+use crate::noema::{b64_decode, b64_decode_fixed, b64_encode, random_hex_id};
+
+mod crypto;
+#[cfg(test)]
+mod ratchet_test;
 
 pub use crate::noema::handshake::{
     compute_handshake_transcript_hash, HandshakeAcceptConfig, HandshakeInitConfig,
     NoemaSessionInitiator, NoemaSessionResponder,
 };
+pub use crypto::verify_and_decrypt_with_key;
+pub(crate) use crypto::{decode_x25519_pk, generate_ephemeral_x25519, x25519_dh};
 
-/// Default number of messages sent between automatic X25519 DH ratchet rotations.
+use crypto::{
+    aead_decrypt, aead_encrypt, bound_aad_canonical, classify_aead_failure, kdf_chain, kdf_root,
+    SecretKey32,
+};
+
 pub const DEFAULT_DH_RATCHET_INTERVAL: u64 = 16;
 
 const MAX_RATCHET_STEP_SKIP: u64 = 64;
-const HKDF_INFO_DH_RATCHET: &[u8] = b"noema-dh-ratchet-step";
-const HKDF_INFO_CHAIN_STEP: &[u8] = b"noema-ratchet-step";
-
-type SecretKey32 = Zeroizing<[u8; 32]>;
 
 struct DhOpenOutcome {
     plaintext: Vec<u8>,
     next_root: SecretKey32,
     next_chain: SecretKey32,
-}
-
-struct ChainStepKeys {
-    next_chain: SecretKey32,
-    msg_key: SecretKey32,
-    nonce: [u8; NOEMA_AEAD_NONCE_BYTES],
 }
 
 pub(crate) struct SessionBootstrapParts {
@@ -63,7 +50,6 @@ pub(crate) struct SessionBootstrapParts {
     pub remote_dh_public: [u8; 32],
 }
 
-/// Live bidirectional NOEMA-CIPHER v1 (NSRP) double-ratchet encrypted session.
 pub struct NoemaRatchetSession {
     session_id: String,
     field_root_id: String,
@@ -127,63 +113,50 @@ impl NoemaRatchetSession {
         }
     }
 
-    /// Session identifier shared across both peers.
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
 
-    /// NOEMA field root identifier bound to this session.
     pub fn field_root_id(&self) -> &str {
         &self.field_root_id
     }
 
-    /// Local locus identifier.
     pub fn local_locus_id(&self) -> &str {
         &self.local_locus_id
     }
 
-    /// Peer locus identifier.
     pub fn peer_locus_id(&self) -> &str {
         &self.peer_locus_id
     }
 
-    /// Last outbound symmetric ratchet step sent.
     pub fn send_ratchet_step(&self) -> u64 {
         self.send_ratchet_step
     }
 
-    /// Highest inbound symmetric ratchet step authenticated and consumed.
     pub fn recv_ratchet_step(&self) -> u64 {
         self.last_recv_ratchet_step
     }
 
-    /// Total outbound X25519 DH ratchet rotations performed in this session.
     pub fn send_dh_ratchet_count(&self) -> u64 {
         self.send_dh_ratchet_count
     }
 
-    /// Total inbound X25519 DH ratchet rotations authenticated from peer.
     pub fn recv_dh_ratchet_count(&self) -> u64 {
         self.recv_dh_ratchet_count
     }
 
-    /// Configured automatic DH ratchet interval (in sent messages).
     pub fn dh_ratchet_interval(&self) -> u64 {
         self.dh_ratchet_interval
     }
 
-    /// Overrides the automatic DH ratchet message interval (minimum 1).
     pub fn set_dh_ratchet_interval(&mut self, interval: u64) {
         self.dh_ratchet_interval = interval.max(1);
     }
 
-    /// Forces the very next [`Self::seal`] call to execute an X25519 DH ratchet rotation.
     pub fn trigger_dh_ratchet(&mut self) {
         self.force_next_dh_ratchet = true;
     }
 
-    /// Non-reversible SHA-256 fingerprint of the current directional root keys
-    /// (safe for diagnostics and verifying key independence without leaking key material).
     pub fn session_key_fingerprint(&self) -> String {
         let mut hasher = Sha256::new();
         hasher.update(b"noema-session-fp-v1\n");
@@ -203,9 +176,6 @@ impl NoemaRatchetSession {
         out
     }
 
-    /// Encrypts `plaintext` into a relay-blind [`NoemaSealedEnvelope`] bound via
-    /// ChaCha20-Poly1305 AEAD AAD to routing, `fencing_epoch`, `ratchet_step`,
-    /// `cognitive_prefix_hash`, and `task_lineage_hash`.
     pub fn seal(
         &mut self,
         plaintext: &[u8],
@@ -248,8 +218,6 @@ impl NoemaRatchetSession {
         }
 
         let step_keys = kdf_chain(&cand_send_chain, next_step)?;
-        let (next_chain_key, msg_key, nonce_bytes) =
-            (step_keys.next_chain, step_keys.msg_key, step_keys.nonce);
         let envelope_id = random_hex_id("env-noema-", 10)?;
 
         let mut envelope = NoemaSealedEnvelope {
@@ -264,7 +232,7 @@ impl NoemaRatchetSession {
             dh_ratchet_pk_b64,
             cognitive_prefix_hash: cognitive_prefix_hash.to_string(),
             task_lineage_hash: task_lineage_hash.to_string(),
-            nonce_b64: b64_encode(&nonce_bytes),
+            nonce_b64: b64_encode(&step_keys.nonce),
             ciphertext_b64: String::new(),
             aad_digest_hex: String::new(),
             sent_at: Utc::now().to_rfc3339(),
@@ -272,21 +240,14 @@ impl NoemaRatchetSession {
         let aad_canonical = envelope.compute_aad_canonical();
         envelope.aad_digest_hex = envelope.compute_aad_digest_hex();
 
-        let cipher = ChaCha20Poly1305::new((&*msg_key).into());
-        let ciphertext = cipher
-            .encrypt(
-                Nonce::from_slice(&nonce_bytes),
-                Payload {
-                    msg: plaintext,
-                    aad: aad_canonical.as_bytes(),
-                },
-            )
-            .map_err(|_| {
-                CoreError::NoemaCipherRejected("ChaCha20-Poly1305 encryption failed".to_string())
-            })?;
+        let ciphertext = aead_encrypt(
+            &step_keys.msg_key,
+            &step_keys.nonce,
+            plaintext,
+            aad_canonical.as_bytes(),
+        )?;
         envelope.ciphertext_b64 = b64_encode(&ciphertext);
 
-        // Commit outbound ratchet state after encryption succeeds; msg_key drops & zeroizes.
         if let Some((fresh_sk, fresh_pk)) = new_dh_pair {
             let old_sk = std::mem::replace(&mut self.local_dh_secret, fresh_sk);
             self.prev_local_dh_secret = Some(old_sk);
@@ -298,88 +259,24 @@ impl NoemaRatchetSession {
         } else {
             self.msgs_since_dh_ratchet = self.msgs_since_dh_ratchet.saturating_add(1);
         }
-        self.send_chain_key = next_chain_key;
+        self.send_chain_key = step_keys.next_chain;
         self.send_ratchet_step = next_step;
 
         Ok(envelope)
     }
 
-    /// Authenticates and decrypts an inbound [`NoemaSealedEnvelope`].
-    ///
-    /// Transactional: if ANY check or AEAD decryption fails, internal ratchet state is untouched.
     pub fn open(
         &mut self,
         envelope: &NoemaSealedEnvelope,
         expected_cognitive_prefix_hash: &str,
         min_fencing_epoch: u64,
     ) -> Result<Vec<u8>, CoreError> {
-        envelope
-            .validate_envelope_header()
-            .map_err(CoreError::NoemaCipherRejected)?;
-        if !is_hex_64(expected_cognitive_prefix_hash) {
-            return Err(CoreError::NoemaCipherRejected(
-                "expected_cognitive_prefix_hash must be a 64-character hex digest".to_string(),
-            ));
-        }
-        if envelope.field_root_id != self.field_root_id {
-            return Err(CoreError::NoemaCipherRejected(format!(
-                "envelope '{}' fieldRootId '{}' does not match session '{}'",
-                envelope.envelope_id, envelope.field_root_id, self.field_root_id
-            )));
-        }
-        if envelope.session_id != self.session_id {
-            return Err(CoreError::NoemaCipherRejected(format!(
-                "envelope '{}' sessionId '{}' does not match session '{}'",
-                envelope.envelope_id, envelope.session_id, self.session_id
-            )));
-        }
-        if envelope.receiver_locus_id != self.local_locus_id {
-            return Err(CoreError::NoemaCipherRejected(format!(
-                "cross-locus envelope rejected: intended for '{}', received by '{}'",
-                envelope.receiver_locus_id, self.local_locus_id
-            )));
-        }
-        if envelope.sender_locus_id != self.peer_locus_id {
-            return Err(CoreError::NoemaCipherRejected(format!(
-                "unexpected sender '{}' (expected peer '{}')",
-                envelope.sender_locus_id, self.peer_locus_id
-            )));
-        }
-        if envelope.fencing_epoch < min_fencing_epoch {
-            return Err(CoreError::NoemaCipherRejected(format!(
-                "stale fencingEpoch {} rejected (minimum required: {min_fencing_epoch})",
-                envelope.fencing_epoch
-            )));
-        }
-        if envelope.ratchet_step <= self.last_recv_ratchet_step {
-            return Err(CoreError::NoemaCipherRejected(format!(
-                "replay detected: ratchet_step {} <= last consumed step {}",
-                envelope.ratchet_step, self.last_recv_ratchet_step
-            )));
-        }
-        let step_delta = envelope.ratchet_step - self.last_recv_ratchet_step;
-        if step_delta > MAX_RATCHET_STEP_SKIP {
-            return Err(CoreError::NoemaCipherRejected(format!(
-                "ratchet_step jump {step_delta} exceeds max allowed skip {MAX_RATCHET_STEP_SKIP}"
-            )));
-        }
-
-        if envelope.aad_digest_hex != envelope.compute_aad_digest_hex() {
-            return Err(CoreError::NoemaCipherRejected(format!(
-                "tampered aadDigestHex on envelope '{}'",
-                envelope.envelope_id
-            )));
-        }
+        self.validate_open_envelope(envelope, expected_cognitive_prefix_hash, min_fencing_epoch)?;
 
         let nonce_bytes: [u8; NOEMA_AEAD_NONCE_BYTES] =
             b64_decode_fixed("nonceB64", &envelope.nonce_b64)?;
         let ciphertext = b64_decode("ciphertextB64", &envelope.ciphertext_b64)?;
-
-        // Bind expected cognitive_prefix_hash directly into AEAD AAD so any cognitive
-        // prefix drift cryptographically fails ChaCha20-Poly1305 authentication.
-        let mut bound_env = envelope.clone();
-        bound_env.cognitive_prefix_hash = expected_cognitive_prefix_hash.to_string();
-        let bound_aad = bound_env.compute_aad_canonical();
+        let bound_aad = bound_aad_canonical(envelope, expected_cognitive_prefix_hash);
 
         if let Some(ref peer_dh_b64) = envelope.dh_ratchet_pk_b64 {
             let peer_new_pk = decode_x25519_pk("dhRatchetPkB64", peer_dh_b64)?;
@@ -449,28 +346,83 @@ impl NoemaRatchetSession {
             ));
         }
 
-        let cipher = ChaCha20Poly1305::new((&*final_msg_key).into());
-        let plaintext = cipher
-            .decrypt(
-                Nonce::from_slice(&nonce_bytes),
-                Payload {
-                    msg: ciphertext.as_slice(),
-                    aad: bound_aad.as_bytes(),
-                },
-            )
-            .map_err(|_| {
-                classify_aead_failure(
-                    envelope,
-                    expected_cognitive_prefix_hash,
-                    CoreError::NoemaCipherRejected(
-                        "ChaCha20-Poly1305 AEAD authentication failed".to_string(),
-                    ),
-                )
-            })?;
+        let plaintext = aead_decrypt(
+            &final_msg_key,
+            &nonce_bytes,
+            &ciphertext,
+            bound_aad.as_bytes(),
+            "ChaCha20-Poly1305 AEAD authentication failed",
+        )
+        .map_err(|err| classify_aead_failure(envelope, expected_cognitive_prefix_hash, err))?;
 
         self.recv_chain_key = cand_chain;
         self.last_recv_ratchet_step = envelope.ratchet_step;
         Ok(plaintext)
+    }
+
+    fn validate_open_envelope(
+        &self,
+        envelope: &NoemaSealedEnvelope,
+        expected_cognitive_prefix_hash: &str,
+        min_fencing_epoch: u64,
+    ) -> Result<(), CoreError> {
+        envelope
+            .validate_envelope_header()
+            .map_err(CoreError::NoemaCipherRejected)?;
+        if !is_hex_64(expected_cognitive_prefix_hash) {
+            return Err(CoreError::NoemaCipherRejected(
+                "expected_cognitive_prefix_hash must be a 64-character hex digest".to_string(),
+            ));
+        }
+        if envelope.field_root_id != self.field_root_id {
+            return Err(CoreError::NoemaCipherRejected(format!(
+                "envelope '{}' fieldRootId '{}' does not match session '{}'",
+                envelope.envelope_id, envelope.field_root_id, self.field_root_id
+            )));
+        }
+        if envelope.session_id != self.session_id {
+            return Err(CoreError::NoemaCipherRejected(format!(
+                "envelope '{}' sessionId '{}' does not match session '{}'",
+                envelope.envelope_id, envelope.session_id, self.session_id
+            )));
+        }
+        if envelope.receiver_locus_id != self.local_locus_id {
+            return Err(CoreError::NoemaCipherRejected(format!(
+                "cross-locus envelope rejected: intended for '{}', received by '{}'",
+                envelope.receiver_locus_id, self.local_locus_id
+            )));
+        }
+        if envelope.sender_locus_id != self.peer_locus_id {
+            return Err(CoreError::NoemaCipherRejected(format!(
+                "unexpected sender '{}' (expected peer '{}')",
+                envelope.sender_locus_id, self.peer_locus_id
+            )));
+        }
+        if envelope.fencing_epoch < min_fencing_epoch {
+            return Err(CoreError::NoemaCipherRejected(format!(
+                "stale fencingEpoch {} rejected (minimum required: {min_fencing_epoch})",
+                envelope.fencing_epoch
+            )));
+        }
+        if envelope.ratchet_step <= self.last_recv_ratchet_step {
+            return Err(CoreError::NoemaCipherRejected(format!(
+                "replay detected: ratchet_step {} <= last consumed step {}",
+                envelope.ratchet_step, self.last_recv_ratchet_step
+            )));
+        }
+        let step_delta = envelope.ratchet_step - self.last_recv_ratchet_step;
+        if step_delta > MAX_RATCHET_STEP_SKIP {
+            return Err(CoreError::NoemaCipherRejected(format!(
+                "ratchet_step jump {step_delta} exceeds max allowed skip {MAX_RATCHET_STEP_SKIP}"
+            )));
+        }
+        if envelope.aad_digest_hex != envelope.compute_aad_digest_hex() {
+            return Err(CoreError::NoemaCipherRejected(format!(
+                "tampered aadDigestHex on envelope '{}'",
+                envelope.envelope_id
+            )));
+        }
+        Ok(())
     }
 
     fn try_open_with_dh_secret(
@@ -490,176 +442,17 @@ impl NoemaRatchetSession {
                 "DH ratchet envelope nonce mismatch".to_string(),
             ));
         }
-        let cipher = ChaCha20Poly1305::new((&*step_keys.msg_key).into());
-        let plaintext = cipher
-            .decrypt(
-                Nonce::from_slice(nonce_bytes),
-                Payload {
-                    msg: ciphertext,
-                    aad,
-                },
-            )
-            .map_err(|_| {
-                CoreError::NoemaCipherRejected(
-                    "ChaCha20-Poly1305 AEAD authentication failed on DH ratchet envelope"
-                        .to_string(),
-                )
-            })?;
+        let plaintext = aead_decrypt(
+            &step_keys.msg_key,
+            nonce_bytes,
+            ciphertext,
+            aad,
+            "ChaCha20-Poly1305 AEAD authentication failed on DH ratchet envelope",
+        )?;
         Ok(DhOpenOutcome {
             plaintext,
             next_root: cand_root,
             next_chain: step_keys.next_chain,
         })
-    }
-}
-
-/// Stateless ChaCha20-Poly1305 envelope verifier & decryptor using an explicit 32-byte
-/// AEAD key (also used to verify `contracts/golden/v03-noema-field-cipher.json` vectors).
-pub fn verify_and_decrypt_with_key(
-    envelope: &NoemaSealedEnvelope,
-    aead_key: &[u8; 32],
-    expected_receiver_locus_id: &str,
-    expected_cognitive_prefix_hash: &str,
-    min_fencing_epoch: u64,
-) -> Result<Vec<u8>, CoreError> {
-    envelope
-        .validate_envelope_header()
-        .map_err(CoreError::NoemaCipherRejected)?;
-    if !is_hex_64(expected_cognitive_prefix_hash) {
-        return Err(CoreError::NoemaCipherRejected(
-            "expected_cognitive_prefix_hash must be a 64-character hex digest".to_string(),
-        ));
-    }
-    if envelope.receiver_locus_id != expected_receiver_locus_id {
-        return Err(CoreError::NoemaCipherRejected(format!(
-            "cross-locus envelope rejected: intended for '{}', expected '{expected_receiver_locus_id}'",
-            envelope.receiver_locus_id
-        )));
-    }
-    if envelope.fencing_epoch < min_fencing_epoch {
-        return Err(CoreError::NoemaCipherRejected(format!(
-            "stale fencingEpoch {} rejected (minimum required: {min_fencing_epoch})",
-            envelope.fencing_epoch
-        )));
-    }
-    if envelope.aad_digest_hex != envelope.compute_aad_digest_hex() {
-        return Err(CoreError::NoemaCipherRejected(format!(
-            "tampered aadDigestHex on envelope '{}'",
-            envelope.envelope_id
-        )));
-    }
-
-    let nonce_bytes: [u8; NOEMA_AEAD_NONCE_BYTES] =
-        b64_decode_fixed("nonceB64", &envelope.nonce_b64)?;
-    let ciphertext = b64_decode("ciphertextB64", &envelope.ciphertext_b64)?;
-
-    let mut bound_env = envelope.clone();
-    bound_env.cognitive_prefix_hash = expected_cognitive_prefix_hash.to_string();
-    let bound_aad = bound_env.compute_aad_canonical();
-
-    let cipher = ChaCha20Poly1305::new(aead_key.into());
-    cipher
-        .decrypt(
-            Nonce::from_slice(&nonce_bytes),
-            Payload {
-                msg: ciphertext.as_slice(),
-                aad: bound_aad.as_bytes(),
-            },
-        )
-        .map_err(|_| {
-            classify_aead_failure(
-                envelope,
-                expected_cognitive_prefix_hash,
-                CoreError::NoemaCipherRejected(
-                    "ChaCha20-Poly1305 AEAD authentication failed".to_string(),
-                ),
-            )
-        })
-}
-
-fn kdf_root(
-    root_key: &SecretKey32,
-    dh_out: &SecretKey32,
-) -> Result<(SecretKey32, SecretKey32), CoreError> {
-    let hk = Hkdf::<Sha256>::new(Some(&**root_key), &**dh_out);
-    let mut okm = Zeroizing::new([0u8; 64]);
-    hk.expand(HKDF_INFO_DH_RATCHET, &mut *okm)
-        .map_err(|err| CoreError::NoemaCrypto(format!("HKDF DH ratchet expand failure: {err}")))?;
-    let mut next_root = Zeroizing::new([0u8; 32]);
-    let mut next_chain = Zeroizing::new([0u8; 32]);
-    let (okm_root, okm_chain) = okm.split_at(32);
-    next_root.copy_from_slice(okm_root);
-    next_chain.copy_from_slice(okm_chain);
-    Ok((next_root, next_chain))
-}
-
-fn kdf_chain(chain_key: &SecretKey32, step: u64) -> Result<ChainStepKeys, CoreError> {
-    let salt = step.to_be_bytes();
-    let hk = Hkdf::<Sha256>::new(Some(&salt), &**chain_key);
-    let mut okm = Zeroizing::new([0u8; 76]);
-    hk.expand(HKDF_INFO_CHAIN_STEP, &mut *okm).map_err(|err| {
-        CoreError::NoemaCrypto(format!("HKDF symmetric ratchet expand failure: {err}"))
-    })?;
-    let mut next_chain = Zeroizing::new([0u8; 32]);
-    let mut msg_key = Zeroizing::new([0u8; 32]);
-    let mut nonce = [0u8; NOEMA_AEAD_NONCE_BYTES];
-    let (okm_chain, okm_rest) = okm.split_at(32);
-    let (okm_msg, okm_nonce) = okm_rest.split_at(32);
-    next_chain.copy_from_slice(okm_chain);
-    msg_key.copy_from_slice(okm_msg);
-    nonce.copy_from_slice(okm_nonce);
-    Ok(ChainStepKeys {
-        next_chain,
-        msg_key,
-        nonce,
-    })
-}
-
-pub(crate) fn generate_ephemeral_x25519() -> Result<(Zeroizing<[u8; 32]>, [u8; 32]), CoreError> {
-    let mut secret_bytes = Zeroizing::new([0u8; 32]);
-    fill_os_random(&mut *secret_bytes)?;
-    let static_sk = X25519StaticSecret::from(*secret_bytes);
-    let public_pk = *X25519PublicKey::from(&static_sk).as_bytes();
-    Ok((secret_bytes, public_pk))
-}
-
-pub(crate) fn decode_x25519_pk(field: &str, encoded: &str) -> Result<[u8; 32], CoreError> {
-    let pk: [u8; 32] = b64_decode_fixed(field, encoded)?;
-    if is_all_zero(&pk) {
-        return Err(CoreError::NoemaCrypto(format!(
-            "X25519 public key in '{field}' must not be all-zero"
-        )));
-    }
-    Ok(pk)
-}
-
-pub(crate) fn x25519_dh(
-    local_secret: &Zeroizing<[u8; 32]>,
-    peer_public: &[u8; 32],
-) -> Result<Zeroizing<[u8; 32]>, CoreError> {
-    let sk = X25519StaticSecret::from(**local_secret);
-    let pk = X25519PublicKey::from(*peer_public);
-    let shared = sk.diffie_hellman(&pk);
-    let out = Zeroizing::new(*shared.as_bytes());
-    if is_all_zero(&*out) {
-        return Err(CoreError::NoemaCrypto(
-            "non-contributory all-zero X25519 shared secret rejected".to_string(),
-        ));
-    }
-    Ok(out)
-}
-
-fn classify_aead_failure(
-    envelope: &NoemaSealedEnvelope,
-    expected_cognitive_prefix_hash: &str,
-    fallback: CoreError,
-) -> CoreError {
-    if envelope.cognitive_prefix_hash != expected_cognitive_prefix_hash {
-        CoreError::NoemaCipherRejected(format!(
-            "cognitive_prefix_hash drift rejected by ChaCha20-Poly1305 AEAD (expected '{expected_cognitive_prefix_hash}', envelope '{}')",
-            envelope.cognitive_prefix_hash
-        ))
-    } else {
-        fallback
     }
 }
