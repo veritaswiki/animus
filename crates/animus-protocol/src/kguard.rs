@@ -1,13 +1,17 @@
+mod receipt;
+
+#[cfg(test)]
+mod kguard_test;
+
 use std::collections::BTreeMap;
 
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::hook::HookOutput;
-use crate::security::{canonicalize_json_jcs, constant_time_eq, sha256_hex};
 
-pub const KGUARD_RECEIPT_DOMAIN: &str = "animus-kguard-receipt-v2\n";
+pub use receipt::*;
+
 pub const DENY_INVALID_RECEIPT_SIGNATURE: &str = "DENY_INVALID_RECEIPT_SIGNATURE";
 pub const DENY_RECEIPT_DIGEST_MISMATCH: &str = "DENY_RECEIPT_DIGEST_MISMATCH";
 pub const DENY_RECEIPT_FAILED_PRESETS: &str = "DENY_RECEIPT_FAILED_PRESETS";
@@ -98,24 +102,20 @@ impl BuildFileLockPolicy {
             return false;
         }
         let normalized = normalize_repo_path(raw_path);
-        if normalized.is_empty() {
-            return false;
-        }
-        if self
-            .allow_unlocked_paths
-            .iter()
-            .any(|allowed| normalize_repo_path(allowed) == normalized)
+        if normalized.is_empty()
+            || self
+                .allow_unlocked_paths
+                .iter()
+                .any(|allowed| normalize_repo_path(allowed) == normalized)
         {
             return false;
         }
+        let matches = |pat: &str| path_matches_lock_pattern(&normalized, pat);
         if self.locked_patterns.is_empty() {
-            return DEFAULT_LOCKED_BUILD_FILES
-                .iter()
-                .any(|pat| path_matches_lock_pattern(&normalized, pat));
+            DEFAULT_LOCKED_BUILD_FILES.iter().copied().any(matches)
+        } else {
+            self.locked_patterns.iter().map(String::as_str).any(matches)
         }
-        self.locked_patterns
-            .iter()
-            .any(|pat| path_matches_lock_pattern(&normalized, pat))
     }
 }
 
@@ -158,45 +158,11 @@ impl Default for PolicyEnvelopeV2 {
 impl PolicyEnvelopeV2 {
     pub fn resolve_repo_visibility(&self, repo: &str) -> RepoVisibility {
         let key = repo.trim();
-        if key.is_empty() {
-            return RepoVisibility::LocalOnly;
-        }
-        self.repo_visibility
-            .get(key)
-            .copied()
-            .unwrap_or(RepoVisibility::LocalOnly)
+        (!key.is_empty())
+            .then(|| self.repo_visibility.get(key).copied())
+            .flatten()
+            .unwrap_or_default()
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum ReceiptAlgorithm {
-    #[default]
-    HmacSha256,
-    Ed25519,
-}
-
-impl ReceiptAlgorithm {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::HmacSha256 => "hmac-sha256",
-            Self::Ed25519 => "ed25519",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct GateReceipt {
-    pub algorithm: ReceiptAlgorithm,
-    pub task_id: String,
-    pub repo: String,
-    pub base_commit: String,
-    pub passed_presets: Vec<String>,
-    pub failed_presets: Vec<String>,
-    pub canonical_digest_hex: String,
-    pub nonce: String,
-    pub signature_hex: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,158 +232,14 @@ pub struct PolicyEvaluationRequest {
     pub now_utc: Option<String>,
 }
 
-pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    const BLOCK_SIZE: usize = 64;
-    let mut k_block = [0u8; BLOCK_SIZE];
-    if key.len() > BLOCK_SIZE {
-        let hashed = Sha256::digest(key);
-        for (dst, src) in k_block.iter_mut().zip(hashed.iter()) {
-            *dst = *src;
-        }
-    } else {
-        for (dst, src) in k_block.iter_mut().zip(key.iter()) {
-            *dst = *src;
-        }
-    }
-    let mut ipad = [0x36u8; BLOCK_SIZE];
-    let mut opad = [0x5cu8; BLOCK_SIZE];
-    for ((ip, op), kb) in ipad.iter_mut().zip(opad.iter_mut()).zip(k_block.iter()) {
-        *ip ^= *kb;
-        *op ^= *kb;
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(message);
-    let inner_digest = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_digest);
-    let outer_digest = outer.finalize();
-    let mut out = [0u8; 32];
-    for (dst, src) in out.iter_mut().zip(outer_digest.iter()) {
-        *dst = *src;
-    }
-    out
-}
-
-pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mac = hmac_sha256(key, message);
-    let mut out = String::with_capacity(64);
-    for byte in mac {
-        out.push(HEX[usize::from(byte >> 4)] as char);
-        out.push(HEX[usize::from(byte & 0x0f)] as char);
-    }
-    out
-}
-
-pub fn canonical_receipt_body(receipt: &GateReceipt) -> String {
-    let value = serde_json::json!({
-        "algorithm": receipt.algorithm.as_str(),
-        "baseCommit": receipt.base_commit,
-        "failedPresets": receipt.failed_presets,
-        "nonce": receipt.nonce,
-        "passedPresets": receipt.passed_presets,
-        "repo": receipt.repo,
-        "taskId": receipt.task_id,
-    });
-    canonicalize_json_jcs(&value)
-}
-
-pub fn compute_receipt_digest_hex(receipt: &GateReceipt) -> String {
-    sha256_hex(canonical_receipt_body(receipt).as_bytes())
-}
-
-fn receipt_signing_message(digest_hex: &str, canonical_body: &str) -> String {
-    format!("{KGUARD_RECEIPT_DOMAIN}{digest_hex}\n{canonical_body}")
-}
-
-pub fn sign_gate_receipt_hmac(receipt: &mut GateReceipt, hmac_key: &[u8]) {
-    receipt.algorithm = ReceiptAlgorithm::HmacSha256;
-    let body = canonical_receipt_body(receipt);
-    let digest = sha256_hex(body.as_bytes());
-    let msg = receipt_signing_message(&digest, &body);
-    receipt.canonical_digest_hex = digest;
-    receipt.signature_hex = hmac_sha256_hex(hmac_key, msg.as_bytes());
-}
-
-pub fn verify_gate_receipt_hmac(receipt: &GateReceipt, hmac_key: &[u8]) -> GateVerdict {
-    if hmac_key.is_empty()
-        || receipt.task_id.trim().is_empty()
-        || receipt.repo.trim().is_empty()
-        || receipt.base_commit.trim().is_empty()
-        || receipt.nonce.trim().is_empty()
-        || receipt.canonical_digest_hex.trim().is_empty()
-        || receipt.signature_hex.trim().is_empty()
-    {
-        return GateVerdict::deny(
-            DENY_RECEIPT_MISSING_FIELDS,
-            "gate receipt or HMAC key is missing required fields",
-        );
-    }
-    if receipt.algorithm != ReceiptAlgorithm::HmacSha256 {
-        return GateVerdict::deny(
-            DENY_RECEIPT_UNSUPPORTED_ALGORITHM,
-            format!(
-                "unsupported receipt algorithm '{}'",
-                receipt.algorithm.as_str()
-            ),
-        );
-    }
-    if !receipt.failed_presets.is_empty() {
-        return GateVerdict::deny(
-            DENY_RECEIPT_FAILED_PRESETS,
-            format!(
-                "gate receipt contains {} failed preset(s)",
-                receipt.failed_presets.len()
-            ),
-        );
-    }
-    if receipt.passed_presets.is_empty() {
-        return GateVerdict::deny(
-            DENY_RECEIPT_NO_PASSED_PRESETS,
-            "gate receipt must include at least one passed preset",
-        );
-    }
-    let body = canonical_receipt_body(receipt);
-    let expected_digest = sha256_hex(body.as_bytes());
-    if !constant_time_eq(
-        expected_digest.as_bytes(),
-        receipt.canonical_digest_hex.trim().as_bytes(),
-    ) {
-        return GateVerdict::deny(
-            DENY_RECEIPT_DIGEST_MISMATCH,
-            "gate receipt canonical digest mismatch",
-        );
-    }
-    let msg = receipt_signing_message(&expected_digest, &body);
-    let expected_sig = hmac_sha256_hex(hmac_key, msg.as_bytes());
-    if !constant_time_eq(
-        expected_sig.as_bytes(),
-        receipt.signature_hex.trim().as_bytes(),
-    ) {
-        return GateVerdict::deny(
-            DENY_INVALID_RECEIPT_SIGNATURE,
-            "gate receipt HMAC-SHA256 signature verification failed",
-        );
-    }
-    GateVerdict::Allow
-}
-
 pub fn contains_inline_bypass_token(text: &str, extra_markers: &[String]) -> Option<String> {
     let lower = text.to_ascii_lowercase();
-    for marker in DEFAULT_INLINE_BYPASS_MARKERS {
-        if lower.contains(marker) {
-            return Some((*marker).to_string());
-        }
-    }
-    for marker in extra_markers {
-        let m = marker.trim().to_ascii_lowercase();
-        if !m.is_empty() && lower.contains(&m) {
-            return Some(m);
-        }
-    }
-    None
+    DEFAULT_INLINE_BYPASS_MARKERS
+        .iter()
+        .copied()
+        .map(str::to_string)
+        .chain(extra_markers.iter().map(|m| m.trim().to_ascii_lowercase()))
+        .find(|m| !m.is_empty() && lower.contains(m.as_str()))
 }
 
 pub fn evaluate_policy_envelope_v2(
@@ -444,22 +266,24 @@ pub fn evaluate_policy_envelope_v2(
             }
         }
     }
-    if let Some(text) = req.inline_text.as_deref() {
-        if let Some(marker) = contains_inline_bypass_token(text, &envelope.blocked_bypass_markers) {
-            return GateVerdict::deny(
-                DENY_INLINE_BYPASS_TOKEN,
-                format!("inline unsigned bypass marker '{marker}' is forbidden"),
-            );
-        }
+    if let Some(marker) = req
+        .inline_text
+        .as_deref()
+        .and_then(|t| contains_inline_bypass_token(t, &envelope.blocked_bypass_markers))
+    {
+        return GateVerdict::deny(
+            DENY_INLINE_BYPASS_TOKEN,
+            format!("inline unsigned bypass marker '{marker}' is forbidden"),
+        );
     }
     if req.public_egress {
         let visibility = envelope.resolve_repo_visibility(&req.repo);
-        let explicitly_allowed = envelope.allowed_public_egress_repos.is_empty()
+        let allowed = envelope.allowed_public_egress_repos.is_empty()
             || envelope
                 .allowed_public_egress_repos
                 .iter()
                 .any(|r| r.trim() == req.repo.trim());
-        if visibility != RepoVisibility::Public || !explicitly_allowed {
+        if visibility != RepoVisibility::Public || !allowed {
             return GateVerdict::deny(
                 DENY_PUBLIC_EGRESS_UNRECOGNIZED_REPO,
                 format!(
@@ -469,13 +293,15 @@ pub fn evaluate_policy_envelope_v2(
             );
         }
     }
-    for path in &req.modified_paths {
-        if envelope.build_file_lock.is_path_locked(path) {
-            return GateVerdict::deny(
-                DENY_UNAUTHORIZED_BUILD_FILE_DIFF,
-                format!("unauthorized modification to locked build file '{path}'"),
-            );
-        }
+    if let Some(path) = req
+        .modified_paths
+        .iter()
+        .find(|p| envelope.build_file_lock.is_path_locked(p))
+    {
+        return GateVerdict::deny(
+            DENY_UNAUTHORIZED_BUILD_FILE_DIFF,
+            format!("unauthorized modification to locked build file '{path}'"),
+        );
     }
     if envelope.require_signed_receipt {
         let Some(receipt) = req.receipt.as_ref() else {
@@ -497,23 +323,29 @@ pub fn evaluate_policy_envelope_v2(
                 "missing HMAC verification key",
             );
         };
-        let verdict = verify_gate_receipt_hmac(receipt, key);
-        if !verdict.is_allow() {
-            return verdict;
-        }
+        return verify_gate_receipt_hmac(receipt, key);
     }
     GateVerdict::Allow
 }
 
 fn normalize_repo_path(raw: &str) -> String {
-    let mut s = raw.trim().replace('\\', "/");
-    while let Some(stripped) = s.strip_prefix("./") {
-        s = stripped.to_string();
+    let replaced = raw.trim().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in replaced.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                let _ = parts.pop();
+            }
+            other => parts.push(other),
+        }
     }
-    while let Some(stripped) = s.strip_prefix('/') {
-        s = stripped.to_string();
+    let joined = parts.join("/");
+    if replaced.ends_with('/') && !joined.is_empty() {
+        format!("{joined}/")
+    } else {
+        joined
     }
-    s
 }
 
 fn path_matches_lock_pattern(normalized_path: &str, raw_pattern: &str) -> bool {
@@ -521,21 +353,12 @@ fn path_matches_lock_pattern(normalized_path: &str, raw_pattern: &str) -> bool {
     if pat.is_empty() {
         return false;
     }
-    if pat.ends_with('/') {
-        return normalized_path.starts_with(&pat) || normalized_path.contains(&format!("/{pat}"));
+    if let Some(dir) = pat.strip_suffix('/') {
+        return normalized_path == dir
+            || normalized_path.starts_with(&pat)
+            || normalized_path.contains(&format!("/{pat}"))
+            || normalized_path.ends_with(&format!("/{dir}"));
     }
-    normalized_path == pat || normalized_path.ends_with(&format!("/{pat}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rfc4231_hmac_sha256_test_vector_2_matches() {
-        assert_eq!(
-            hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
-    }
+    let trimmed = normalized_path.trim_end_matches('/');
+    trimmed == pat || trimmed.ends_with(&format!("/{pat}"))
 }
