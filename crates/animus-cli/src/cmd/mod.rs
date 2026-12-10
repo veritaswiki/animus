@@ -5,6 +5,7 @@ pub mod context;
 pub mod daemon_client;
 pub mod doctor;
 pub mod evolve;
+pub mod gate;
 pub mod goal;
 pub mod hot_reload;
 pub mod mcp;
@@ -13,6 +14,8 @@ pub mod mesh;
 pub mod noema;
 pub mod profile;
 pub mod rollback;
+pub mod schema;
+pub mod task;
 
 pub(crate) fn safe_prefix(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {

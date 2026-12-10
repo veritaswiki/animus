@@ -8,18 +8,21 @@ use std::path::{Path, PathBuf};
 use animus_core::profile::{resolve_channel_spec, ProfileResolveOptions};
 use animus_protocol::Channel;
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 use cmd::acp::AcpCommand;
 use cmd::chat::ChatArgs;
 use cmd::context::ContextCommand;
 use cmd::evolve::EvolveCommand;
+use cmd::gate::GateCommand;
 use cmd::goal::GoalArgs;
 use cmd::hot_reload::HotReloadArgs;
 use cmd::mcp::McpCommand;
 use cmd::memory::MemoryCommand;
 use cmd::mesh::MeshCommand;
 use cmd::noema::NoemaCommand;
+use cmd::schema::{SchemaArgs, SearchArgs};
+use cmd::task::TaskCommand;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -83,9 +86,28 @@ enum Commands {
         action: EvolveCommand,
     },
 
+    #[command(visible_alias = "mem")]
     Memory {
         #[command(subcommand)]
         action: MemoryCommand,
+    },
+
+    #[command(about = "Emit machine-readable JSON CLI command and argument schemas")]
+    Schema(SchemaArgs),
+
+    #[command(about = "Search CLI commands, aliases, descriptions, and flags as JSON")]
+    Search(SearchArgs),
+
+    #[command(about = "Manage stateful task claim, report, status, and list ledger")]
+    Task {
+        #[command(subcommand)]
+        action: TaskCommand,
+    },
+
+    #[command(about = "Run deterministic contract verification gates")]
+    Gate {
+        #[command(subcommand)]
+        action: GateCommand,
     },
 
     Mesh {
@@ -191,6 +213,15 @@ async fn main() -> Result<()> {
     ) {
         return cmd::noema::run_local_cipher_selftest();
     }
+    match cli.command {
+        Some(Commands::Schema(args)) => {
+            return cmd::schema::run_schema(Cli::command(), args, cli.json);
+        }
+        Some(Commands::Search(args)) => {
+            return cmd::schema::run_search(Cli::command(), args, cli.json);
+        }
+        _ => {}
+    }
 
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -221,6 +252,9 @@ async fn main() -> Result<()> {
         Some(Commands::Mcp { action }) => cmd::mcp::run(&spec, action, cli.json).await,
         Some(Commands::Evolve { action }) => cmd::evolve::run(&spec, action, cli.json).await,
         Some(Commands::Memory { action }) => cmd::memory::run(&spec, action, cli.json),
+        Some(Commands::Schema(_)) | Some(Commands::Search(_)) => Ok(()),
+        Some(Commands::Task { action }) => cmd::task::run(&spec, action, cli.json),
+        Some(Commands::Gate { action }) => cmd::gate::run(&spec, action, cli.json),
         Some(Commands::Mesh { action }) => cmd::mesh::run(&spec, action, cli.json).await,
         Some(Commands::Noema { action }) => cmd::noema::run(&spec, action, cli.json).await,
         Some(Commands::HotReload(args)) => cmd::hot_reload::run(&spec, args, cli.json).await,
