@@ -1,15 +1,12 @@
-//! Harness² `c1..c8` Content-Addressable Store (CAS) atomic gene tree, static validator,
-//! `autotrigger` matcher, `<= 3 KB` always-on hot compiler with one-in-one-out conservation guard,
-//! and one-click atomic rollback.
-//!
-//! Architectural invariant: *"The whole tree is carried, never a summary."*
-
+mod io;
 mod store;
 mod types;
 mod validation;
 
 #[cfg(test)]
 mod gene_store_test;
+#[cfg(test)]
+mod store_test;
 
 pub use store::GeneStore;
 pub use types::{
