@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
@@ -7,6 +6,7 @@ use std::time::{Duration, SystemTime};
 use animus_protocol::hook::{HookEvent, HookOutput};
 use animus_protocol::kguard::{
     evaluate_policy_envelope_v2, PolicyEnvelopeV2, PolicyEvaluationRequest, DENY_MALFORMED_INPUT,
+    DENY_OVERSIZED_INPUT,
 };
 
 pub const MAX_POLICY_ENVELOPE_BYTES: usize = 256 * 1024;
@@ -50,80 +50,51 @@ pub fn clear_policy_envelope_cache() {
     }
 }
 
-fn inspect_regular_policy_file(path: &Path) -> Result<(u64, Option<SystemTime>), String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| {
-        format!(
-            "failed to inspect policy envelope '{}': {e}",
-            path.display()
-        )
-    })?;
-    let file_type = meta.file_type();
-    if file_type.is_symlink() {
-        return Err(format!(
-            "refusing to load symlink policy envelope '{}'",
-            path.display()
-        ));
+fn inspect_policy_file(path: &Path) -> Result<(u64, Option<SystemTime>), String> {
+    let p = path.display();
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("failed to inspect policy envelope '{p}': {e}"))?;
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        return Err(format!("refusing to load symlink policy envelope '{p}'"));
     }
-    if !file_type.is_file() {
+    if !ft.is_file() {
         return Err(format!(
-            "refusing to load non-regular policy envelope '{}'",
-            path.display()
+            "refusing to load non-regular policy envelope '{p}'"
         ));
     }
     if meta.len() > MAX_POLICY_ENVELOPE_BYTES as u64 {
         return Err(format!(
-            "policy envelope '{}' exceeded maximum allowed size of {MAX_POLICY_ENVELOPE_BYTES} bytes",
-            path.display()
+            "policy envelope '{p}' exceeded maximum allowed size of {MAX_POLICY_ENVELOPE_BYTES} bytes"
         ));
     }
     Ok((meta.len(), meta.modified().ok()))
 }
 
 pub fn load_policy_envelope_bounded(path: &Path) -> Result<PolicyEnvelopeV2, String> {
-    let _ = inspect_regular_policy_file(path)?;
-    let file = fs::File::open(path)
-        .map_err(|e| format!("failed to open policy envelope '{}': {e}", path.display()))?;
-    let max_bytes = (MAX_POLICY_ENVELOPE_BYTES as u64)
-        .checked_add(1)
-        .ok_or_else(|| "policy envelope size limit overflow".to_string())?;
-    let mut raw = Vec::new();
-    file.take(max_bytes)
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("failed to read policy envelope '{}': {e}", path.display()))?;
-    if raw.len() > MAX_POLICY_ENVELOPE_BYTES {
-        return Err(format!(
-            "policy envelope '{}' exceeded maximum allowed size of {MAX_POLICY_ENVELOPE_BYTES} bytes",
-            path.display()
-        ));
-    }
-    let text = String::from_utf8(raw).map_err(|e| {
-        format!(
-            "policy envelope '{}' is not valid UTF-8: {e}",
-            path.display()
-        )
-    })?;
+    let _ = inspect_policy_file(path)?;
+    let text =
+        crate::read_regular_utf8_bounded(path, MAX_POLICY_ENVELOPE_BYTES, "policy envelope")?;
     serde_json::from_str::<PolicyEnvelopeV2>(&text)
         .map_err(|e| format!("failed to parse policy envelope '{}': {e}", path.display()))
 }
 
 pub fn load_policy_envelope_cached(path: &Path) -> Result<PolicyEnvelopeV2, String> {
-    let (len, modified) = inspect_regular_policy_file(path)?;
-
+    let (len, modified) = inspect_policy_file(path)?;
     {
         let guard = cache_lock()
             .read()
-            .map_err(|_| "policy envelope cache read lock poisoned".to_string())?;
-        if let Some(entry) = guard.as_ref() {
-            if entry.path == path && entry.len == len && entry.modified == modified {
-                return Ok(entry.envelope.clone());
+            .map_err(|_| "policy envelope cache read lock poisoned")?;
+        if let Some(e) = guard.as_ref() {
+            if e.path == path && e.len == len && e.modified == modified {
+                return Ok(e.envelope.clone());
             }
         }
     }
-
     let loaded = load_policy_envelope_bounded(path)?;
     let mut guard = cache_lock()
         .write()
-        .map_err(|_| "policy envelope cache write lock poisoned".to_string())?;
+        .map_err(|_| "policy envelope cache write lock poisoned")?;
     *guard = Some(CachedPolicyEnvelope {
         path: path.to_path_buf(),
         len,
@@ -152,8 +123,7 @@ pub fn dispatch_lifecycle_phase(
         if let Some(max_bytes) = envelope.max_stdin_bytes {
             if stdin_json.len() > max_bytes {
                 return HookOutput::deny(format!(
-                    "{}: stdin exceeded policy envelope cap of {max_bytes} bytes",
-                    animus_protocol::kguard::DENY_OVERSIZED_INPUT
+                    "{DENY_OVERSIZED_INPUT}: stdin exceeded policy envelope cap of {max_bytes} bytes"
                 ))
                 .to_json_value();
             }
@@ -165,82 +135,36 @@ pub fn dispatch_lifecycle_phase(
             }
         }
     }
-
     crate::dispatch_hook(phase.as_hook_event(), socket_path, timeout, stdin_json)
 }
 
-pub fn dispatch_before_start(
-    socket_path: &Path,
-    timeout: Duration,
-    stdin_json: &str,
-    envelope_path: Option<&Path>,
-    eval_req: Option<&PolicyEvaluationRequest>,
-    hmac_key: Option<&[u8]>,
-) -> serde_json::Value {
-    dispatch_lifecycle_phase(
-        HookLifecyclePhase::BeforeStart,
-        socket_path,
-        timeout,
-        stdin_json,
-        envelope_path,
-        eval_req,
-        hmac_key,
-    )
+macro_rules! phase_dispatch {
+    ($name:ident, $phase:expr) => {
+        pub fn $name(
+            socket_path: &Path,
+            timeout: Duration,
+            stdin_json: &str,
+            envelope_path: Option<&Path>,
+            eval_req: Option<&PolicyEvaluationRequest>,
+            hmac_key: Option<&[u8]>,
+        ) -> serde_json::Value {
+            dispatch_lifecycle_phase(
+                $phase,
+                socket_path,
+                timeout,
+                stdin_json,
+                envelope_path,
+                eval_req,
+                hmac_key,
+            )
+        }
+    };
 }
 
-pub fn dispatch_pre_tool_call(
-    socket_path: &Path,
-    timeout: Duration,
-    stdin_json: &str,
-    envelope_path: Option<&Path>,
-    eval_req: Option<&PolicyEvaluationRequest>,
-    hmac_key: Option<&[u8]>,
-) -> serde_json::Value {
-    dispatch_lifecycle_phase(
-        HookLifecyclePhase::PreToolCall,
-        socket_path,
-        timeout,
-        stdin_json,
-        envelope_path,
-        eval_req,
-        hmac_key,
-    )
-}
-
-pub fn dispatch_post_tool_result(
-    socket_path: &Path,
-    timeout: Duration,
-    stdin_json: &str,
-    envelope_path: Option<&Path>,
-    eval_req: Option<&PolicyEvaluationRequest>,
-    hmac_key: Option<&[u8]>,
-) -> serde_json::Value {
-    dispatch_lifecycle_phase(
-        HookLifecyclePhase::PostToolResult,
-        socket_path,
-        timeout,
-        stdin_json,
-        envelope_path,
-        eval_req,
-        hmac_key,
-    )
-}
-
-pub fn dispatch_pre_settle(
-    socket_path: &Path,
-    timeout: Duration,
-    stdin_json: &str,
-    envelope_path: Option<&Path>,
-    eval_req: Option<&PolicyEvaluationRequest>,
-    hmac_key: Option<&[u8]>,
-) -> serde_json::Value {
-    dispatch_lifecycle_phase(
-        HookLifecyclePhase::PreSettle,
-        socket_path,
-        timeout,
-        stdin_json,
-        envelope_path,
-        eval_req,
-        hmac_key,
-    )
-}
+phase_dispatch!(dispatch_before_start, HookLifecyclePhase::BeforeStart);
+phase_dispatch!(dispatch_pre_tool_call, HookLifecyclePhase::PreToolCall);
+phase_dispatch!(
+    dispatch_post_tool_result,
+    HookLifecyclePhase::PostToolResult
+);
+phase_dispatch!(dispatch_pre_settle, HookLifecyclePhase::PreSettle);
