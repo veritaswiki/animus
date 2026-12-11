@@ -1,7 +1,3 @@
-//! 6-primitive async [`MemoryProvider`] Service Provider Interface (SPI),
-//! mandatory `AttributionVerdict::Attributed` + 3-field [`LearningEdge`] writeback gate,
-//! and sensitive-token redaction pre-filter.
-
 use std::path::PathBuf;
 
 use animus_protocol::security::RedactionPipeline;
@@ -15,13 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 
-/// Hard upper bound for [`MemoryProvider::deref`] payload size (`16 KiB`).
 pub const MAX_DEREF_BYTES: usize = 16_384;
-
-/// Default hard byte ceiling for Layer 1 [`crate::memory::SessionFrameProvider`] (`3 KiB`).
 pub const DEFAULT_SESSION_FRAME_MAX_BYTES: usize = DEFAULT_AI_MEMORY_FRAME_MAX_BYTES;
 
-/// Declares the capabilities and safety budgets of a [`MemoryProvider`] implementation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryCapabilities {
@@ -52,7 +44,6 @@ impl Default for MemoryCapabilities {
     }
 }
 
-/// Health probe outcome returned by [`MemoryProvider::health`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryProviderHealth {
@@ -63,8 +54,6 @@ pub struct MemoryProviderHealth {
     pub detail: Option<String>,
 }
 
-/// Input to [`MemoryProvider::compile_context`] supporting KV-cache `known_prefix_hash`
-/// short-circuiting and hard byte budgeting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryCompileInput {
@@ -94,17 +83,14 @@ impl Default for MemoryCompileInput {
     }
 }
 
-/// Compiled attention frame returned by [`MemoryProvider::compile_context`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompiledMemoryFrame {
     pub frame: AiMemoryFrame,
-    /// `true` when `frame.prefix_hash` matched `input.known_prefix_hash` (KV-cache hit).
     pub prefix_unchanged: bool,
     pub provider_id: String,
 }
 
-/// Query issued to [`MemoryProvider::recall`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryQuery {
     pub text: String,
@@ -115,7 +101,6 @@ pub struct MemoryQuery {
     pub max_bytes: Option<usize>,
 }
 
-/// Normalized memory record recalled from or written to a [`MemoryProvider`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryRecord {
     pub id: String,
@@ -136,7 +121,6 @@ fn default_confidence() -> f64 {
     0.8
 }
 
-/// Input to [`MemoryProvider::deref`] with hard `<= 16 KiB` clamping.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryDerefInput {
@@ -145,13 +129,11 @@ pub struct MemoryDerefInput {
 }
 
 impl MemoryDerefInput {
-    /// Returns the effective byte limit clamped strictly into `1..=MAX_DEREF_BYTES` (`16 KiB`).
     pub fn effective_byte_limit(&self) -> usize {
         self.byte_limit.clamp(1, MAX_DEREF_BYTES)
     }
 }
 
-/// Bounded dereferenced memory artifact returned by [`MemoryProvider::deref`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryDerefBundle {
@@ -162,9 +144,6 @@ pub struct MemoryDerefBundle {
     pub content_sha256: String,
 }
 
-/// Candidate experience/rule writeback that MUST pass both causal attribution (`Attributed` only;
-/// `Confounded` and `NoEntry` blocked) and 3-field [`LearningEdge`] validation before reaching any
-/// external memory backend.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryWriteCandidate {
     pub title: String,
@@ -183,7 +162,6 @@ pub struct MemoryWriteCandidate {
     pub tags: Vec<String>,
 }
 
-/// Outcome of a gated memory writeback attempt for a single provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MemoryWriteOutcome {
     Written {
@@ -199,7 +177,6 @@ pub enum MemoryWriteOutcome {
     },
 }
 
-/// Feedback signal recorded against a previously recalled memory record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryFeedbackVerdict {
@@ -208,7 +185,6 @@ pub enum MemoryFeedbackVerdict {
     Harmed,
 }
 
-/// Input to [`MemoryProvider::record_feedback`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryFeedbackInput {
@@ -220,56 +196,42 @@ pub struct MemoryFeedbackInput {
     pub session_id: Option<String>,
 }
 
-/// Pluggable 6-primitive async memory provider SPI.
 #[async_trait]
 pub trait MemoryProvider: Send + Sync {
-    /// Unique identifier declared in the user's out-of-repo `config.toml` or built-in fallback.
     fn id(&self) -> &str;
-
-    /// Declares supported primitives and budget caps.
     fn capabilities(&self) -> MemoryCapabilities;
 
-    /// Returns `true` if this provider must never receive writeback mutations.
     fn is_read_only(&self) -> bool {
         self.capabilities().read_only
     }
 
-    /// Optional active-rule cap configured for this provider (e.g. `<= 15`).
     fn max_active_rules(&self) -> Option<usize> {
         self.capabilities().max_active_rules
     }
 
-    /// Optional session-start byte budget configured for this provider (e.g. `3072` / `6000`).
     fn session_start_max_bytes(&self) -> Option<usize> {
         self.capabilities().session_start_max_bytes
     }
 
-    /// Primitive 1: Checks whether the backing service is healthy and reachable.
     async fn health(&self) -> Result<MemoryProviderHealth, CoreError>;
 
-    /// Primitive 2: Compiles a KV-cache-stable attention frame respecting `known_prefix_hash`.
     async fn compile_context(
         &self,
         input: &MemoryCompileInput,
     ) -> Result<CompiledMemoryFrame, CoreError>;
 
-    /// Primitive 3: Recalls relevant memories matching `query`.
     async fn recall(&self, query: &MemoryQuery) -> Result<Vec<MemoryRecord>, CoreError>;
 
-    /// Primitive 4: Dereferences a memory URI clamped strictly to `<= 16 KiB`.
     async fn deref(&self, input: &MemoryDerefInput) -> Result<MemoryDerefBundle, CoreError>;
 
-    /// Primitive 5: Persists a gated learning candidate (`Attributed` + 3-field `LearningEdge`).
     async fn assert_learning(
         &self,
         candidate: &MemoryWriteCandidate,
     ) -> Result<MemoryWriteOutcome, CoreError>;
 
-    /// Primitive 6: Records utility feedback (`helped` / `ignored` / `harmed`) for a record.
     async fn record_feedback(&self, input: &MemoryFeedbackInput) -> Result<(), CoreError>;
 }
 
-/// Validates the mandatory `NO_ENTRY` / `Confounded` + 3-field [`LearningEdge`] writeback gate.
 pub fn validate_writeback_gate(candidate: &MemoryWriteCandidate) -> Result<(), String> {
     match candidate.verdict {
         AttributionVerdict::Attributed => {}
@@ -280,76 +242,59 @@ pub fn validate_writeback_gate(candidate: &MemoryWriteCandidate) -> Result<(), S
             return Err("blocked by attribution gate: verdict is 'no_entry'".to_string());
         }
     }
-
-    let Some(ref edge) = candidate.learning_edge else {
-        return Err(
-            "blocked by LearningEdge gate: missing required 3-field LearningEdge".to_string(),
-        );
-    };
-    if let Err(err) = edge.validate() {
-        return Err(format!("blocked by LearningEdge gate: {err}"));
-    }
-
+    let edge = candidate.learning_edge.as_ref().ok_or_else(|| {
+        "blocked by LearningEdge gate: missing required 3-field LearningEdge".to_string()
+    })?;
+    edge.validate()
+        .map_err(|err| format!("blocked by LearningEdge gate: {err}"))?;
     if candidate.lesson.trim().is_empty() || candidate.evidence.trim().is_empty() {
         return Err("blocked: lesson and evidence must be non-empty".to_string());
     }
-
+    if !candidate.confidence.is_finite() {
+        return Err("blocked: confidence must be finite".to_string());
+    }
     Ok(())
 }
 
-/// Scrubs all sensitive tokens across every text field of `candidate` via
-/// [`RedactionPipeline::redact_text`] before outbound persistence.
-pub fn redact_write_candidate(candidate: &MemoryWriteCandidate) -> (MemoryWriteCandidate, usize) {
-    let mut total_redactions = 0usize;
-    let (title, n) = RedactionPipeline::redact_text(&candidate.title);
-    total_redactions = total_redactions.saturating_add(n);
-    let (cue, n) = RedactionPipeline::redact_text(&candidate.cue);
-    total_redactions = total_redactions.saturating_add(n);
-    let (lesson, n) = RedactionPipeline::redact_text(&candidate.lesson);
-    total_redactions = total_redactions.saturating_add(n);
-    let (evidence, n) = RedactionPipeline::redact_text(&candidate.evidence);
-    total_redactions = total_redactions.saturating_add(n);
-
-    let learning_edge = candidate.learning_edge.as_ref().map(|edge| {
-        let (fp, n1) = RedactionPipeline::redact_text(&edge.failure_pattern);
-        let (rc, n2) = RedactionPipeline::redact_text(&edge.root_cause);
-        let (sr, n3) = RedactionPipeline::redact_text(&edge.splitter_rule_update);
-        total_redactions = total_redactions
-            .saturating_add(n1)
-            .saturating_add(n2)
-            .saturating_add(n3);
-        LearningEdge {
-            failure_pattern: fp,
-            root_cause: rc,
-            splitter_rule_update: sr,
-        }
-    });
-
-    (
-        MemoryWriteCandidate {
-            title,
-            cue,
-            lesson,
-            evidence,
-            confidence: candidate.confidence,
-            cas_hash: candidate.cas_hash.clone(),
-            verdict: candidate.verdict,
-            learning_edge,
-            space_id: candidate.space_id.clone(),
-            tags: candidate.tags.clone(),
-        },
-        total_redactions,
-    )
+fn redact_field(value: &str, total: &mut usize) -> String {
+    let (redacted, count) = RedactionPipeline::redact_text(value);
+    *total = total.saturating_add(count);
+    redacted
 }
 
-/// Formats a validated [`MemoryWriteCandidate`] and its [`LearningEdge`] into a [`MemoryRecord`].
+pub fn redact_write_candidate(candidate: &MemoryWriteCandidate) -> (MemoryWriteCandidate, usize) {
+    let mut total = 0usize;
+    let redacted = MemoryWriteCandidate {
+        title: redact_field(&candidate.title, &mut total),
+        cue: redact_field(&candidate.cue, &mut total),
+        lesson: redact_field(&candidate.lesson, &mut total),
+        evidence: redact_field(&candidate.evidence, &mut total),
+        confidence: candidate.confidence,
+        cas_hash: candidate.cas_hash.clone(),
+        verdict: candidate.verdict,
+        learning_edge: candidate.learning_edge.as_ref().map(|edge| LearningEdge {
+            failure_pattern: redact_field(&edge.failure_pattern, &mut total),
+            root_cause: redact_field(&edge.root_cause, &mut total),
+            splitter_rule_update: redact_field(&edge.splitter_rule_update, &mut total),
+        }),
+        space_id: candidate.space_id.clone(),
+        tags: candidate.tags.clone(),
+    };
+    (redacted, total)
+}
+
 pub fn format_experience_record(c: &MemoryWriteCandidate, edge: &LearningEdge) -> MemoryRecord {
+    let confidence = if c.confidence.is_finite() {
+        c.confidence
+    } else {
+        0.0
+    };
     let content = format!(
         "CUE: {}\nLESSON: {}\nEVIDENCE: {}\nCONFIDENCE: {:.2}\nCAS_HASH: {}\nLEARNING_EDGE:\n  failure_pattern: {}\n  root_cause: {}\n  splitter_rule_update: {}",
         c.cue.trim(),
         c.lesson.trim(),
         c.evidence.trim(),
-        c.confidence,
+        confidence,
         c.cas_hash.as_deref().unwrap_or("none"),
         edge.failure_pattern.trim(),
         edge.root_cause.trim(),
@@ -360,9 +305,257 @@ pub fn format_experience_record(c: &MemoryWriteCandidate, edge: &LearningEdge) -
         title: c.title.clone(),
         content,
         space_id: c.space_id.clone(),
-        confidence: c.confidence,
+        confidence,
         cas_hash: c.cas_hash.clone(),
         tags: c.tags.clone(),
         created_at: Utc::now(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_edge() -> LearningEdge {
+        LearningEdge {
+            failure_pattern: "retry loop exhausted budget".to_string(),
+            root_cause: "missing backoff cap on transient 503".to_string(),
+            splitter_rule_update: "cap exponential backoff at 4 attempts".to_string(),
+        }
+    }
+
+    fn valid_candidate() -> MemoryWriteCandidate {
+        MemoryWriteCandidate {
+            title: "Bounded retry policy".to_string(),
+            cue: "transient 503 during sync".to_string(),
+            lesson: "cap retries before saturating worker pool".to_string(),
+            evidence: "trace-9421 showed 18 consecutive retries".to_string(),
+            confidence: 0.9,
+            cas_hash: Some("abc".to_string()),
+            verdict: AttributionVerdict::Attributed,
+            learning_edge: Some(valid_edge()),
+            space_id: Some("space-core".to_string()),
+            tags: vec!["resilience".to_string(), "sync".to_string()],
+        }
+    }
+
+    #[test]
+    fn deref_effective_byte_limit_clamps_boundaries() {
+        for (raw, expected) in [
+            (0usize, 1usize),
+            (1, 1),
+            (MAX_DEREF_BYTES, MAX_DEREF_BYTES),
+            (MAX_DEREF_BYTES + 1, MAX_DEREF_BYTES),
+            (usize::MAX, MAX_DEREF_BYTES),
+        ] {
+            let input = MemoryDerefInput {
+                ref_uri: "mem://item".to_string(),
+                byte_limit: raw,
+            };
+            assert_eq!(input.effective_byte_limit(), expected);
+        }
+    }
+
+    #[test]
+    fn capabilities_and_compile_input_defaults_hold_invariants() {
+        let caps = MemoryCapabilities::default();
+        assert!(caps.read_only);
+        assert!(caps.supports_compile_context);
+        assert!(caps.supports_recall);
+        assert!(!caps.supports_writeback);
+        assert_eq!(
+            caps.session_start_max_bytes,
+            Some(DEFAULT_SESSION_FRAME_MAX_BYTES)
+        );
+
+        let compile = MemoryCompileInput::default();
+        assert_eq!(compile.max_bytes, DEFAULT_SESSION_FRAME_MAX_BYTES);
+        assert!(compile.identity_slots.is_empty());
+    }
+
+    #[test]
+    fn writeback_gate_accepts_valid_and_rejects_invalid_candidates() {
+        assert_eq!(validate_writeback_gate(&valid_candidate()), Ok(()));
+
+        let mut confounded = valid_candidate();
+        confounded.verdict = AttributionVerdict::Confounded;
+        assert!(validate_writeback_gate(&confounded)
+            .unwrap_err()
+            .contains("confounded"));
+
+        let mut no_entry = valid_candidate();
+        no_entry.verdict = AttributionVerdict::NoEntry;
+        assert!(validate_writeback_gate(&no_entry)
+            .unwrap_err()
+            .contains("no_entry"));
+
+        let mut no_edge = valid_candidate();
+        no_edge.learning_edge = None;
+        assert!(validate_writeback_gate(&no_edge)
+            .unwrap_err()
+            .contains("LearningEdge"));
+
+        for blank in ["", "   ", "\t\n"] {
+            let mut bad_edge = valid_candidate();
+            bad_edge.learning_edge = Some(LearningEdge {
+                failure_pattern: blank.to_string(),
+                ..valid_edge()
+            });
+            assert!(validate_writeback_gate(&bad_edge)
+                .unwrap_err()
+                .contains("LearningEdge"));
+
+            let mut bad_lesson = valid_candidate();
+            bad_lesson.lesson = blank.to_string();
+            assert!(validate_writeback_gate(&bad_lesson)
+                .unwrap_err()
+                .contains("lesson and evidence"));
+
+            let mut bad_evidence = valid_candidate();
+            bad_evidence.evidence = blank.to_string();
+            assert!(validate_writeback_gate(&bad_evidence)
+                .unwrap_err()
+                .contains("lesson and evidence"));
+        }
+
+        for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bad_conf = valid_candidate();
+            bad_conf.confidence = non_finite;
+            assert!(validate_writeback_gate(&bad_conf)
+                .unwrap_err()
+                .contains("finite"));
+        }
+    }
+
+    #[test]
+    fn redact_write_candidate_preserves_clean_and_scrubs_secrets() {
+        let clean = valid_candidate();
+        let (same, count) = redact_write_candidate(&clean);
+        assert_eq!(count, 0);
+        assert_eq!(same, clean);
+
+        let token_a = ["sk", "ant", "api03", "1234567890abcdef1234567890abcdef"].join("-");
+        let token_b = ["ghp", "1234567890abcdef1234567890abcdef1234"].join("_");
+        let jwt = [
+            "eyJhbGciOiJIUzI1NiJ9",
+            "eyJzdWIiOiJ0ZXN0In0",
+            "sig1234567890abcd",
+        ]
+        .join(".");
+
+        let dirty = MemoryWriteCandidate {
+            title: format!("incident {token_a}"),
+            cue: format!("header {jwt}"),
+            lesson: format!("never log {token_b}"),
+            evidence: format!("dump {token_a} {token_b}"),
+            learning_edge: Some(LearningEdge {
+                failure_pattern: format!("leaked {jwt}"),
+                root_cause: format!("unfiltered {token_b}"),
+                splitter_rule_update: format!("block {token_a}"),
+            }),
+            ..valid_candidate()
+        };
+        let (redacted, redactions) = redact_write_candidate(&dirty);
+        assert_eq!(redactions, 8);
+        let edge = redacted.learning_edge.as_ref().expect("edge preserved");
+        for field in [
+            &redacted.title,
+            &redacted.cue,
+            &redacted.lesson,
+            &redacted.evidence,
+            &edge.failure_pattern,
+            &edge.root_cause,
+            &edge.splitter_rule_update,
+        ] {
+            assert!(!field.contains(&token_a));
+            assert!(!field.contains(&token_b));
+            assert!(!field.contains(&jwt));
+        }
+
+        let no_edge_dirty = MemoryWriteCandidate {
+            title: format!("title {token_a}"),
+            learning_edge: None,
+            ..valid_candidate()
+        };
+        let (redacted_no_edge, no_edge_count) = redact_write_candidate(&no_edge_dirty);
+        assert!(no_edge_count >= 1);
+        assert!(redacted_no_edge.learning_edge.is_none());
+        assert!(!redacted_no_edge.title.contains(&token_a));
+    }
+
+    #[test]
+    fn format_experience_record_trims_and_sanitizes_fields() {
+        let edge = LearningEdge {
+            failure_pattern: "  pattern  ".to_string(),
+            root_cause: "\nroot\t".to_string(),
+            splitter_rule_update: " rule ".to_string(),
+        };
+        let mut candidate = MemoryWriteCandidate {
+            cue: "  cue line \n".to_string(),
+            lesson: "\tlesson line  ".to_string(),
+            evidence: " evidence line ".to_string(),
+            cas_hash: None,
+            confidence: f64::NAN,
+            ..valid_candidate()
+        };
+        let rec_none = format_experience_record(&candidate, &edge);
+        assert_eq!(rec_none.confidence, 0.0);
+        assert!(rec_none.content.contains("CAS_HASH: none"));
+        assert!(rec_none.content.contains(
+            "CUE: cue line\nLESSON: lesson line\nEVIDENCE: evidence line\nCONFIDENCE: 0.00"
+        ));
+        assert!(rec_none.content.contains(
+            "  failure_pattern: pattern\n  root_cause: root\n  splitter_rule_update: rule"
+        ));
+
+        candidate.cas_hash = Some("abc".to_string());
+        candidate.confidence = 0.75;
+        let rec_some = format_experience_record(&candidate, &edge);
+        assert!(rec_some.content.contains("CAS_HASH: abc"));
+        assert!(rec_some.content.contains("CONFIDENCE: 0.75"));
+    }
+
+    #[test]
+    fn serde_roundtrips_and_default_confidence() {
+        for (verdict, expected) in [
+            (MemoryFeedbackVerdict::Helped, "\"helped\""),
+            (MemoryFeedbackVerdict::Ignored, "\"ignored\""),
+            (MemoryFeedbackVerdict::Harmed, "\"harmed\""),
+        ] {
+            let encoded = serde_json::to_string(&verdict).expect("serialize verdict");
+            assert_eq!(encoded, expected);
+            let decoded: MemoryFeedbackVerdict =
+                serde_json::from_str(&encoded).expect("deserialize verdict");
+            assert_eq!(decoded, verdict);
+        }
+
+        let fb = MemoryFeedbackInput {
+            record_id: "rec-1".to_string(),
+            verdict: MemoryFeedbackVerdict::Helped,
+            reason: Some("ok".to_string()),
+            session_id: Some("sess-1".to_string()),
+        };
+        let fb_val = serde_json::to_value(&fb).expect("serialize feedback");
+        assert_eq!(
+            fb_val.get("recordId").and_then(|v| v.as_str()),
+            Some("rec-1")
+        );
+        assert_eq!(
+            fb_val.get("sessionId").and_then(|v| v.as_str()),
+            Some("sess-1")
+        );
+        let fb_roundtrip: MemoryFeedbackInput =
+            serde_json::from_value(fb_val).expect("deserialize feedback");
+        assert_eq!(fb_roundtrip, fb);
+
+        let rec = format_experience_record(&valid_candidate(), &valid_edge());
+        let mut rec_val = serde_json::to_value(&rec).expect("serialize record");
+        rec_val
+            .as_object_mut()
+            .expect("object")
+            .remove("confidence");
+        let defaulted: MemoryRecord =
+            serde_json::from_value(rec_val).expect("deserialize default confidence");
+        assert!((defaulted.confidence - 0.8).abs() < 1e-9);
     }
 }
