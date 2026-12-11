@@ -1,10 +1,3 @@
-/**
- * Autonomous Self-Evolution (Self-PR) Evidence & Guarded Approval Renderer (Zero-Pill).
- *
- * Strictly textContent-only DOM construction, zero inline styles, zero unsafe URLs.
- * Preserves `evaluateSelfPrGateReadiness(run)` export verified by `mesh-control.test.ts`.
- */
-
 import { t } from "../i18n/index.js";
 import { el } from "../store.js";
 
@@ -88,7 +81,6 @@ export function renderSelfPrCard(run, handlers = {}) {
     card.appendChild(el("div", "muted", run.defect?.description || run.summary));
   }
 
-  // Zero-pill monospace metadata line separated by `·`
   const metaParts = [
     String(run.defect?.severity || "p2").toUpperCase(),
     run.provider || "antigravity",
@@ -115,7 +107,6 @@ export function renderSelfPrCard(run, handlers = {}) {
   }
   card.appendChild(metaRow);
 
-  // Clean hairline 4-layer gate list
   const byLayer = new Map();
   for (const l of run.verificationLayers || []) {
     if (l && typeof l.layer === "string") byLayer.set(l.layer, l);

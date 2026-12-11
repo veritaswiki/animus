@@ -1,11 +1,3 @@
-/**
- * Lazy-loaded live Paced Semantic Streaming demonstration runner.
- * Exercises real v0.3.0 stream events in sequence:
- *   1. `thinking_delta` with ticking elapsed timer -> `thinking_summary` (auto-collapse)
- *   2. `tool_activity_group` progressing 1/4 -> 4/4 -> auto-collapse summary
- *   3. `text_delta` semantic chunks rendered incrementally via `requestAnimationFrame`
- */
-
 import { getLocale } from "./i18n/index.js";
 
 let activeRunToken = 0;
@@ -27,7 +19,6 @@ export async function runDemoStreamShowcase({ onEvent, onStart, onComplete }) {
 
   onStart?.();
 
-  // Phase 1: Thinking deltas with ticking timer
   const thinkChunks = isZh
     ? [
         { phase: "梳理上下文", delta: "检查当前分支变更范围与已加载的语言包状态...\n", ms: 420 },
@@ -63,7 +54,6 @@ export async function runDemoStreamShowcase({ onEvent, onStart, onComplete }) {
     full_text_len: 140,
   });
 
-  // Phase 2: Grouped semantic tool activity timeline (1/4 -> 4/4)
   const baseSteps = isZh
     ? [
         { step_id: "s1", category: "read", title: "读取词典清单", target: "web/app/public/i18n/zh-CN.js", duration_ms: 95 },
@@ -115,7 +105,6 @@ export async function runDemoStreamShowcase({ onEvent, onStart, onComplete }) {
     steps: baseSteps.map((s) => ({ ...s, status: "completed" })),
   });
 
-  // Phase 3: Paced semantic Markdown streaming (try scrolling up mid-stream!)
   const proseChunks = isZh
     ? [
         "### 流式验证报告\n\n",

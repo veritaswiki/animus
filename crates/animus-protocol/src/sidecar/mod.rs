@@ -1,9 +1,13 @@
+pub mod cockpit;
+pub mod evolution;
 pub mod lock;
 pub mod prefix_guard;
 #[cfg(test)]
 mod sidecar_test;
 pub mod spi;
 
+pub use cockpit::*;
+pub use evolution::*;
 pub use lock::*;
 pub use prefix_guard::*;
 pub use spi::*;
@@ -23,6 +27,8 @@ pub const DENY_LOCK_NOT_HELD: &str = "DENY_LOCK_NOT_HELD";
 pub const DENY_SECRET_NOT_FOUND: &str = "DENY_SECRET_NOT_FOUND";
 pub const DENY_MEMORY_BUDGET_EXCEEDED: &str = "DENY_MEMORY_BUDGET_EXCEEDED";
 pub const DENY_INVALID_PATH: &str = "DENY_INVALID_PATH";
+pub const DENY_DRAFT_NOT_FOUND: &str = "DENY_DRAFT_NOT_FOUND";
+pub const DENY_DRAFT_EXPIRED: &str = "DENY_DRAFT_EXPIRED";
 
 pub const DEFAULT_LOCK_TTL_MS: u64 = 30_000;
 
@@ -47,6 +53,11 @@ pub enum ControlPlaneOp {
     SecretResolveHandle,
     SecretScrub,
     SecretListAliases,
+    FrictionRecord,
+    EvolutionSweep,
+    EvolutionQueue,
+    EvolutionDecide,
+    CockpitSnapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +129,12 @@ pub struct SidecarRequest {
     pub memory: Option<MemorySpiRequest>,
     #[serde(default)]
     pub secret: Option<SecretSpiRequest>,
+    #[serde(default)]
+    pub friction: Option<FrictionEvent>,
+    #[serde(default)]
+    pub draft_id: Option<String>,
+    #[serde(default)]
+    pub approve: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +153,16 @@ pub struct SidecarResponse {
     pub memory_result: Option<MemorySpiResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_result: Option<SecretSpiResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friction_result: Option<FrictionRecordResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep_report: Option<KillDateSweepReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolution_queue: Option<EvolutionDraftQueueView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolution_draft: Option<EvolutionDraft>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cockpit: Option<AnimusCockpitProjection>,
 }
 
 impl SidecarResponse {
@@ -155,6 +182,11 @@ impl SidecarResponse {
             prefix_status: None,
             memory_result: None,
             secret_result: None,
+            friction_result: None,
+            sweep_report: None,
+            evolution_queue: None,
+            evolution_draft: None,
+            cockpit: None,
         }
     }
 
@@ -170,6 +202,11 @@ impl SidecarResponse {
             prefix_status: None,
             memory_result: None,
             secret_result: None,
+            friction_result: None,
+            sweep_report: None,
+            evolution_queue: None,
+            evolution_draft: None,
+            cockpit: None,
         }
     }
 
@@ -190,6 +227,31 @@ impl SidecarResponse {
 
     pub fn with_secret_result(mut self, secret_result: SecretSpiResponse) -> Self {
         self.secret_result = Some(secret_result);
+        self
+    }
+
+    pub fn with_friction_result(mut self, friction_result: FrictionRecordResult) -> Self {
+        self.friction_result = Some(friction_result);
+        self
+    }
+
+    pub fn with_sweep_report(mut self, sweep_report: KillDateSweepReport) -> Self {
+        self.sweep_report = Some(sweep_report);
+        self
+    }
+
+    pub fn with_evolution_queue(mut self, evolution_queue: EvolutionDraftQueueView) -> Self {
+        self.evolution_queue = Some(evolution_queue);
+        self
+    }
+
+    pub fn with_evolution_draft(mut self, evolution_draft: EvolutionDraft) -> Self {
+        self.evolution_draft = Some(evolution_draft);
+        self
+    }
+
+    pub fn with_cockpit(mut self, cockpit: AnimusCockpitProjection) -> Self {
+        self.cockpit = Some(cockpit);
         self
     }
 }

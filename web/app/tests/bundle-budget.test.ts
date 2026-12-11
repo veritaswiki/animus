@@ -38,6 +38,7 @@ const LAZY_CHUNK_REL_PATHS = new Set([
   "views/settings.js",
   "views/command-palette.js",
   "views/artifact-drawer.js",
+  "views/cockpit.js",
 ]);
 
 function collectAssets(dir: string): string[] {

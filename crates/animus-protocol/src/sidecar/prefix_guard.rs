@@ -193,6 +193,22 @@ impl PrefixStabilityGuard {
         }
     }
 
+    pub fn all_statuses(&self, min_ratio: f64) -> Vec<PrefixGuardStatus> {
+        let threshold = sanitize_threshold(min_ratio);
+        self.sessions
+            .iter()
+            .map(|(sid, state)| {
+                let ratio = compute_ratio(state.stable_turns, state.total_turns);
+                let drift = if state.total_turns > 0 && ratio < threshold {
+                    Some(PrefixDriftKind::RatioBreach)
+                } else {
+                    None
+                };
+                build_status(sid, state, threshold, drift)
+            })
+            .collect()
+    }
+
     fn evict_if_needed(&mut self, incoming_key: &str) {
         if self.sessions.contains_key(incoming_key) {
             return;

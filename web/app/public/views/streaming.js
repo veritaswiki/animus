@@ -142,11 +142,6 @@ export function createSmartStickyScroll(container, jumpBtn, jumpDot) {
   };
 }
 
-/**
- * Resolves effective open/hidden state for a Layer-1 Thinking block based on
- * `UiPreferences.thinkingDisplay` (`auto_collapse` | `always_hide` | `always_expand`)
- * and any per-block manual user toggle override.
- */
 export function resolveThinkingVisibility(thinking, mode = state.preferences.thinkingDisplay) {
   if (mode === "always_hide") {
     return { visible: false, expanded: false };
@@ -157,7 +152,7 @@ export function resolveThinkingVisibility(thinking, mode = state.preferences.thi
   if (mode === "always_expand") {
     return { visible: true, expanded: true };
   }
-  // auto_collapse (default): collapsed quiet line while streaming or summarized; user clicks to inspect
+
   return { visible: true, expanded: false };
 }
 
@@ -398,7 +393,6 @@ export function patchToolActivityGroup(groupEl, group, onInspectStep) {
   const total = group.total_count ?? group.totalCount ?? steps.length;
   const duration = formatDurationSec(group.duration_ms ?? group.durationMs ?? 0);
 
-  // Failures and approval gates stay automatically highlighted and expanded!
   const expanded =
     group.userExpanded !== undefined
       ? Boolean(group.userExpanded)

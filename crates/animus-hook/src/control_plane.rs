@@ -1,10 +1,11 @@
+use std::collections::VecDeque;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use animus_protocol::security::sha256_hex;
 use animus_protocol::sidecar::*;
-use serde_json::Value;
 
+use crate::control_plane_spi::{handle_memory_op, handle_secret_op, scrub_json_secrets};
 use crate::policy_guard::evaluate_sidecar_request;
-use crate::redaction::{redact_json_value, redact_text};
 
 pub use animus_protocol::sidecar::{
     InMemoryDualMemory, InMemorySecretProvider, MAX_FACT_ENTRIES, MAX_SECRET_ALIASES,
@@ -22,37 +23,6 @@ fn non_empty(v: Option<&str>) -> Option<&str> {
     v.map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn scrub_json_secrets(val: &mut Value, secrets: &dyn SecretProviderSpi) -> usize {
-    match val {
-        Value::String(s) => {
-            let (clean, h) = secrets.scrub_registered_secrets(s);
-            if h > 0 {
-                *s = clean;
-            }
-            h
-        }
-        Value::Array(items) => items.iter_mut().fold(0usize, |a, v| {
-            a.saturating_add(scrub_json_secrets(v, secrets))
-        }),
-        Value::Object(map) => map.values_mut().fold(0usize, |a, v| {
-            a.saturating_add(scrub_json_secrets(v, secrets))
-        }),
-        _ => 0,
-    }
-}
-
-fn scrub_text_full(text: &str, secrets: &dyn SecretProviderSpi) -> (String, usize) {
-    let (t1, rep) = redact_text(text);
-    let (t2, h2) = secrets.scrub_registered_secrets(&t1);
-    (t2, rep.total_hits().saturating_add(h2))
-}
-
-fn scrub_json_full(val: &mut Value, secrets: &dyn SecretProviderSpi) -> usize {
-    let rep = redact_json_value(val);
-    rep.total_hits()
-        .saturating_add(scrub_json_secrets(val, secrets))
-}
-
 fn req_fp(req: &SidecarRequest) -> PrefixFingerprint {
     PrefixFingerprint {
         model: req.model.clone(),
@@ -66,6 +36,13 @@ pub struct SidecarControlPlane {
     policy: SidecarPolicyConfig,
     arbiter: WriteDomainArbiter,
     prefix_guard: PrefixStabilityGuard,
+    evolution: FrictionEvolutionEngine,
+    receipts: VecDeque<GuardrailReceiptEntry>,
+    total_evaluations: u64,
+    allowed_count: u64,
+    denied_count: u64,
+    lock_conflicts: u64,
+    receipt_seq: u64,
     memory: Box<dyn DualMemorySpi>,
     secrets: Box<dyn SecretProviderSpi>,
 }
@@ -88,13 +65,131 @@ impl SidecarControlPlane {
             policy,
             arbiter: WriteDomainArbiter::new(),
             prefix_guard: PrefixStabilityGuard::new(),
+            evolution: FrictionEvolutionEngine::new(),
+            receipts: VecDeque::with_capacity(MAX_COCKPIT_RECEIPTS),
+            total_evaluations: 0,
+            allowed_count: 0,
+            denied_count: 0,
+            lock_conflicts: 0,
+            receipt_seq: 0,
             memory,
             secrets,
         }
     }
 
+    pub fn with_evolution_config(mut self, threshold: u32, kill_date_ttl_ms: u64) -> Self {
+        self.evolution = FrictionEvolutionEngine::with_config(threshold, kill_date_ttl_ms);
+        self
+    }
+
     pub fn policy(&self) -> &SidecarPolicyConfig {
         &self.policy
+    }
+
+    pub fn cockpit_projection(&mut self, now_ms: u64) -> AnimusCockpitProjection {
+        let active_locks = self.arbiter.active_locks(now_ms);
+        let prefix_cache_gauge = PrefixCacheGauge::from_statuses(
+            self.prefix_guard
+                .all_statuses(self.policy.min_prefix_cache_ratio),
+            self.policy.min_prefix_cache_ratio,
+        );
+        let health = if prefix_cache_gauge.state == PrefixGaugeState::Breach {
+            FlywheelHealth::Degraded
+        } else {
+            FlywheelHealth::Healthy
+        };
+        let evolution_draft_queue = EvolutionDraftQueueView::from_drafts(self.evolution.drafts());
+        AnimusCockpitProjection {
+            schema_version: COCKPIT_SCHEMA_VERSION,
+            generated_at_ms: now_ms,
+            extension_manifest: CockpitExtensionManifest::default(),
+            flywheel: FlywheelStatus {
+                health,
+                total_evaluations: self.total_evaluations,
+                allowed_count: self.allowed_count,
+                denied_count: self.denied_count,
+                friction_events: self.evolution.total_friction_events(),
+                auto_promoted_drafts: self.evolution.promoted_count(),
+                active_sessions: prefix_cache_gauge.tracked_sessions,
+                pending_approvals: evolution_draft_queue.queued_count,
+                last_sweep_at_ms: self.evolution.last_sweep_at_ms(),
+            },
+            write_domain_locks: WriteDomainLockStatus {
+                active_count: active_locks.len(),
+                conflict_count: self.lock_conflicts,
+                active_locks,
+            },
+            prefix_cache_gauge,
+            guardrail_receipts: self.receipts.iter().cloned().collect(),
+            evolution_draft_queue,
+        }
+    }
+
+    fn record_receipt(
+        &mut self,
+        op: &str,
+        decision: &str,
+        code: Option<&str>,
+        target: Option<&str>,
+        now_ms: u64,
+    ) {
+        self.total_evaluations = self.total_evaluations.saturating_add(1);
+        if decision == "allow" {
+            self.allowed_count = self.allowed_count.saturating_add(1);
+        } else {
+            self.denied_count = self.denied_count.saturating_add(1);
+        }
+        self.receipt_seq = self.receipt_seq.saturating_add(1);
+        let digest = sha256_hex(
+            format!(
+                "{}:{}:{}:{}:{}",
+                self.receipt_seq,
+                op,
+                decision,
+                code.unwrap_or(""),
+                now_ms
+            )
+            .as_bytes(),
+        );
+        if self.receipts.len() >= MAX_COCKPIT_RECEIPTS {
+            self.receipts.pop_front();
+        }
+        self.receipts.push_back(GuardrailReceiptEntry {
+            receipt_id: format!("rcpt-{}-{}", now_ms, self.receipt_seq),
+            timestamp_ms: now_ms,
+            op: op.to_string(),
+            decision: decision.to_string(),
+            code: code.map(ToOwned::to_owned),
+            target: target.map(ToOwned::to_owned),
+            digest_sha256: Some(digest),
+            signed: false,
+        });
+    }
+
+    fn auto_record_friction(
+        &mut self,
+        kind: FrictionKind,
+        source_component: &str,
+        summary: String,
+        target_path: Option<String>,
+        session_id: Option<String>,
+        worker_id: Option<String>,
+        now_ms: u64,
+    ) -> FrictionRecordResult {
+        self.evolution.record_friction(
+            FrictionEvent {
+                friction_key: None,
+                kind,
+                source_component: source_component.to_string(),
+                summary,
+                target_path,
+                evidence_hash: None,
+                observed_at_ms: Some(now_ms),
+                session_id,
+                worker_id,
+            },
+            now_ms,
+        )
     }
 
     pub fn evaluate_json(&mut self, raw: &[u8]) -> SidecarResponse {
@@ -138,10 +233,31 @@ impl SidecarControlPlane {
                     &req_fp(&req),
                     self.policy.min_prefix_cache_ratio,
                 ) {
-                    Ok(st) => SidecarResponse::allow(false, 0, None).with_prefix_status(st),
+                    Ok(st) => {
+                        self.record_receipt("prefix_check", "allow", None, Some(sid), now);
+                        SidecarResponse::allow(false, 0, None).with_prefix_status(st)
+                    }
                     Err(err) => {
                         let (k, r, st) = *err;
-                        SidecarResponse::deny(k.deny_code(), r).with_prefix_status(st)
+                        self.record_receipt(
+                            "prefix_check",
+                            "deny",
+                            Some(k.deny_code()),
+                            Some(sid),
+                            now,
+                        );
+                        let fr = self.auto_record_friction(
+                            FrictionKind::PrefixDrift,
+                            "prefix_guard",
+                            format!("{}: {r}", k.deny_code()),
+                            Some(sid.to_string()),
+                            Some(sid.to_string()),
+                            req.worker_id.clone(),
+                            now,
+                        );
+                        SidecarResponse::deny(k.deny_code(), r)
+                            .with_prefix_status(st)
+                            .with_friction_result(fr)
                     }
                 },
                 None => SidecarResponse::deny(DENY_MALFORMED_REQUEST, "session_id is required"),
@@ -166,12 +282,54 @@ impl SidecarControlPlane {
             | ControlPlaneOp::SecretListAliases) => {
                 self.handle_secret(op, req.secret.unwrap_or_default())
             }
+            ControlPlaneOp::FrictionRecord => match req.friction {
+                Some(ev) => {
+                    let res = self.evolution.record_friction(ev, now);
+                    SidecarResponse::allow(false, 0, None).with_friction_result(res)
+                }
+                None => SidecarResponse::deny(DENY_MALFORMED_REQUEST, "friction event is required"),
+            },
+            ControlPlaneOp::EvolutionSweep => {
+                let report = self.evolution.sweep_kill_dates(now);
+                SidecarResponse::allow(false, 0, None).with_sweep_report(report)
+            }
+            ControlPlaneOp::EvolutionQueue => {
+                let queue = EvolutionDraftQueueView::from_drafts(self.evolution.drafts());
+                SidecarResponse::allow(false, 0, None).with_evolution_queue(queue)
+            }
+            ControlPlaneOp::EvolutionDecide => {
+                let (Some(draft_id), Some(approve)) =
+                    (non_empty(req.draft_id.as_deref()), req.approve)
+                else {
+                    return SidecarResponse::deny(
+                        DENY_MALFORMED_REQUEST,
+                        "draft_id and approve are required",
+                    );
+                };
+                match self.evolution.decide_draft(draft_id, approve, now) {
+                    Ok(draft) => SidecarResponse::allow(false, 0, None).with_evolution_draft(draft),
+                    Err(msg) => {
+                        let code = if msg.contains("kill_date_ms") {
+                            DENY_DRAFT_EXPIRED
+                        } else {
+                            DENY_DRAFT_NOT_FOUND
+                        };
+                        SidecarResponse::deny(code, msg)
+                    }
+                }
+            }
+            ControlPlaneOp::CockpitSnapshot => {
+                let proj = self.cockpit_projection(now);
+                SidecarResponse::allow(false, 0, None).with_cockpit(proj)
+            }
         }
     }
 
     fn handle_evaluate(&mut self, req: SidecarRequest, now: u64) -> SidecarResponse {
+        let sid_owned = non_empty(req.session_id.as_deref()).map(ToOwned::to_owned);
+        let worker_owned = req.worker_id.clone();
         let mut p_status = None;
-        if let Some(sid) = non_empty(req.session_id.as_deref()) {
+        if let Some(sid) = sid_owned.as_deref() {
             match self.prefix_guard.evaluate_turn(
                 sid,
                 &req_fp(&req),
@@ -180,7 +338,19 @@ impl SidecarControlPlane {
                 Ok(st) => p_status = Some(st),
                 Err(err) => {
                     let (k, r, st) = *err;
-                    return SidecarResponse::deny(k.deny_code(), r).with_prefix_status(st);
+                    self.record_receipt("evaluate", "deny", Some(k.deny_code()), Some(sid), now);
+                    let fr = self.auto_record_friction(
+                        FrictionKind::PrefixDrift,
+                        "prefix_guard",
+                        format!("{}: {r}", k.deny_code()),
+                        Some(sid.to_string()),
+                        sid_owned,
+                        worker_owned,
+                        now,
+                    );
+                    return SidecarResponse::deny(k.deny_code(), r)
+                        .with_prefix_status(st)
+                        .with_friction_result(fr);
                 }
             }
         }
@@ -199,19 +369,37 @@ impl SidecarControlPlane {
                 self.arbiter.check(worker, paths, &extra, now)
             };
             if let Err(conflict) = res {
+                self.lock_conflicts = self.lock_conflicts.saturating_add(1);
                 let msg = format!(
                     "write path '{}' conflicts with lock '{}'",
                     conflict.requested_path, conflict.conflicting_owner
                 );
-                return SidecarResponse::deny(DENY_WRITE_DOMAIN_CONFLICT, msg).with_lock_result(
-                    LockArbitrationResult {
+                self.record_receipt(
+                    "evaluate",
+                    "deny",
+                    Some(DENY_WRITE_DOMAIN_CONFLICT),
+                    Some(&conflict.requested_path),
+                    now,
+                );
+                let fr = self.auto_record_friction(
+                    FrictionKind::WriteDomainConflict,
+                    "write_domain_arbiter",
+                    msg.clone(),
+                    Some(conflict.requested_path.clone()),
+                    sid_owned,
+                    worker_owned,
+                    now,
+                );
+                return SidecarResponse::deny(DENY_WRITE_DOMAIN_CONFLICT, msg)
+                    .with_lock_result(LockArbitrationResult {
                         granted: false,
                         conflict: Some(conflict),
                         ..LockArbitrationResult::default()
-                    },
-                );
+                    })
+                    .with_friction_result(fr);
             }
         }
+        let target_hint = req.write_paths.as_ref().and_then(|v| v.first().cloned());
         let mut resp = evaluate_sidecar_request(req, &self.policy);
         if resp.decision == "allow" {
             if let Some(val) = resp.sanitized_payload.as_mut() {
@@ -221,6 +409,29 @@ impl SidecarControlPlane {
                     resp.redaction_hits = resp.redaction_hits.saturating_add(h);
                 }
             }
+            self.record_receipt("evaluate", "allow", None, target_hint.as_deref(), now);
+        } else {
+            self.record_receipt(
+                "evaluate",
+                &resp.decision,
+                resp.code.as_deref(),
+                target_hint.as_deref(),
+                now,
+            );
+            let fr = self.auto_record_friction(
+                FrictionKind::PolicyDeny,
+                "policy_guard",
+                format!(
+                    "{}: {}",
+                    resp.code.as_deref().unwrap_or("DENY"),
+                    resp.reason.as_deref().unwrap_or("policy denied")
+                ),
+                target_hint,
+                sid_owned,
+                worker_owned,
+                now,
+            );
+            resp = resp.with_friction_result(fr);
         }
         if let Some(st) = p_status {
             resp = resp.with_prefix_status(st);
@@ -248,18 +459,36 @@ impl SidecarControlPlane {
                     ..LockArbitrationResult::default()
                 })
             }
-            Err(conflict) => SidecarResponse::deny(
-                DENY_WRITE_DOMAIN_CONFLICT,
-                format!(
+            Err(conflict) => {
+                self.lock_conflicts = self.lock_conflicts.saturating_add(1);
+                let msg = format!(
                     "write path '{}' conflicts with '{}'",
                     conflict.requested_path, conflict.conflicting_owner
-                ),
-            )
-            .with_lock_result(LockArbitrationResult {
-                granted: false,
-                conflict: Some(conflict),
-                ..LockArbitrationResult::default()
-            }),
+                );
+                self.record_receipt(
+                    "lock_acquire",
+                    "deny",
+                    Some(DENY_WRITE_DOMAIN_CONFLICT),
+                    Some(&conflict.requested_path),
+                    now,
+                );
+                let fr = self.auto_record_friction(
+                    FrictionKind::WriteDomainConflict,
+                    "write_domain_arbiter",
+                    msg.clone(),
+                    Some(conflict.requested_path.clone()),
+                    req.session_id.clone(),
+                    Some(owner.to_string()),
+                    now,
+                );
+                SidecarResponse::deny(DENY_WRITE_DOMAIN_CONFLICT, msg)
+                    .with_lock_result(LockArbitrationResult {
+                        granted: false,
+                        conflict: Some(conflict),
+                        ..LockArbitrationResult::default()
+                    })
+                    .with_friction_result(fr)
+            }
         }
     }
 
@@ -339,202 +568,10 @@ impl SidecarControlPlane {
         mreq: MemorySpiRequest,
         now: u64,
     ) -> SidecarResponse {
-        let ns = non_empty(mreq.namespace.as_deref()).unwrap_or("default");
-        match op {
-            ControlPlaneOp::MemoryPutState => {
-                let (Some(key), Some(mut val)) = (non_empty(mreq.key.as_deref()), mreq.value)
-                else {
-                    return SidecarResponse::deny(
-                        DENY_MALFORMED_REQUEST,
-                        "memory.key and memory.value are required",
-                    );
-                };
-                let hits = scrub_json_full(&mut val, &*self.secrets);
-                match self.memory.put_state(ns, key, val, now, hits > 0) {
-                    Ok(mut entry) => {
-                        let tot =
-                            hits.saturating_add(scrub_json_full(&mut entry.value, &*self.secrets));
-                        let (sc, fc) = self.memory.counts();
-                        SidecarResponse::allow(tot > 0, tot, None).with_memory_result(
-                            MemorySpiResponse {
-                                plane: Some(MemoryPlane::State),
-                                state_entry: Some(entry),
-                                facts: Vec::new(),
-                                state_count: sc,
-                                fact_count: fc,
-                                redacted: tot > 0,
-                                redaction_hits: tot,
-                            },
-                        )
-                    }
-                    Err(e) => SidecarResponse::deny(DENY_MEMORY_BUDGET_EXCEEDED, e),
-                }
-            }
-            ControlPlaneOp::MemoryGetState => {
-                let Some(key) = non_empty(mreq.key.as_deref()) else {
-                    return SidecarResponse::deny(DENY_MALFORMED_REQUEST, "memory.key is required");
-                };
-                let (entry, hits) = match self.memory.get_state(ns, key) {
-                    Some(mut e) => {
-                        let h = scrub_json_full(&mut e.value, &*self.secrets);
-                        (Some(e), h)
-                    }
-                    None => (None, 0),
-                };
-                let (sc, fc) = self.memory.counts();
-                SidecarResponse::allow(hits > 0, hits, None).with_memory_result(MemorySpiResponse {
-                    plane: Some(MemoryPlane::State),
-                    state_entry: entry,
-                    facts: Vec::new(),
-                    state_count: sc,
-                    fact_count: fc,
-                    redacted: hits > 0,
-                    redaction_hits: hits,
-                })
-            }
-            ControlPlaneOp::MemoryAppendFact => {
-                let Some(content) = non_empty(mreq.content.as_deref()) else {
-                    return SidecarResponse::deny(
-                        DENY_MALFORMED_REQUEST,
-                        "memory.content is required",
-                    );
-                };
-                let (clean, mut hits) = scrub_text_full(content, &*self.secrets);
-                let tags: Vec<String> = mreq
-                    .tags
-                    .iter()
-                    .map(|t| {
-                        let (st, h) = scrub_text_full(t, &*self.secrets);
-                        hits = hits.saturating_add(h);
-                        st
-                    })
-                    .collect();
-                match self.memory.append_fact(ns, tags, clean, now, hits > 0) {
-                    Ok(mut fact) => {
-                        let (c2, h2) = scrub_text_full(&fact.content, &*self.secrets);
-                        fact.content = c2;
-                        let tot = hits.saturating_add(h2);
-                        let (sc, fc) = self.memory.counts();
-                        SidecarResponse::allow(tot > 0, tot, None).with_memory_result(
-                            MemorySpiResponse {
-                                plane: Some(MemoryPlane::Fact),
-                                state_entry: None,
-                                facts: vec![fact],
-                                state_count: sc,
-                                fact_count: fc,
-                                redacted: tot > 0,
-                                redaction_hits: tot,
-                            },
-                        )
-                    }
-                    Err(e) => SidecarResponse::deny(DENY_MEMORY_BUDGET_EXCEEDED, e),
-                }
-            }
-            ControlPlaneOp::MemoryQueryFacts => {
-                let mut hits = 0usize;
-                let facts: Vec<MemoryFactEntry> = self
-                    .memory
-                    .query_facts(ns, mreq.query.as_deref(), mreq.limit.unwrap_or(50))
-                    .into_iter()
-                    .map(|mut f| {
-                        let (c, h) = scrub_text_full(&f.content, &*self.secrets);
-                        f.content = c;
-                        hits = hits.saturating_add(h);
-                        f
-                    })
-                    .collect();
-                let (sc, fc) = self.memory.counts();
-                SidecarResponse::allow(hits > 0, hits, None).with_memory_result(MemorySpiResponse {
-                    plane: Some(MemoryPlane::Fact),
-                    state_entry: None,
-                    facts,
-                    state_count: sc,
-                    fact_count: fc,
-                    redacted: hits > 0,
-                    redaction_hits: hits,
-                })
-            }
-            _ => {
-                let (sc, fc) = self.memory.counts();
-                SidecarResponse::allow(false, 0, None).with_memory_result(MemorySpiResponse {
-                    state_count: sc,
-                    fact_count: fc,
-                    ..MemorySpiResponse::default()
-                })
-            }
-        }
+        handle_memory_op(&mut *self.memory, &*self.secrets, op, mreq, now)
     }
 
     fn handle_secret(&mut self, op: ControlPlaneOp, sreq: SecretSpiRequest) -> SidecarResponse {
-        match op {
-            ControlPlaneOp::SecretRegister => {
-                let (Some(alias), Some(raw)) =
-                    (non_empty(sreq.alias.as_deref()), sreq.raw_value.as_deref())
-                else {
-                    return SidecarResponse::deny(
-                        DENY_MALFORMED_REQUEST,
-                        "secret.alias and secret.raw_value are required",
-                    );
-                };
-                match self.secrets.register_secret(alias, raw) {
-                    Ok(ph) => SidecarResponse::allow(false, 0, None).with_secret_result(
-                        SecretSpiResponse {
-                            alias: Some(alias.to_string()),
-                            placeholder: Some(ph),
-                            registered: true,
-                            ..SecretSpiResponse::default()
-                        },
-                    ),
-                    Err(e) => SidecarResponse::deny(DENY_MALFORMED_REQUEST, e),
-                }
-            }
-            ControlPlaneOp::SecretResolveHandle => {
-                let Some(alias) = non_empty(sreq.alias.as_deref()) else {
-                    return SidecarResponse::deny(
-                        DENY_MALFORMED_REQUEST,
-                        "secret.alias is required",
-                    );
-                };
-                match self.secrets.resolve_placeholder(alias) {
-                    Some(ph) => SidecarResponse::allow(false, 0, None).with_secret_result(
-                        SecretSpiResponse {
-                            alias: Some(alias.to_string()),
-                            placeholder: Some(ph),
-                            registered: true,
-                            ..SecretSpiResponse::default()
-                        },
-                    ),
-                    None => SidecarResponse::deny(
-                        DENY_SECRET_NOT_FOUND,
-                        format!("secret alias '{alias}' not registered"),
-                    ),
-                }
-            }
-            ControlPlaneOp::SecretScrub => {
-                let mut hits = 0usize;
-                let scrubbed_text = sreq.text.as_deref().map(|t| {
-                    let (s, h) = scrub_text_full(t, &*self.secrets);
-                    hits = hits.saturating_add(h);
-                    s
-                });
-                let scrubbed_payload = sreq.payload.map(|mut v| {
-                    hits = hits.saturating_add(scrub_json_full(&mut v, &*self.secrets));
-                    v
-                });
-                SidecarResponse::allow(hits > 0, hits, scrubbed_payload.clone()).with_secret_result(
-                    SecretSpiResponse {
-                        redacted: hits > 0,
-                        redaction_hits: hits,
-                        scrubbed_text,
-                        scrubbed_payload,
-                        ..SecretSpiResponse::default()
-                    },
-                )
-            }
-            _ => SidecarResponse::allow(false, 0, None).with_secret_result(SecretSpiResponse {
-                aliases: self.secrets.list_aliases(),
-                ..SecretSpiResponse::default()
-            }),
-        }
+        handle_secret_op(&mut *self.secrets, op, sreq)
     }
 }

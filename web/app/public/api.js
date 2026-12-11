@@ -100,6 +100,9 @@ export const postNoemaSpawn = (p = {}) => postJson(ep(`${V1}/noema/loci/spawn`, 
 export const postNoemaPromote = (id, p = {}) => postJson(ep(`${V1}/noema/loci/${enc(id)}/promote`, `/api/noema/loci/${enc(id)}/promote`), p);
 export const postNoemaRetire = (id, p = {}) => postJson(ep(`${V1}/noema/loci/${enc(id)}/retire`, `/api/noema/loci/${enc(id)}/retire`), p);
 export const postNoemaMitosis = (p = {}) => postJson(ep(`${V1}/noema/mitosis`, "/api/noema/mitosis"), p);
+export const fetchCockpitProjection = () => getJson(`${V1}/cockpit`);
+export const postCockpitFriction = (p = {}) => postJson(`${V1}/cockpit/friction`, p);
+export const postCockpitSweep = () => postJson(`${V1}/cockpit/sweep`, {});
 export function openDaemonEventsSse(cb = {}) {
   if (typeof EventSource === "undefined") return null;
   let closed = false;
