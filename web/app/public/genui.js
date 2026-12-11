@@ -1,13 +1,3 @@
-/**
- * Animus Always-On Generative UI Client Renderer (Zero External CDNs, Zero DOM XSS, Zero-Pill).
- *
- * - Tier 1 (`CardSchema`): Native DOM rendering of all 7 block primitives using `textContent` ONLY:
- *   `summary`, `kpi_row`, `compare_table`, `diff_approval`, `dag_status`, `code_block`, `action_bar`.
- * - Tier 2 (`Tier2Widget`): Imports single-source sandbox/CSP/validation policy from `./genui-policy.js`
- *   and renders isolated previews inside `<iframe sandbox="allow-scripts">` with ONE global delegated
- *   `window.message` listener and automatic disconnect cleanup.
- */
-
 import {
   TIER2_IFRAME_SANDBOX,
   buildSandboxedTier2Srcdoc,
@@ -65,7 +55,7 @@ export function syncTier2WidgetsTheme(theme) {
     try {
       iframe.contentWindow?.postMessage?.({ type: "animus.theme", theme: next }, "*");
     } catch {
-      // Ignore unreachable frames
+
     }
   }
 }
@@ -406,7 +396,7 @@ export function renderTier2Widget(widget, onAction, options = {}) {
   const iframe = document.createElement("iframe");
   iframe.className = "tier2-iframe";
   iframe.dataset.widgetId = widgetId;
-  // HARD SECURITY INVARIANT: sandbox strictly grants only allow-scripts (never same-origin/popups/forms).
+
   iframe.setAttribute("sandbox", TIER2_IFRAME_SANDBOX);
   iframe.setAttribute("referrerpolicy", "no-referrer");
   const declared = Number(widget.max_height_px || 180);

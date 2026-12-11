@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod control_plane;
+mod control_plane_spi;
 pub mod policy_envelope;
 pub mod policy_guard;
 pub mod redaction;
@@ -19,6 +20,7 @@ use animus_protocol::hook::{
 use animus_protocol::kguard::{DENY_MALFORMED_INPUT, DENY_OVERSIZED_INPUT};
 use animus_protocol::{ensure_path_outside_repo, AcpProviderKind, ChannelSpec, ProfileConfig};
 
+pub use animus_protocol::sidecar::{DENY_DRAFT_EXPIRED, DENY_DRAFT_NOT_FOUND};
 pub use control_plane::{
     InMemoryDualMemory, InMemorySecretProvider, SidecarControlPlane, MAX_FACT_ENTRIES,
     MAX_SECRET_ALIASES, MAX_STATE_ENTRIES,

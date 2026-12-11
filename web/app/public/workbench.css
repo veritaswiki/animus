@@ -1,6 +1,3 @@
-/* Animus Right Workbench, Drawers, Settings, Command Palette & Breakpoints */
-
-/* Right Context Workbench (Whitespace + 1px Hairline Architecture) */
 .workbench-right {
   display: flex;
   flex-direction: column;
@@ -62,7 +59,6 @@
   gap: 18px;
 }
 
-/* Hairline Sections (Zero Card-in-Card Nesting) */
 .wb-section {
   display: flex;
   flex-direction: column;
@@ -86,7 +82,6 @@
   color: var(--text);
 }
 
-/* Pulse Panel Metrics */
 .meter-block { display: flex; flex-direction: column; gap: 6px; }
 .meter-row-top {
   display: flex;
@@ -131,7 +126,6 @@
   min-width: 0;
 }
 
-/* Changes & Git Files List */
 .file-row {
   display: flex;
   flex-direction: column;
@@ -163,7 +157,6 @@
 .diff-add-num { color: var(--ok-fg); }
 .diff-del-num { color: var(--danger-fg); }
 
-/* Verification Gate Rows */
 .gate-list { display: flex; flex-direction: column; gap: 7px; }
 .gate-row {
   display: flex;
@@ -175,7 +168,6 @@
 }
 .gate-row-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
 
-/* Field & Collaboration Panel */
 .metric-strip {
   display: grid;
   grid-template-columns: minmax(0, 0.8fr) minmax(0, 0.8fr) minmax(0, 1.4fr);
@@ -227,7 +219,6 @@
 .upgrade-step.done { border-color: var(--ok-fg); color: var(--ok-fg); background: var(--ok-bg); }
 .upgrade-step.warn { border-color: var(--warn-fg); color: var(--warn-fg); background: var(--warn-bg); }
 
-/* Approvals & Self-PR Blocks (Hairline Left Accent, Zero Nested Cages) */
 .approval-item {
   border-top: 1px solid var(--border);
   padding: 12px 0;
@@ -260,7 +251,6 @@
 .memory-item summary::-webkit-details-marker { display: none; }
 .memory-body { font-size: var(--text-sm); color: var(--text-muted); margin-top: 6px; line-height: 1.5; overflow-wrap: anywhere; }
 
-/* Technical Details Collapsible */
 .tech-details {
   border-top: 1px solid var(--border);
   padding-top: 8px;
@@ -282,7 +272,6 @@
 .tech-details[open] .tech-details-chev { transform: rotate(90deg); }
 .tech-details-body { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
 
-/* Slide-Over Artifact Preview Drawer */
 .artifact-drawer {
   overscroll-behavior: contain;
   position: fixed;
@@ -328,7 +317,6 @@
   gap: 12px;
 }
 
-/* Shared Overlay Backdrop */
 .drawer-backdrop {
   position: fixed;
   inset: 48px 0 0 0;
@@ -346,7 +334,6 @@
   transition: opacity var(--dur-overlay) var(--ease-out-quint), visibility 0ms linear 0ms;
 }
 
-/* Modal Dialogs */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -406,7 +393,6 @@
 }
 .form-field { display: flex; flex-direction: column; gap: 5px; }
 
-/* Settings Rows (Sentence Case Headings) */
 .settings-search-wrap {
   padding: 10px 16px;
   border-bottom: 1px solid var(--border);
@@ -450,7 +436,6 @@
   flex-shrink: 0;
 }
 
-/* Command Palette */
 .cmd-input-row {
   padding: 12px 14px;
   border-bottom: 1px solid var(--border);
@@ -494,7 +479,6 @@
   flex-shrink: 0;
 }
 
-/* Anchored Session Context Menu Popover */
 .popover-menu {
   position: fixed;
   z-index: var(--z-popover);
@@ -540,7 +524,6 @@
 .sse-log:empty { display: none; }
 .sse-entry { overflow-wrap: anywhere; }
 
-/* Narrow Desktop (<= 1279px, including 1024x768) */
 @media (max-width: 1279px) {
   .wb-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)) auto; align-items: center; }
   .wb-close-btn { display: inline-flex; width: 30px; height: 30px; min-height: 30px; margin-bottom: 2px; }
@@ -570,7 +553,6 @@
   }
 }
 
-/* Mobile (<= 768px, including 390x844) */
 @media (max-width: 768px) {
   .app-body, .app-body.left-collapsed, .app-body.right-collapsed, .app-body.left-collapsed.right-collapsed {
     grid-template-columns: minmax(0, 1fr);
@@ -623,3 +605,14 @@
   .session-row-more-wrap { opacity: 1; pointer-events: auto; padding-left: 8px; background: transparent; }
   .tool-step-target { display: none; }
 }
+
+.cockpit-root { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.cockpit-pill { font-size: var(--text-sm); font-weight: 600; padding: 2px 8px; border-radius: var(--radius-xs); border: 1px solid var(--border); color: var(--text); }
+.cockpit-pill-degraded, .cockpit-gauge-warn { color: var(--warn-fg); border-color: var(--warn-fg); }
+.cockpit-pill-halted, .cockpit-gauge-breach { color: var(--danger-fg); border-color: var(--danger-fg); }
+.cockpit-pill-healthy, .cockpit-gauge-ok { color: var(--accent); border-color: var(--accent); }
+.cockpit-progress { width: 100%; height: 6px; appearance: none; border: none; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.cockpit-progress::-webkit-progress-bar { background: var(--surface-3); border-radius: 3px; }
+.cockpit-progress::-webkit-progress-value { background: var(--accent); border-radius: 3px; }
+.cockpit-progress.cockpit-gauge-warn::-webkit-progress-value { background: var(--warn-fg); }
+.cockpit-progress.cockpit-gauge-breach::-webkit-progress-value { background: var(--danger-fg); }

@@ -14,6 +14,7 @@ pub(crate) mod acp_permission_parse;
 pub mod acp_permissions;
 pub mod acp_session;
 pub mod api;
+pub mod cockpit;
 pub mod context_inject;
 pub mod crypto;
 pub mod error;

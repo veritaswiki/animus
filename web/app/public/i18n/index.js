@@ -1,17 +1,8 @@
-/**
- * Dynamic on-demand i18n runtime for Animus Web Console.
- *
- * - English (`en.js`) is bundled synchronously as the zero-latency fallback.
- * - Non-English locales (`zh-CN.js`, plus extensible slots for `ja`/`ko`/`es`)
- *   are loaded lazily via native `await import("./<locale>.js")` strictly on demand.
- */
-
 import { messages as enMessages } from "./en.js";
 
 export const SUPPORTED_LOCALES = Object.freeze(["en", "zh-CN"]);
 export const LANGUAGE_PREFERENCES = Object.freeze(["system", "zh-CN", "en"]);
 
-// Extensible dynamic locale chunk registry (`ja`, `ko`, `es` can be plugged in here).
 const LOCALE_LOADERS = Object.freeze({
   "zh-CN": () => import("./zh-CN.js"),
 });
@@ -129,12 +120,11 @@ export async function setLanguagePreference(preference) {
 
   applyI18nToDom();
 
-
   for (const fn of listeners) {
     try {
       fn(currentLocale, currentPreference);
     } catch {
-      // Keep remaining subscribers updated
+
     }
   }
   return currentLocale;

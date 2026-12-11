@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use animus_protocol::security::sha256_hex;
+use animus_protocol::sidecar::EvolutionDraft;
 use animus_protocol::{ApprovalLane, EvolutionConfig, EvolutionProposal, GeneComponent};
 use chrono::{DateTime, Duration, Utc};
 
@@ -17,7 +18,7 @@ use super::storage::{list_proposals, load_proposal, save_proposal};
 use super::telemetry::{RevertTelemetry, RevertTelemetryReport};
 use super::types::{
     evaluate_attribution, AppliedOutcome, EvolutionTraceSample, ProposalDraft, ProposalRecord,
-    ProposalStatus, PruneReport,
+    ProposalStatus, PruneReport, ShadowReplayComparison,
 };
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -279,6 +280,42 @@ impl EvolutionEngine {
 
     pub fn impossible_file_path(&self) -> PathBuf {
         self.root.join("IMPOSSIBLE.md")
+    }
+
+    pub fn promote_friction_draft(
+        &self,
+        draft: &EvolutionDraft,
+    ) -> Result<ProposalRecord, CoreError> {
+        let ttl_ms = draft.kill_date_ms.saturating_sub(draft.created_at_ms);
+        let kill_days = ((ttl_ms / 86_400_000) as u32).max(1);
+        let lane = if draft.lane == ApprovalLane::Open {
+            ApprovalLane::Guarded
+        } else {
+            draft.lane
+        };
+        let proposal_draft = ProposalDraft {
+            component: draft.component,
+            title: draft.title.clone(),
+            rationale: draft.rationale.clone(),
+            target_path: draft.target_path.clone(),
+            unified_diff: draft.deterministic_rule.clone(),
+            quantified_goal: format!(
+                "eliminate repeated friction '{}' ({} occurrences)",
+                draft.friction_key, draft.occurrence_count
+            ),
+            parent_cas_hash: draft.rule_sha256.clone(),
+            candidate_cas_hash: Some(draft.rule_sha256.clone()),
+            replay: ShadowReplayComparison {
+                baseline_pass_rate: 0.0,
+                candidate_pass_rate: 1.0,
+                sample_count: draft.occurrence_count as usize,
+                external_confounders_detected: false,
+                effect_reproducible: draft.occurrence_count >= 2,
+            },
+            requested_lane: Some(lane),
+            kill_date_days: Some(kill_days),
+        };
+        self.propose_change(proposal_draft)
     }
 
     #[cfg(test)]

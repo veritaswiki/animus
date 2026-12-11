@@ -1,11 +1,3 @@
-/**
- * Right 4-Panel Context Workbench (`pulse` | `changes` | `field` | `approvals`).
- *
- * - High signal-to-noise hairline design with whitespace dividers and zero nested card cages.
- * - Changes panel integrates live Git branch & file diffs from `GET /api/v1/workspace/changes`.
- * - Field panel (`views/noema.js`) loads lazily on demand to keep initial boot lean.
- */
-
 import { renderDiffPreview } from "../genui.js";
 import { t } from "../i18n/index.js";
 import { $, el, getActiveSession, state } from "../store.js";

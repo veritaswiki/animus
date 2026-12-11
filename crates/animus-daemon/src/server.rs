@@ -32,6 +32,7 @@ use crate::api::{
     handle_hook, list_approvals, list_sessions, patch_preferences, post_artifact_action,
     post_ops_action, prompt_session, rollover_session, set_session_genui_mode, stream_events,
 };
+use crate::cockpit::{get_cockpit, post_cockpit_friction, post_cockpit_sweep};
 use crate::crypto::{BoundedJtiReplayCache, MAX_JWT_REPLAY_JTI_ENTRIES};
 use crate::error::DaemonError;
 use crate::goal_loop::post_session_goal;
@@ -90,6 +91,9 @@ pub fn control_plane_router() -> Router<Arc<DaemonState>> {
         .route("/api/v1/hooks/{event}", post(handle_hook))
         .route("/api/v1/ops/status", get(get_ops_status))
         .route("/api/v1/ops/action", post(post_ops_action))
+        .route("/api/v1/cockpit", get(get_cockpit))
+        .route("/api/v1/cockpit/friction", post(post_cockpit_friction))
+        .route("/api/v1/cockpit/sweep", post(post_cockpit_sweep))
         .route("/api/v1/mesh/hosts", get(get_mesh_hosts))
         .route(
             "/api/v1/mesh/hosts/{host_id}/agents",
