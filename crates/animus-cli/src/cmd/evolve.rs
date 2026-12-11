@@ -6,12 +6,13 @@ use animus_core::profile::{evolution_dir_for, load_profile_or_default};
 use animus_core::self_improve::SelfCritiqueInput;
 use animus_core::CoreRuntime;
 use animus_protocol::{
-    AcpProviderKind, ChannelSpec, SelfImproveRequest, SelfImproveResponse,
+    AcpProviderKind, ChannelSpec, SelfImproveRequest, SelfImproveResponse, SelfPrRun,
     DEFAULT_SELF_IMPROVE_MAX_DEFECTS,
 };
 use anyhow::{bail, Context, Result};
 use chrono::{Duration as ChronoDuration, Utc};
 use clap::{Args, Subcommand, ValueEnum};
+use serde::Serialize;
 use tokio::io::AsyncReadExt;
 
 pub const MAX_ARCH_CHECK_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
@@ -149,6 +150,35 @@ pub enum EvolveCommand {
     Runs,
 }
 
+fn emit_output<T: Serialize>(value: &T, json: bool, render_human: impl FnOnce(&T)) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(value)?);
+    } else {
+        render_human(value);
+    }
+    Ok(())
+}
+
+fn build_self_improve_request(args: &SelfImproveArgs) -> Result<SelfImproveRequest> {
+    let provider = AcpProviderKind::parse(&args.provider)?;
+    let dry_run = args.dry_run || !(args.auto_pr || args.apply);
+    Ok(SelfImproveRequest {
+        dry_run,
+        auto_open_pr: args.auto_pr && !dry_run,
+        provider,
+        max_defects: args.max_defects.max(1),
+        target_defect_id: args.target_defect.clone(),
+    })
+}
+
+fn build_runs_response(runs: Vec<SelfPrRun>) -> SelfImproveResponse {
+    SelfImproveResponse {
+        diagnosed_defects: runs.len(),
+        dry_run: runs.first().map_or(true, |r| r.dry_run),
+        runs,
+    }
+}
+
 pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Result<()> {
     let loaded = load_profile_or_default(spec)?;
     let engine = EvolutionEngine::open(evolution_dir_for(spec), loaded.config.evolution.clone())?;
@@ -158,15 +188,11 @@ pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Resul
         EvolveCommand::List { status } => {
             let proposals = engine.list_proposals(status.map(Into::into))?;
             let telemetry = engine.revert_telemetry_report(20)?;
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "proposals": proposals,
-                        "revert_telemetry": telemetry,
-                    }))?
-                );
-            } else {
+            let payload = serde_json::json!({
+                "proposals": &proposals,
+                "revert_telemetry": &telemetry,
+            });
+            emit_output(&payload, json, |_| {
                 println!(
                     "Evolution Proposals ({}) | revert_rate={:.1}% (cap {:.1}%, step_down={})",
                     proposals.len(),
@@ -177,7 +203,7 @@ pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Resul
                 if let Some(alert) = &telemetry.alert {
                     println!("  ALERT: {alert}");
                 }
-                for rec in proposals {
+                for rec in &proposals {
                     println!(
                         "  {} [{:?}] {:?} lane={:?} verdict={:?} kill_date={} — {}",
                         rec.proposal.proposal_id,
@@ -189,7 +215,7 @@ pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Resul
                         rec.proposal.title
                     );
                 }
-            }
+            })
         }
         EvolveCommand::Approve {
             proposal_id,
@@ -199,14 +225,12 @@ pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Resul
         } => {
             let rec =
                 engine.approve_proposal(&proposal_id, diff_sha256.as_deref(), approver, note)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&rec)?);
-            } else {
+            emit_output(&rec, json, |r| {
                 println!(
                     "Approved proposal {} (diff_sha256={})",
-                    rec.proposal.proposal_id, rec.diff_sha256
+                    r.proposal.proposal_id, r.diff_sha256
                 );
-            }
+            })
         }
         EvolveCommand::Reject {
             proposal_id,
@@ -214,84 +238,56 @@ pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Resul
             by,
         } => {
             let rec = engine.reject_proposal(&proposal_id, by, reason)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&rec)?);
-            } else {
-                println!("Rejected proposal {}", rec.proposal.proposal_id);
-            }
+            emit_output(&rec, json, |r| {
+                println!("Rejected proposal {}", r.proposal.proposal_id);
+            })
         }
         EvolveCommand::Prune { days_offset } => {
-            let eval_time = Utc::now() + ChronoDuration::days(days_offset);
-            let report = engine.polish_and_prune(eval_time)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            } else {
+            let report = engine.polish_and_prune(Utc::now() + ChronoDuration::days(days_offset))?;
+            emit_output(&report, json, |r| {
                 println!(
                     "Polish & Prune complete: pruned={} retained={}",
-                    report.pruned_ids.len(),
-                    report.retained_ids.len()
+                    r.pruned_ids.len(),
+                    r.retained_ids.len()
                 );
-                for (id, reason) in &report.reasons {
+                for (id, reason) in &r.reasons {
                     println!("  pruned {id}: {reason}");
                 }
-            }
+            })
         }
         EvolveCommand::Rollback { target } => {
-            let store = GeneStore::open(&spec.cas_dir)?;
-            let res = store.rollback(target.as_deref())?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&res)?);
-            } else {
+            let res = GeneStore::open(&spec.cas_dir)?.rollback(target.as_deref())?;
+            emit_output(&res, json, |r| {
                 println!(
                     "Gene store rolled back: {} -> {} ({} verified blobs)",
-                    super::safe_prefix(&res.previous_hash, 12),
-                    super::safe_prefix(&res.restored_hash, 12),
-                    res.verified_blobs
+                    super::safe_prefix(&r.previous_hash, 12),
+                    super::safe_prefix(&r.restored_hash, 12),
+                    r.verified_blobs
                 );
-            }
+            })
         }
         EvolveCommand::SelfImprove(args) => {
-            let provider = AcpProviderKind::parse(&args.provider)?;
-            let effective_dry_run = if args.dry_run {
-                true
-            } else {
-                !(args.auto_pr || args.apply)
-            };
-            let req = SelfImproveRequest {
-                dry_run: effective_dry_run,
-                auto_open_pr: args.auto_pr && !effective_dry_run,
-                provider,
-                max_defects: args.max_defects.max(1),
-                target_defect_id: args.target_defect,
-            };
-            let arch_output = match args.arch_check_output {
-                Some(ref p) => {
-                    Some(read_regular_text_bounded(p, MAX_ARCH_CHECK_OUTPUT_BYTES).await?)
-                }
+            let req = build_self_improve_request(&args)?;
+            let arch_check_output = match args.arch_check_output.as_deref() {
+                Some(p) => Some(read_regular_text_bounded(p, MAX_ARCH_CHECK_OUTPUT_BYTES).await?),
                 None => None,
             };
-            let workspace_root = match args.workspace {
-                Some(ws) => Some(ws),
-                None => std::env::current_dir().ok(),
-            };
             let scan_input = SelfCritiqueInput {
-                workspace_root,
+                workspace_root: args.workspace.or_else(|| std::env::current_dir().ok()),
                 transcript_paths: args.transcripts,
-                arch_check_output: arch_output,
+                arch_check_output,
                 manual_defects: Vec::new(),
                 ui_visual_audit: None,
             };
             let resp = runtime.run_self_improve(&req, &scan_input).await?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else {
+            emit_output(&resp, json, |r| {
                 println!(
                     "Self-Improve ({}) | diagnosed_defects={} | runs={}",
-                    if resp.dry_run { "dry-run" } else { "live" },
-                    resp.diagnosed_defects,
-                    resp.runs.len()
+                    if r.dry_run { "dry-run" } else { "live" },
+                    r.diagnosed_defects,
+                    r.runs.len()
                 );
-                for run in &resp.runs {
+                for run in &r.runs {
                     println!(
                         "  {} [{:?}] {:?} {} ({}) — {}",
                         run.run_id,
@@ -302,44 +298,89 @@ pub async fn run(spec: &ChannelSpec, action: EvolveCommand, json: bool) -> Resul
                         run.summary
                     );
                 }
-            }
+            })
         }
         EvolveCommand::Runs => {
-            let runs = runtime.list_self_improve_runs()?;
-            let resp = SelfImproveResponse {
-                diagnosed_defects: runs.len(),
-                dry_run: runs.first().map(|r| r.dry_run).unwrap_or(true),
-                runs,
-            };
-            if json {
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else if resp.runs.is_empty() {
-                println!("No autonomous self-improve runs recorded.");
-            } else {
-                println!("Self-Improve Runs ({}):", resp.runs.len());
-                for run in &resp.runs {
-                    let gates_ok = run.all_gates_passed();
-                    let pr = run.pr_url.as_deref().unwrap_or("-");
+            let resp = build_runs_response(runtime.list_self_improve_runs()?);
+            emit_output(&resp, json, |r| {
+                if r.runs.is_empty() {
+                    println!("No autonomous self-improve runs recorded.");
+                    return;
+                }
+                println!("Self-Improve Runs ({}):", r.runs.len());
+                for run in &r.runs {
                     println!(
                         "  {} [{:?}] gates_ok={} dry_run={} provider={} pr={} — {}",
                         run.run_id,
                         run.stage,
-                        gates_ok,
+                        run.all_gates_passed(),
                         run.dry_run,
                         run.provider,
-                        pr,
+                        run.pr_url.as_deref().unwrap_or("-"),
                         run.defect.title
                     );
                 }
-            }
+            })
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use animus_protocol::{
+        AttributionVerdict, DefectSeverity, DefectSource, SelfCritiqueDefect, SelfPrStage,
+    };
+
+    fn sample_args() -> SelfImproveArgs {
+        SelfImproveArgs {
+            dry_run: false,
+            auto_pr: false,
+            apply: false,
+            provider: "antigravity".to_string(),
+            max_defects: DEFAULT_SELF_IMPROVE_MAX_DEFECTS,
+            target_defect: None,
+            workspace: None,
+            transcripts: Vec::new(),
+            arch_check_output: None,
+        }
+    }
+
+    fn sample_run(dry_run: bool) -> SelfPrRun {
+        let now = Utc::now().to_rfc3339();
+        SelfPrRun {
+            run_id: "selfpr-1".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            stage: SelfPrStage::DryRunComplete,
+            dry_run,
+            provider: AcpProviderKind::Antigravity,
+            defect: SelfCritiqueDefect {
+                defect_id: "d-1".to_string(),
+                source: DefectSource::ManualAudit,
+                severity: DefectSeverity::P1,
+                title: "test defect".to_string(),
+                description: "desc".to_string(),
+                file_hint: None,
+                line_hint: None,
+                evidence_hash: "a".repeat(64),
+                definition_of_done: "pass".to_string(),
+                recurrence_count: 1,
+                score: 0.5,
+            },
+            worktree_branch: None,
+            diff_sha256: None,
+            attribution_verdict: AttributionVerdict::NoEntry,
+            verification_layers: Vec::new(),
+            pr_url: None,
+            pr_number: None,
+            kill_date: None,
+            revert_rate_before: 0.0,
+            revert_rate_after: None,
+            approval_challenge_id: None,
+            summary: "ok".to_string(),
+        }
+    }
 
     #[tokio::test]
     async fn read_regular_text_bounded_reads_valid_small_file() -> Result<()> {
@@ -349,6 +390,26 @@ mod tests {
 
         let content = read_regular_text_bounded(&file_path, 128).await?;
         assert_eq!(content, "gate 1 ok\ngate 2 ok\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_regular_text_bounded_handles_empty_file_and_exact_boundary() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let empty = dir.path().join("empty.txt");
+        let exact = dir.path().join("exact.txt");
+        tokio::fs::write(&empty, b"").await?;
+        tokio::fs::write(&exact, b"abcde").await?;
+
+        assert_eq!(read_regular_text_bounded(&empty, 0).await?, "");
+        assert_eq!(read_regular_text_bounded(&empty, 64).await?, "");
+        assert_eq!(read_regular_text_bounded(&exact, 5).await?, "abcde");
+
+        let err = read_regular_text_bounded(&exact, 0)
+            .await
+            .err()
+            .context("expected non-empty file to exceed zero limit")?;
+        assert!(err.to_string().contains("exceeds maximum allowed size"));
         Ok(())
     }
 
@@ -363,6 +424,30 @@ mod tests {
             .err()
             .context("expected oversized file to be rejected")?;
         assert!(err.to_string().contains("exceeds maximum allowed size"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_regular_text_bounded_rejects_invalid_utf8_directory_and_missing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bad_utf8 = dir.path().join("bad.bin");
+        tokio::fs::write(&bad_utf8, [0xff, 0xfe, 0x80]).await?;
+        let utf8_err = read_regular_text_bounded(&bad_utf8, 64)
+            .await
+            .err()
+            .context("expected invalid UTF-8 to be rejected")?;
+        assert!(utf8_err.to_string().contains("not valid UTF-8"));
+
+        let subdir = dir.path().join("nested");
+        tokio::fs::create_dir(&subdir).await?;
+        let dir_err = read_regular_text_bounded(&subdir, 64)
+            .await
+            .err()
+            .context("expected directory to be rejected")?;
+        assert!(dir_err.to_string().contains("non-regular"));
+
+        let missing = dir.path().join("missing.txt");
+        assert!(read_regular_text_bounded(&missing, 64).await.is_err());
         Ok(())
     }
 
@@ -381,5 +466,66 @@ mod tests {
             .context("expected symlink to be rejected")?;
         assert!(err.to_string().contains("symlink"));
         Ok(())
+    }
+
+    #[test]
+    fn proposal_status_arg_maps_all_variants() {
+        let cases = [
+            (ProposalStatusArg::Pending, ProposalStatus::Pending),
+            (ProposalStatusArg::Approved, ProposalStatus::Approved),
+            (ProposalStatusArg::Rejected, ProposalStatus::Rejected),
+            (ProposalStatusArg::Applied, ProposalStatus::Applied),
+            (ProposalStatusArg::Pruned, ProposalStatus::Pruned),
+            (ProposalStatusArg::RolledBack, ProposalStatus::RolledBack),
+        ];
+        for (arg, expected) in cases {
+            assert_eq!(ProposalStatus::from(arg), expected);
+        }
+    }
+
+    #[test]
+    fn build_self_improve_request_enforces_dry_run_precedence_and_clamps_defects() -> Result<()> {
+        let default_req = build_self_improve_request(&sample_args())?;
+        assert!(default_req.dry_run);
+        assert!(!default_req.auto_open_pr);
+
+        let mut explicit_dry = sample_args();
+        explicit_dry.dry_run = true;
+        explicit_dry.auto_pr = true;
+        explicit_dry.apply = true;
+        explicit_dry.max_defects = 0;
+        let dry_req = build_self_improve_request(&explicit_dry)?;
+        assert!(dry_req.dry_run);
+        assert!(!dry_req.auto_open_pr);
+        assert_eq!(dry_req.max_defects, 1);
+
+        let mut apply_only = sample_args();
+        apply_only.apply = true;
+        let apply_req = build_self_improve_request(&apply_only)?;
+        assert!(!apply_req.dry_run);
+        assert!(!apply_req.auto_open_pr);
+
+        let mut auto_pr = sample_args();
+        auto_pr.auto_pr = true;
+        let pr_req = build_self_improve_request(&auto_pr)?;
+        assert!(!pr_req.dry_run);
+        assert!(pr_req.auto_open_pr);
+
+        let mut invalid_provider = sample_args();
+        invalid_provider.provider = "unknown-provider-xyz".to_string();
+        assert!(build_self_improve_request(&invalid_provider).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn build_runs_response_handles_empty_and_non_empty() {
+        let empty = build_runs_response(Vec::new());
+        assert_eq!(empty.diagnosed_defects, 0);
+        assert!(empty.dry_run);
+        assert!(empty.runs.is_empty());
+
+        let live = build_runs_response(vec![sample_run(false)]);
+        assert_eq!(live.diagnosed_defects, 1);
+        assert!(!live.dry_run);
     }
 }
