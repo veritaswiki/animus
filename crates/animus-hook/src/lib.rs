@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod control_plane;
 pub mod policy_envelope;
 pub mod policy_guard;
 pub mod redaction;
@@ -18,6 +19,10 @@ use animus_protocol::hook::{
 use animus_protocol::kguard::{DENY_MALFORMED_INPUT, DENY_OVERSIZED_INPUT};
 use animus_protocol::{ensure_path_outside_repo, AcpProviderKind, ChannelSpec, ProfileConfig};
 
+pub use control_plane::{
+    InMemoryDualMemory, InMemorySecretProvider, SidecarControlPlane, MAX_FACT_ENTRIES,
+    MAX_SECRET_ALIASES, MAX_STATE_ENTRIES,
+};
 pub use policy_envelope::{
     clear_policy_envelope_cache, dispatch_before_start, dispatch_lifecycle_phase,
     dispatch_post_tool_result, dispatch_pre_settle, dispatch_pre_tool_call,
@@ -27,12 +32,14 @@ pub use policy_envelope::{
 pub use policy_guard::{
     evaluate_sidecar_json, evaluate_sidecar_request, SidecarPolicyConfig, SidecarRequest,
     SidecarResponse, WriteDomainLock, DENY_BANNED_MODEL, DENY_CACHE_PREFIX_DRIFT,
-    DENY_EFFORT_DRIFT, DENY_MALFORMED_REQUEST, DENY_PROSE_COMMENT, DENY_WRITE_DOMAIN_CONFLICT,
+    DENY_EFFORT_DRIFT, DENY_MALFORMED_REQUEST, DENY_MODEL_DRIFT, DENY_PREFIX_RATIO_BREACH,
+    DENY_PROSE_COMMENT, DENY_TOOL_DRIFT, DENY_WRITE_DOMAIN_CONFLICT,
 };
 pub use redaction::{redact_json_value, redact_text, RedactionReport};
 pub use uds_server::{
-    bind_uds_listener, read_frame, serve_uds, serve_uds_with_shutdown, write_frame,
-    UdsServerConfig, UdsSidecarClient, DEFAULT_SERVER_IO_TIMEOUT_MS, MAX_UDS_FRAME_BYTES,
+    bind_uds_listener, read_frame, serve_uds, serve_uds_with_control_plane,
+    serve_uds_with_shutdown, write_frame, UdsServerConfig, UdsSidecarClient,
+    DEFAULT_SERVER_IO_TIMEOUT_MS, MAX_CONCURRENT_UDS_CLIENTS, MAX_UDS_FRAME_BYTES,
 };
 
 pub const DEFAULT_UDS_TIMEOUT_MS: u64 = 250;

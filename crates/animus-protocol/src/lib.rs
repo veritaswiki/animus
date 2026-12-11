@@ -19,6 +19,7 @@ pub mod mesh;
 pub mod noema;
 pub mod security;
 pub mod self_improve;
+pub mod sidecar;
 
 pub use a2a::extensions::MEDIA_TYPE_APPROVAL_DECISION;
 pub use a2a::{
@@ -121,4 +122,17 @@ pub use self_improve::{
     DefectSeverity, DefectSource, SelfCritiqueDefect, SelfImproveRequest, SelfPrRun, SelfPrStage,
     VerificationLayerKind, VerificationLayerResult, DEFAULT_SELF_IMPROVE_MAX_DEFECTS,
     REQUIRED_VERIFICATION_LAYERS,
+};
+pub use sidecar::{
+    is_valid_secret_alias, normalize_write_path, write_paths_overlap, ControlPlaneOp,
+    DualMemorySpi, InMemoryDualMemory, InMemorySecretProvider, LockArbitrationResult, LockConflict,
+    LockLease, MemoryFactEntry, MemoryPlane, MemorySpiRequest, MemorySpiResponse, MemoryStateEntry,
+    PrefixDriftKind, PrefixFingerprint, PrefixGuardStatus, PrefixStabilityGuard, SecretProviderSpi,
+    SecretSpiRequest, SecretSpiResponse, SidecarPolicyConfig, SidecarRequest, SidecarResponse,
+    WriteDomainArbiter, WriteDomainLock, DEFAULT_LOCK_TTL_MS, DEFAULT_MIN_PREFIX_CACHE_RATIO,
+    DENY_BANNED_MODEL, DENY_CACHE_PREFIX_DRIFT, DENY_EFFORT_DRIFT, DENY_INVALID_PATH,
+    DENY_LOCK_NOT_HELD, DENY_MALFORMED_REQUEST, DENY_MEMORY_BUDGET_EXCEEDED, DENY_MODEL_DRIFT,
+    DENY_PREFIX_RATIO_BREACH, DENY_PROSE_COMMENT, DENY_SECRET_NOT_FOUND, DENY_TOOL_DRIFT,
+    DENY_WRITE_DOMAIN_CONFLICT, MAX_FACT_ENTRIES, MAX_SECRET_ALIASES, MAX_STATE_ENTRIES,
+    MAX_TRACKED_PREFIX_SESSIONS,
 };
